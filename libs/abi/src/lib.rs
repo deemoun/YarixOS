@@ -275,8 +275,7 @@ pub mod sys {
     /// `info::PROCESSES` / `info::THREADS`: fills as many `ProcInfo` / `ThreadInfo` records as
     /// fit and returns the **total** number available.
     pub const SYS_INFO: u64 = 60;
-    /// `sys_poweroff(resource_h, mode) -> !`. Needs a root `RESOURCE` handle with `MANAGE`
-    /// (only init receives one). `mode`: 0 power off, 1 reboot. Commits every filesystem
+    /// `sys_poweroff(resource_h, mode) -> !`. Needs a `RESOURCE` handle with `POWER` or `MANAGE`. `mode`: 0 power off, 1 reboot. Commits every filesystem
     /// first (**blocks** for that).
     pub const SYS_POWEROFF: u64 = 61;
 
@@ -594,6 +593,8 @@ pub mod rights {
     /// (`SECRET_READ`, `SECRET_WRITE`, `SECRET_REMOVE`), nothing else. Not implied by
     /// `MANAGE`.
     pub const SECRETS: u32 = 1 << 10;
+    /// On a resource: power off or reboot.
+    pub const POWER: u32 = 1 << 11;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;

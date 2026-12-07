@@ -961,7 +961,7 @@ const _: () = {
 
 impl Compositor {
     /// The startup handles `apps.conf` grants `command`: a duplicate of the root resource
-    /// reduced to what `process`/`network` need (never power off), for `secrets` a separate
+    /// reduced to what `process`/`network`/`power` need, for `secrets` a separate
     /// duplicate with exactly `BASIC | SECRETS` (so no other right travels with it into the
     /// terminal and the program it runs), and for `services` a write-only duplicate of
     /// init's service-control channel. None for other commands.
@@ -977,6 +977,9 @@ impl Compositor {
         }
         if g.caps & options::caps::NETWORK != 0 {
             r |= rights::NET_ADMIN;
+        }
+        if g.caps & options::caps::POWER != 0 {
+            r |= rights::POWER;
         }
         if r != 0
             && let Some(h) = self

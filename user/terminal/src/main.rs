@@ -684,11 +684,16 @@ fn main() -> i32 {
     // The secret store's capability goes to the program the launcher named, after its
     // streams (`Session::spawn_with`): moved, not copied. Only when a program was named.
     let extra = if args.is_empty() {
-        Vec::new()
+        use vibe_rt::abi::{obj, rights};
+        use vibe_rt::start;
+        (0..start::startup_handle_count())
+            .find(|&i| start::startup_handle_type(i) == Some(obj::RESOURCE)
+                && start::startup_handle_rights(i) == Some(rights::BASIC | rights::POWER))
+            .and_then(start::take_startup_handle)
     } else {
-        vibe_rt::secret::take_for_launch().into_iter().collect()
+        vibe_rt::secret::take_for_launch()
     };
-    let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), extra) {
+    let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), extra.into_iter().collect()) {
         Ok(s) => s,
         Err(e) => {
             println!("terminal: cannot start {}: {}", path, e);

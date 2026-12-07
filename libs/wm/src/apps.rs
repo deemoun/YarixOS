@@ -32,6 +32,8 @@ pub mod caps {
     /// handle with exactly `BASIC | SECRETS`, separate from any other. The command is
     /// expected to be `/bin/terminal PROGRAM`: the terminal moves it into that program only.
     pub const SECRETS: u32 = 8;
+    /// May power off or reboot the guest.
+    pub const POWER: u32 = 16;
 
     /// The flag of a capability name.
     pub fn from_name(name: &str) -> Option<u32> {
@@ -39,6 +41,7 @@ pub mod caps {
             "process" => Some(PROCESS),
             "network" => Some(NETWORK),
             "services" => Some(SERVICES),
+            "power" => Some(POWER),
             "secrets" => Some(SECRETS),
             _ => None,
         }
@@ -169,7 +172,7 @@ mod tests {
             .collect();
         // Exactly the Agent entry, and nothing else rides along with it.
         assert_eq!(with, [("/bin/terminal /bin/agent", caps::SECRETS)]);
-        assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal"), 0);
+        assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal"), caps::POWER);
         assert_eq!(Apps::caps_of(&a.grants, "/bin/agent"), 0);
         assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/agent "), 0);
         assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/sh"), 0);

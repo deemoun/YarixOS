@@ -882,7 +882,10 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
 
 fn sys_poweroff(h: u32, mode: u64) -> SysResult {
     let p = proc::current();
-    p.get::<Resource>(h, rights::MANAGE)?;
+    match p.get::<Resource>(h, rights::POWER) {
+        Err(Error::ACCESS) => p.get::<Resource>(h, rights::MANAGE)?,
+        result => result?,
+    };
     crate::info!(
         "proc: {} requested by pid {} '{}'",
         if mode == 1 { "reboot" } else { "power off" },

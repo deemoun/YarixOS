@@ -157,7 +157,7 @@ userspace).
   one (init) powers off (`MANAGE`), opens any process by pid (`OPEN_PROCESS`, `PROCESS_OPEN`),
   reconfigures the network (`NET_ADMIN`, `NET_CONFIGURE`) and uses the secret store (`SECRETS`, never implied
   by `MANAGE`); duplicates carry a subset of those rights. init gives the session the root, the serial
-  console shell the root minus `SECRETS`, `/bin/tests` everything but `MANAGE`.
+  console shell the root minus `SECRETS`, `/bin/tests` everything but `MANAGE` and `POWER`.
 - **Syscalls**: `svc #0`, number in `x8`, arguments in `x0..x5`, result in `x0` (negative = `-errno`).
   Numbers and structs live in `libs/abi` and nowhere else.
 - **Filesystem**: read-only system image at `/` (loaded by QEMU `-initrd`, files mapped zero-copy) and the
@@ -286,7 +286,8 @@ userspace).
   It inspects up to 4 KiB of content. A failed operand writes a diagnostic to stderr,
   sets exit status 1 and leaves later operands to run. Power controls are shell builtins:
   `shutdown`, `shutdown now` and `poweroff` power off the guest, and `reboot` resets it.
-  Each requires the shell's power-management capability.
+  The desktop Terminal launcher grants its default shell a power-only resource (`POWER`).
+  The serial console retains power control through `MANAGE`.
 - `file --run [--] PATH` identifies an open file and transfers that same handle to a
   headless handler process. Text is copied verbatim, directories produce one entry name
   per line in filesystem order, and binary formats produce a hex preview of the first
