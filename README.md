@@ -6,6 +6,26 @@ terminal and shell are all part of this workspace.
 
 ![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
+## Run a prebuilt image
+
+Download `run-img.sh` and the matching `.img.gz` from the release assets into the same writable folder. The image already contains YarixOS and its apps.
+
+| Host | Install QEMU and ARM64 UEFI firmware |
+| --- | --- |
+| macOS | Run `brew install qemu` in Terminal. |
+| Debian, Ubuntu, or MX Linux | Run `sudo apt update && sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-system-gui`. |
+| Windows 11 | Run `wsl --install -d Ubuntu` in an administrator PowerShell and restart if prompted. In the Ubuntu terminal, use the Debian/Ubuntu command above. Run the launcher inside WSL 2 with WSLg for the graphical window. |
+
+For other Linux distributions, install the packages providing `qemu-system-aarch64`, a graphical display backend, and ARM64 EDK2 firmware. [QEMU downloads and installation options](https://www.qemu.org/download/).
+
+Open a terminal in the download folder. On Windows, a file in your Windows Downloads folder is accessible from Ubuntu under `/mnt/c/Users/<username>/Downloads`. Run the command with your downloaded filename:
+
+```sh
+sh run-img.sh YarixOS-v0.1.1-arm64-uefi.img.gz
+```
+
+On first launch the script expands the archive beside the download. Subsequent launches reuse the writable `.img` and keep your guest files and settings. You can also pass the `.img` directly. The guest sees the launcher's `Shared/` folder at `/shared`. To share another folder, append `--share "/path/to/folder"`. For a serial console, append `--headless`.
+
 ## Build and run
 
 Install Rust via rustup and install QEMU (on macOS, `brew install qemu`). From the checkout,

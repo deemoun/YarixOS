@@ -1,0 +1,68 @@
+name: Draft YarixOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yarixos-draft-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select release version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: python3 .github/scripts/release-version.py
+
+      - name: Build and verify ARM64 UEFI image
+        run: ./build-img.sh
+
+      - name: Compress release image
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gzip -c target/vibeos/release/vibeos.img > "YarixOS-${TAG}-arm64-uefi.img.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YarixOS-${{ steps.version.outputs.tag }}-arm64-uefi
+          path: YarixOS-*.img.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Attach image to draft release
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          marker="<!-- yarixos-run:${GITHUB_RUN_ID} -->"
+          if gh release view "$TAG" --json isDraft,body > "$RUNNER_TEMP/release.json"; then
+            jq -e --arg marker "$marker" '.isDraft and (.body | contains($marker))' "$RUNNER_TEMP/release.json" > /dev/null
+          else
+            notes="$RUNNER_TEMP/yarixos-release.md"
+            sed -n '/^## Run a prebuilt image$/,/^## Build and run$/ { /^## Build and run$/!p; }' README.md |
+              sed "s/YarixOS-v0.1.1-arm64-uefi/YarixOS-${TAG}-arm64-uefi/g" > "$notes"
+            grep -Fq "sh run-img.sh YarixOS-${TAG}-arm64-uefi.img.gz" "$notes"
+            printf '\n%s\n' "$marker" >> "$notes"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "YarixOS $TAG" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" "YarixOS-${TAG}-arm64-uefi.img.gz" run-img.sh --clobber
