@@ -140,6 +140,10 @@ where
         stack,
         size,
     } = *start;
+    #[cfg(all(feature = "c-sdk", target_os = "none"))]
+    let mut errno = 0;
+    #[cfg(all(feature = "c-sdk", target_os = "none"))]
+    crate::start::install_errno(&mut errno);
     let r = f();
     *packet.result.lock() = Some(r);
     drop(packet);

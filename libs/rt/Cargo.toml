@@ -6,6 +6,9 @@ edition.workspace = true
 [lib]
 bench = false
 
+[features]
+c-sdk = []
+
 [dependencies]
 vibe-json.workspace = true
 vibe-abi = { workspace = true }

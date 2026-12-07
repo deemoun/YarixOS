@@ -168,6 +168,8 @@ pub mod sys {
     /// `file_read(h, buf, len) -> n`. Reads at the current position and advances it; `0` at
     /// end of file. On a console: returns available bytes, `SHOULD_WAIT` if none (wait for
     /// `READABLE`). Errors: `IS_DIR`.
+    /// A channel also supports byte reads: partial messages stay queued, EOF follows
+    /// the final writer, and messages containing handles require CHANNEL_READ.
     pub const FILE_READ: u64 = 51;
     /// `file_write(h, buf, len) -> n`. Writes at the current position (console: to the
     /// terminal). Needs `WRITE`. Errors: `ACCESS`, `UNSUPPORTED`.

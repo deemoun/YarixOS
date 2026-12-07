@@ -199,6 +199,14 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
         }
         eprintln!("xtask: user programs: {}", sizes.join(", "));
     }
+    let xxd = root.join("target").join(USER_TARGET).join(profile).join("xxd");
+    let status = Command::new(root.join("sdk/c/cc"))
+        .arg(root.join("ports/xxd/xxd.c"))
+        .arg("-o").arg(&xxd)
+        .status().map_err(|e| format!("building xxd with the C SDK: {e}"))?;
+    if !status.success() { return Err("xxd build failed".into()); }
+    let elf = std::fs::read(&xxd).map_err(|e| format!("reading xxd: {e}"))?;
+    files.push(("bin/xxd".into(), strip_elf(&elf)?));
     collect_assets(&root.join("assets"), "", &mut files)?;
     let list = image_path(root, release).with_file_name(if crate::selftest() {
         "roots-selftest.txt"

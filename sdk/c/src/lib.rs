@@ -1,0 +1,287 @@
+//! C entry point and process-local file descriptors for static YarixOS executables.
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg(target_os = "none")]
+extern crate alloc;
+mod children;
+mod paths;
+mod terminal;
+use alloc::{ffi::CString, sync::Arc, vec::Vec};
+use core::ffi::c_char;
+use vibe_abi::{fs, limits, obj};
+use vibe_rt::{Error, env, handle::Handle, io::Stream, process, sync::Mutex, sys};
+
+const MAX_FDS: usize = 128;
+struct Description {
+    stream: Mutex<Stream>,
+    raw: u32,
+    kind: u32,
+    readable: bool,
+    writable: bool,
+}
+type Fd = Arc<Description>;
+#[derive(Clone)]
+struct Slot {
+    file: Fd,
+    cloexec: bool,
+}
+impl Slot {
+    fn new(file: Fd) -> Self {
+        Self {
+            file,
+            cloexec: false,
+        }
+    }
+}
+static TABLE: Mutex<[Option<Slot>; MAX_FDS]> = Mutex::new([const { None }; MAX_FDS]);
+type Result<T> = core::result::Result<T, i32>;
+
+fn errno(e: Error) -> i32 {
+    match e {
+        Error::NOT_FOUND => 2,
+        Error::TOO_BIG => 7,
+        Error::BAD_ELF => 8,
+        Error::BAD_HANDLE => 9,
+        Error::SHOULD_WAIT => 11,
+        Error::NO_MEMORY => 12,
+        Error::ACCESS => 13,
+        Error::FAULT => 14,
+        Error::BUSY => 16,
+        Error::ALREADY_EXISTS => 17,
+        Error::CROSS_DEVICE => 18,
+        Error::NOT_EMPTY => 39,
+        Error::NOT_DIR => 20,
+        Error::IS_DIR => 21,
+        Error::INVALID => 22,
+        Error::LIMIT => 24,
+        Error::NO_SPACE => 28,
+        Error::READ_ONLY => 30,
+        Error::PEER_CLOSED => 32,
+        Error::NAME_TOO_LONG => 36,
+        Error::OUT_OF_RANGE => 75,
+        _ => 5,
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn __yarix_errno() -> *mut i32 {
+    let ptr;
+    // SAFETY: the runtime installs one live errno cell per thread before entry.
+    unsafe {
+        core::arch::asm!("mrs {}, tpidr_el0",out(reg) ptr,options(nostack,nomem));
+    }
+    ptr
+}
+fn finish(r: Result<i64>) -> i64 {
+    match r {
+        Ok(n) => n,
+        Err(e) => {
+            // SAFETY: the runtime owns this thread's errno cell throughout this call.
+            unsafe {
+                __yarix_errno().write(e);
+            }
+            -1
+        }
+    }
+}
+fn description(h: Handle, readable: bool, writable: bool) -> Result<Fd> {
+    let kind = h.info().map_err(errno)?.obj_type;
+    Ok(Arc::new(Description {
+        raw: h.raw(),
+        stream: Mutex::new(Stream::new(h).map_err(errno)?),
+        kind,
+        readable,
+        writable,
+    }))
+}
+unsafe extern "C" {
+    fn fflush(stream: *mut core::ffi::c_void) -> i32;
+    fn main(argc: i32, argv: *mut *mut c_char) -> i32;
+}
+#[unsafe(no_mangle)]
+fn __vibe_main() -> i32 {
+    let mut table = TABLE.lock();
+    for i in 0..2 {
+        if let Some(h) = process::take_startup_handle(i) {
+            table[i] = description(h, i == 0, i == 1).ok().map(Slot::new);
+        }
+    }
+    table[2] = match process::take_stderr() {
+        Some(h) => description(h, false, true).ok().map(Slot::new),
+        None => table[1].clone(),
+    };
+    drop(table);
+    children::restore();
+    terminal::init();
+    let _environment = children::init_environ();
+    let mut args: Vec<_> = process::args()
+        .map(|s| CString::new(s).unwrap().into_bytes_with_nul())
+        .collect();
+    let mut argv: Vec<_> = args.iter_mut().map(|s| s.as_mut_ptr().cast()).collect();
+    argv.push(core::ptr::null_mut());
+    // SAFETY: writable argument strings and the null-terminated vector live through main.
+    unsafe {
+        let code = main(args.len() as i32, argv.as_mut_ptr());
+        fflush(core::ptr::null_mut());
+        code
+    }
+}
+fn get(fd: i32) -> Result<Fd> {
+    TABLE
+        .lock()
+        .get(fd as usize)
+        .and_then(Option::as_ref)
+        .map(|slot| slot.file.clone())
+        .ok_or(9)
+}
+fn vacant(table: &[Option<Slot>]) -> Result<usize> {
+    table.iter().position(Option::is_none).ok_or(24)
+}
+fn open_file(path: &str, flags: i32) -> Result<Slot> {
+    if flags & !(3 | 64 | 128 | 512 | 1024 | 0x80000) != 0 || flags & 3 == 3 {
+        return Err(22);
+    }
+    let read = flags & 3 != 1;
+    let write = flags & 3 != 0;
+    let mut native = 0;
+    if read {
+        native |= fs::READ;
+    }
+    if write {
+        native |= fs::WRITE;
+    }
+    for (bit, flag) in [
+        (64, fs::CREATE),
+        (128, fs::EXCL),
+        (512, fs::TRUNC),
+        (1024, fs::APPEND),
+    ] {
+        if flags & bit != 0 {
+            native |= flag;
+        }
+    }
+    let raw = sys::fs_open(&env::absolute(path), native).map_err(errno)?;
+    // SAFETY: FS_OPEN transferred this fresh handle to the caller.
+    Ok(Slot {
+        file: description(unsafe { Handle::from_raw(raw) }, read, write)?,
+        cloexec: flags & 0x80000 != 0,
+    })
+}
+#[unsafe(no_mangle)]
+extern "C" fn yarix_open(path: *const c_char, flags: i32) -> i32 {
+    finish((|| {
+        // SAFETY: the C caller supplies a NUL-terminated pathname.
+        let path = unsafe { paths::path(path)? };
+        let mut table = TABLE.lock();
+        let slot = vacant(&*table)?;
+        table[slot] = Some(open_file(path, flags)?);
+        Ok(slot as i64)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn close(fd: i32) -> i32 {
+    finish((|| {
+        TABLE
+            .lock()
+            .get_mut(fd as usize)
+            .and_then(Option::take)
+            .ok_or(9)?;
+        Ok(0)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn dup(fd: i32) -> i32 {
+    finish((|| {
+        let mut t = TABLE.lock();
+        let src = t.get(fd as usize).and_then(Clone::clone).ok_or(9)?;
+        let slot = vacant(&*t)?;
+        t[slot] = Some(Slot::new(src.file));
+        Ok(slot as i64)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn dup2(fd: i32, target: i32) -> i32 {
+    finish((|| {
+        let mut t = TABLE.lock();
+        let src = t.get(fd as usize).and_then(Clone::clone).ok_or(9)?;
+        if fd == target {
+            return Ok(fd as i64);
+        }
+        *t.get_mut(target as usize).ok_or(9)? = Some(Slot::new(src.file));
+        Ok(target as i64)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize {
+    finish((|| {
+        let d = get(fd)?;
+        if !d.readable {
+            return Err(9);
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        if buf.is_null() {
+            return Err(14);
+        }
+        if count > isize::MAX as usize {
+            return Err(22);
+        }
+        // C permits an uninitialized output array. Only the bytes actually read
+        // may be copied back; do not materialize it as an initialized Rust slice.
+        let mut scratch = [0u8; 4096];
+        let max = count.min(scratch.len());
+        let n = terminal::read(&d, &mut scratch[..max])?;
+        // SAFETY: the C caller supplies count writable bytes independent of scratch.
+        unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), buf, n) };
+        Ok(n as i64)
+    })()) as isize
+}
+#[unsafe(no_mangle)]
+extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
+    finish((|| {
+        let d = get(fd)?;
+        if !d.writable {
+            return Err(9);
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        if buf.is_null() {
+            return Err(14);
+        }
+        if count > isize::MAX as usize {
+            return Err(22);
+        }
+        // SAFETY: the C caller supplies a readable region of count bytes.
+        let input = unsafe { core::slice::from_raw_parts(buf, count) };
+        let mut stream = d.stream.lock();
+        if d.kind == obj::CHANNEL {
+            let n = count.min(limits::MSG_BYTES_MAX);
+            stream.write(&input[..n]).map_err(errno)?;
+            Ok(n as i64)
+        } else {
+            sys::file_write(stream.handle().raw(), input)
+                .map(|n| n as i64)
+                .map_err(errno)
+        }
+    })()) as isize
+}
+#[unsafe(no_mangle)]
+extern "C" fn lseek(fd: i32, off: i64, whence: i32) -> i64 {
+    finish((|| {
+        let d = get(fd)?;
+        if d.kind != obj::FILE {
+            return Err(29);
+        }
+        let whence = match whence {
+            0 => fs::SEEK_SET,
+            1 => fs::SEEK_CUR,
+            2 => fs::SEEK_END,
+            _ => return Err(22),
+        };
+        let pos = sys::file_seek(d.stream.lock().handle().raw(), off, whence).map_err(errno)?;
+        i64::try_from(pos).map_err(|_| 75)
+    })())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_exit(code:i32)->! { process::exit(code as i64) }

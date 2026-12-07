@@ -575,13 +575,13 @@ fn channel_read(h: u32, buf: u64, cap: u64, hbuf: u64, hcap: u64, actual: u64) -
         }
         Err(e) => return Err(e),
     };
-    copy_to_user(usize_arg(buf), &msg.data)?;
+    copy_to_user(usize_arg(buf), msg.remaining())?;
     copy_to_user(usize_arg(hbuf), slice_bytes(&values))?;
     if actual != 0 {
         write_user(
             usize_arg(actual),
             &ReadResult {
-                bytes: msg.data.len() as u32,
+                bytes: msg.remaining().len() as u32,
                 handles: values.len() as u32,
             },
         )?;
@@ -680,6 +680,13 @@ fn file_read(h: u32, buf: u64, len: u64) -> SysResult {
     check_range(buf, len)?;
     let p = proc::current();
     let e = p.handle(h)?;
+    if let Some(ch) = downcast_ref::<Channel>(&e.obj) {
+        e.require(rights::READ)?;
+        let mut tmp = vec![0u8; len.min(IO_CHUNK)];
+        let n = ch.read_bytes(&mut tmp)?;
+        copy_to_user(buf, &tmp[..n])?;
+        return Ok(n as u64);
+    }
     if let Some(c) = downcast_ref::<fs::console::Console>(&e.obj) {
         e.require(rights::READ)?;
         let mut tmp = vec![0u8; len.min(IO_CHUNK)];

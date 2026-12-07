@@ -79,6 +79,7 @@ pub const MSG_MIN_CHARGE: usize = 128;
 
 pub struct Message {
     pub data: Vec<u8>,
+    consumed: usize,
     pub handles: Vec<HandleEntry>,
     charge: Option<Arc<Charge>>,
     /// Charged on top of `data.len()` (the minimum charge, [`Message::charge_handles`]).
@@ -101,10 +102,15 @@ impl Message {
         }
         Ok(Self {
             data,
+            consumed: 0,
             handles,
             charge,
             extra,
         })
+    }
+
+    pub fn remaining(&self) -> &[u8] {
+        &self.data[self.consumed..]
     }
 
     /// Charges `n` handles the message will carry ([`HANDLE_CHARGE`] each) to its writer.
@@ -315,7 +321,7 @@ impl Channel {
     pub fn peek_sizes(&self) -> KResult<(usize, usize)> {
         let q = self.me().queue.lock();
         match q.front() {
-            Some(m) => Ok((m.data.len(), m.handles.len())),
+            Some(m) => Ok((m.remaining().len(), m.handles.len())),
             None if self.peer_closed() => Err(Error::PEER_CLOSED),
             None => Err(Error::SHOULD_WAIT),
         }
@@ -325,7 +331,7 @@ impl Channel {
     /// lock so a concurrent reader cannot swap the message in between).
     pub fn read_if(&self, accept: impl FnOnce(usize, usize) -> KResult<()>) -> KResult<Message> {
         let me = self.me();
-        let mut q = me.queue.lock();
+        let q = me.queue.lock();
         let Some(front) = q.front() else {
             return Err(if self.peer_closed() {
                 Error::PEER_CLOSED
@@ -333,7 +339,41 @@ impl Channel {
                 Error::SHOULD_WAIT
             });
         };
-        accept(front.data.len(), front.handles.len())?;
+        accept(front.remaining().len(), front.handles.len())?;
+        Ok(self.dequeue(q))
+    }
+
+    /// Read byte-stream data without taking the rest away from other readers.
+    pub fn read_bytes(&self, out: &mut [u8]) -> KResult<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let mut q = self.me().queue.lock();
+            let Some(front) = q.front_mut() else {
+                return if self.peer_closed() {
+                    Ok(0)
+                } else {
+                    Err(Error::SHOULD_WAIT)
+                };
+            };
+            if !front.handles.is_empty() {
+                return Err(Error::WRONG_TYPE);
+            }
+            let n = out.len().min(front.remaining().len());
+            out[..n].copy_from_slice(&front.remaining()[..n]);
+            front.consumed += n;
+            if front.remaining().is_empty() {
+                drop(self.dequeue(q));
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+        }
+    }
+
+    fn dequeue(&self, mut q: crate::sync::SpinLockGuard<'_, VecDeque<Message>>) -> Message {
+        let me = self.me();
         let was_full = q.len() >= limits::CHANNEL_QUEUE_MAX;
         let msg = q.pop_front().expect("front exists");
         if msg.leave_queue() {
@@ -348,7 +388,7 @@ impl Channel {
             self.peer().signals.update(0, signals::WRITABLE);
         }
         drop(q);
-        Ok(msg)
+        msg
     }
 
     pub fn queued(&self) -> usize {

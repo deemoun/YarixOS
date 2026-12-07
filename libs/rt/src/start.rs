@@ -27,6 +27,10 @@ unsafe extern "C" fn _start(info: *mut StartupInfo) -> ! {
     if !info.is_null() && unsafe { (*info).magic } == STARTUP_MAGIC {
         STARTUP.store(info, Ordering::Release);
     }
+    #[cfg(all(feature = "c-sdk", target_os = "none"))]
+    let mut errno = 0;
+    #[cfg(all(feature = "c-sdk", target_os = "none"))]
+    install_errno(&mut errno);
     // SAFETY: provided by the program through `entry!`.
     let code = unsafe { __vibe_main() };
     process::exit(code as i64)
@@ -214,4 +218,11 @@ macro_rules! entry {
             $crate::start::Termination::report($main())
         }
     };
+}
+
+/// C SDK threads keep their errno cell on their own stack for their entire lifetime.
+#[cfg(all(feature = "c-sdk", target_os = "none"))]
+pub(crate) fn install_errno(cell: *mut i32) {
+    // SAFETY: TPIDR_EL0 is userspace-owned and context-switched by the kernel.
+    unsafe { core::arch::asm!("msr tpidr_el0, {}", in(reg) cell, options(nostack)) };
 }

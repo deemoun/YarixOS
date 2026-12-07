@@ -608,6 +608,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yarix-c"
+version = "0.1.0"
+dependencies = [
+ "vibe-abi",
+ "vibe-rt",
+]
+
+[[package]]
 name = "yarix-sdk"
 version = "0.1.0"
 dependencies = [

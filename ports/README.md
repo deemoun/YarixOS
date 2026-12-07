@@ -33,3 +33,17 @@ files, and variable assignments between files. `system(cmd)` runs `/bin/sh -c` w
 Use `close(cmd)` to close the pipe, wait for the command and retrieve its status.
 Using the same command string after closing it starts a new child.
 Programs and records are processed as UTF-8 text.
+
+## xxd
+
+The system image includes `/bin/xxd`, built from Jürgen Weigert's
+[xxd.c from Vim v9.1.0000](https://github.com/vim/vim/blob/v9.1.0000/src/xxd/xxd.c).
+The upstream source and its licensing notice are in `ports/xxd/xxd.c`.
+The C SDK supplies the runtime. Its formatting backend is Charles Nicholson's
+[nanoprintf v0.5.4](https://github.com/charlesnicholson/nanoprintf/tree/v0.5.4),
+with the license included in the vendored header.
+
+In the guest, run `xxd -l 64 /shared/app.apk` to inspect a file header.
+Use `xxd -R never input dump.hex` for a color-free dump and
+`xxd -r dump.hex output.bin` to restore it. Upstream reverse mode can
+patch an existing output file; use a new output name for a fresh copy.

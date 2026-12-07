@@ -131,6 +131,12 @@ impl Control {
     /// handle from index 2 on whose type is `CHANNEL`, not the declared error stream (take
     /// the stream handles 0 and 1 before or after, it does not matter).
     pub fn from_startup() -> Option<Control> {
+        // A C spawn can pass ordinary pipes after the standard streams. Only
+        // an explicitly identified control channel has the terminal protocol.
+        if crate::env::declared("cfdmap").is_some() {
+            return crate::env::declared("ctty").and_then(crate::process::take_startup_handle)
+                .map(|h| Control::new(Channel::from_handle(h)));
+        }
         let n = crate::process::startup_handle_count();
         let err = crate::process::stderr_index();
         (2..n)

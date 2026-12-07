@@ -28,7 +28,7 @@ On first launch the script expands the archive beside the download. Subsequent l
 
 ## Build and run
 
-Install Rust via rustup and install QEMU (on macOS, `brew install qemu`). From the checkout,
+Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
 run `./run.sh` to compile the kernel and userspace, assemble the system image and open the desktop.
 Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 

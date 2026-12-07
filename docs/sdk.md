@@ -31,3 +31,100 @@ The SDK uses the same toolkit and compositor connection as the built-in apps. Th
 handles input delivery, repainting and desktop theme and scale changes. Keep handlers
 short so the window stays responsive. This first SDK builds against the same YarixOS
 checkout as the guest and targets its ARM64 userspace.
+
+## Static C command-line programs
+
+With Clang and the project's pinned Rust toolchain installed, run from the checkout:
+
+```sh
+mkdir -p Shared
+sdk/c/cc sdk/c/examples/copy.c -o Shared/copy
+./run.sh
+```
+
+Place an input file named `input.bin` in `Shared/`. In the guest shell:
+
+```sh
+cp /shared/copy /data/copy
+/data/copy /shared/input.bin /data/output.bin
+```
+
+The example creates a new destination and returns status 1 if it exists.
+The compiler driver links a single freestanding C translation unit with the
+static ARM64 runtime. The headers cover `open`, `read`, `write`, `close`,
+`lseek`, `dup`, `dup2`, and thread-local `errno`. The process has 128 descriptor
+slots, including inherited standard streams. Duplicates share the open file
+position and buffered channel input. Paths use UTF-8 and resolve against the
+inherited working directory. Filesystems choose creation permissions.
+
+Run `python3 sdk/c/tests/smoke.py` to build the example and descriptor tests
+and run them in QEMU with a temporary data disk and shared folder.
+
+### Directories and paths
+
+Build the sample directory lister on the host:
+
+```sh
+mkdir -p Shared
+sdk/c/cc sdk/c/examples/ls.c -o Shared/ls
+```
+
+In the guest shell:
+
+```sh
+cp /shared/ls /data/ls
+/data/ls /data
+/data/ls /shared
+```
+
+With no argument the example lists the current directory. It skips hidden names
+and prints one entry per line in filesystem order. The SDK provides
+`opendir/readdir/closedir`, `stat/fstat`, `chdir/getcwd`, `mkdir`, `rename`,
+`unlink` and `rmdir`. Each directory stream owns its current entry, valid until
+the next read or close. Clear errno before readdir to distinguish EOF from an
+error. Listings omit the synthetic entries `.` and `..`; both work in paths.
+Working directories are tracked by pathname. Rename works within a mount and
+returns EXDEV across mounts. The SDK's stat header exposes the device, inode,
+type and mode, link count, byte size and modification time in seconds.
+
+### Terminal input, pipes and child processes
+
+C terminal programs can save their current settings with `tcgetattr`, apply
+`cfmakeraw` and `tcsetattr(TCSANOW)`, and restore the saved settings on exit.
+The supported native mode is noncanonical input without echo. VMIN can be 0
+or 1 with VTIME 0. ISIG selects the shell's interrupt handling or a raw Ctrl-C
+byte. Other mode requests return ENOTSUP. These settings belong to the SDK
+process and use the terminal control channel supplied by its launcher.
+
+Use `poll` for input, writable streams, hangup and deadlines (milliseconds).
+YarixOS additionally reports a window-size change as POLLPRI on a terminal
+descriptor. Read the latest grid and pixel dimensions with TIOCGWINSZ to
+acknowledge it. Regular files are immediately ready; redirected input is not
+a tty. The kernel supports up to 64 wait items, including the terminal
+control channel when needed.
+
+`pipe` creates read and write descriptors. To start a program, call
+`posix_spawn` with its path, argument vector and environment (use `environ`
+to inherit yours). File actions support ordered open, close and dup2.
+Descriptors survive launch unless closed by an action or marked close-on-exec
+with O_CLOEXEC or F_SETFD. Nonstandard fd numbers are restored in C SDK
+children. The startup ABI transfers up to 16 handles including standard
+streams. The spawn API supports default attributes; process groups, job
+control and forwarding terminal resize events to grandchildren are outside
+this subset.
+
+`waitpid` accepts a direct child's PID or -1 for any direct child, with blocking
+wait or WNOHANG. Use WEXITSTATUS for the exit code. See
+[sdk/c/tests/processes.c](../sdk/c/tests/processes.c) for a pipeline with
+separate output and error streams. Run `python3 sdk/c/tests/smoke.py` for
+the QEMU checks, including a terminal resized while the C program is waiting.
+
+### Buffered C streams
+
+The SDK includes a small single-threaded stdio implementation for CLI ports:
+16 streams, 4 KiB buffers, stdin/stdout/stderr, open/close, character and line
+I/O, seek/tell, EOF and error flags, and integer/string formatted output.
+Normal return from main and exit flush pending output. Use fflush or fclose
+to check for a write error before returning success. Floating-point formats
+are outside this subset. The QEMU smoke test uses a host `xxd` on PATH as the
+reference for the guest port.

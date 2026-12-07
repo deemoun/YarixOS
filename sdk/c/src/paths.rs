@@ -1,0 +1,185 @@
+//! Filesystem portion of the C SDK. Layouts correspond to dirent.h and sys/stat.h.
+use super::{Result, errno, finish, get};
+use alloc::boxed::Box;
+use core::{
+    ffi::{CStr, c_char},
+    ptr,
+};
+use vibe_rt::{env, fs};
+
+pub(super) unsafe fn path<'a>(p: *const c_char) -> Result<&'a str> {
+    if p.is_null() {
+        return Err(14);
+    }
+    // SAFETY: caller guarantees a NUL-terminated string valid for the borrow.
+    let s = unsafe { CStr::from_ptr(p) }.to_str().map_err(|_| 22)?;
+    if s.is_empty() { Err(2) } else { Ok(s) }
+}
+
+fn on_path(p: *const c_char, op: fn(&str) -> vibe_rt::Result<()>) -> i32 {
+    // SAFETY: each exported caller takes a C pathname.
+    finish(
+        unsafe { path(p) }
+            .and_then(|s| op(s).map_err(errno))
+            .map(|()| 0),
+    ) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn mkdir(p: *const c_char, _mode: u32) -> i32 {
+    on_path(p, fs::create_dir)
+}
+#[unsafe(no_mangle)]
+extern "C" fn unlink(p: *const c_char) -> i32 {
+    on_path(p, fs::remove_file)
+}
+#[unsafe(no_mangle)]
+extern "C" fn rmdir(p: *const c_char) -> i32 {
+    on_path(p, fs::remove_dir)
+}
+#[unsafe(no_mangle)]
+extern "C" fn chdir(p: *const c_char) -> i32 {
+    on_path(p, env::set_current_dir)
+}
+#[unsafe(no_mangle)]
+extern "C" fn rename(src: *const c_char, dst: *const c_char) -> i32 {
+    finish((|| {
+        // SAFETY: rename receives two NUL-terminated C strings.
+        let (src, dst) = unsafe { (path(src)?, path(dst)?) };
+        fs::rename(src, dst).map_err(errno)?;
+        Ok(0)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn getcwd(out: *mut c_char, size: usize) -> *mut c_char {
+    let cwd = env::current_dir();
+    if out.is_null() || size == 0 {
+        finish(Err(22));
+        return ptr::null_mut();
+    }
+    if size <= cwd.len() {
+        finish(Err(34));
+        return ptr::null_mut();
+    }
+    // SAFETY: caller supplies size writable bytes, including room for the terminator.
+    unsafe {
+        ptr::copy_nonoverlapping(cwd.as_ptr(), out.cast(), cwd.len());
+        out.add(cwd.len()).write(0);
+    }
+    out
+}
+
+#[repr(C)]
+struct Stat {
+    dev: u64,
+    ino: u64,
+    size: i64,
+    mtime: i64,
+    mode: u32,
+    nlink: u32,
+}
+fn store_stat(out: *mut Stat, s: vibe_abi::Stat) -> Result<i64> {
+    if out.is_null() {
+        return Err(14);
+    }
+    let kind = match s.kind {
+        fs::KIND_DIR => 0o040000,
+        fs::KIND_FILE => 0o100000,
+        fs::KIND_DEVICE => 0o020000,
+        _ => 0,
+    };
+    let value = Stat {
+        dev: s.fs_id,
+        ino: s.ino,
+        size: s.size.try_into().map_err(|_| 75)?,
+        mtime: (s.mtime / 1_000_000_000) as i64,
+        mode: kind | (s.mode & 0o7777),
+        nlink: s.nlink,
+    };
+    // SAFETY: C caller provides aligned writable storage for struct stat.
+    unsafe { out.write(value) };
+    Ok(0)
+}
+#[unsafe(no_mangle)]
+extern "C" fn stat(p: *const c_char, out: *mut Stat) -> i32 {
+    // SAFETY: the C caller supplies a NUL-terminated pathname.
+    finish(
+        unsafe { path(p) }
+            .and_then(|s| fs::raw::stat(s).map_err(errno))
+            .and_then(|s| store_stat(out, s)),
+    ) as i32
+}
+#[unsafe(no_mangle)]
+extern "C" fn fstat(fd: i32, out: *mut Stat) -> i32 {
+    finish((|| {
+        let d = get(fd)?;
+        let s = fs::raw::file_stat(d.stream.lock().handle().raw()).map_err(errno)?;
+        store_stat(out, s)
+    })()) as i32
+}
+
+#[repr(C)]
+struct Dirent {
+    kind: u8,
+    name: [u8; fs::NAME_MAX + 1],
+}
+struct Dir {
+    iter: fs::ReadDir,
+    entry: Dirent,
+}
+#[unsafe(no_mangle)]
+extern "C" fn opendir(p: *const c_char) -> *mut Dir {
+    // SAFETY: the C caller supplies a NUL-terminated pathname.
+    match unsafe { path(p) }.and_then(|s| fs::read_dir(s).map_err(errno)) {
+        Ok(iter) => Box::into_raw(Box::new(Dir {
+            iter,
+            entry: Dirent {
+                kind: 0,
+                name: [0; fs::NAME_MAX + 1],
+            },
+        })),
+        Err(e) => {
+            finish(Err(e));
+            ptr::null_mut()
+        }
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn readdir(dir: *mut Dir) -> *mut Dirent {
+    // SAFETY: callers use a live DIR from opendir and serialize access to it.
+    let Some(d) = (unsafe { dir.as_mut() }) else {
+        finish(Err(9));
+        return ptr::null_mut();
+    };
+    match d.iter.next() {
+        Some(Ok(e)) => {
+            let n = e.name.len();
+            if n > fs::NAME_MAX {
+                finish(Err(36));
+                return ptr::null_mut();
+            }
+            d.entry.name[..n].copy_from_slice(e.name.as_bytes());
+            d.entry.name[n] = 0;
+            d.entry.kind = match e.kind {
+                fs::KIND_DIR => 4,
+                fs::KIND_FILE => 8,
+                fs::KIND_DEVICE => 2,
+                _ => 0,
+            };
+            &raw mut d.entry
+        }
+        Some(Err(e)) => {
+            finish(Err(errno(e)));
+            ptr::null_mut()
+        }
+        None => ptr::null_mut(),
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn closedir(dir: *mut Dir) -> i32 {
+    if dir.is_null() {
+        return finish(Err(9)) as i32;
+    }
+    // SAFETY: caller returns ownership of this live opendir allocation exactly once.
+    drop(unsafe { Box::from_raw(dir) });
+    0
+}

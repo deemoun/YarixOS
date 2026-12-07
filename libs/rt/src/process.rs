@@ -106,6 +106,7 @@ pub struct Command<'a> {
     env: crate::env::Changes,
     /// The error stream ([`Command::stderr`]), moved in after the other handles.
     stderr: Option<Handle>,
+    declarations: Vec<(alloc::string::String, usize)>,
     /// An argument equal to the environment marker, or holding a NUL (the separator of the
     /// startup blob), was given: refused at spawn rather than silently split.
     bad_arg: bool,
@@ -124,6 +125,7 @@ impl<'a> Command<'a> {
             cpu: CPU_ANY,
             env: crate::env::Changes::default(),
             stderr: None,
+            declarations: Vec::new(),
             bad_arg: false,
         }
     }
@@ -132,6 +134,22 @@ impl<'a> Command<'a> {
         self.bad_arg |= a.as_bytes() == crate::env::MARK || a.contains('\0');
         self.args.push(0);
         self.args.extend_from_slice(a.as_bytes());
+        self
+    }
+
+    /// Override argv[0] for callers supplying a complete argument vector.
+    pub fn argv0(mut self, name: &str) -> Self {
+        self.bad_arg |= name.as_bytes() == crate::env::MARK || name.contains('\0');
+        self.args = name.as_bytes().to_vec();
+        self
+    }
+
+    /// Private startup metadata, consumed only by the immediate child.
+    pub fn startup_number(mut self, key: &str, value: usize) -> Self {
+        self.bad_arg |= key.is_empty()
+            || key == "stderr"
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric());
+        self.declarations.push((key.into(), value));
         self
     }
 
@@ -230,6 +248,12 @@ impl<'a> Command<'a> {
         if let Some(h) = self.stderr.take() {
             crate::env::declare(&mut self.args, "stderr", self.handles.len());
             self.handles.push(h);
+        }
+        for (key, value) in self.declarations {
+            crate::env::declare(&mut self.args, &key, value);
+        }
+        if self.args.len() > vibe_abi::limits::ARGS_MAX {
+            return Err(crate::Error::TOO_BIG);
         }
         let raw: Vec<u32> = self.handles.iter().map(|h| h.raw()).collect();
         let a = SpawnArgs {

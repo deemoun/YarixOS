@@ -738,6 +738,7 @@ impl Iterator for ReadDir {
                 }
                 Err(e) => {
                     self.done = true;
+                    self.buf.clear();
                     return Some(Err(e));
                 }
             }

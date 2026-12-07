@@ -69,7 +69,7 @@ pub(crate) fn split_decls(env: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// The startup handle index the declaration `name=N` this process got gives, if any.
-pub(crate) fn declared(name: &str) -> Option<usize> {
+pub fn declared(name: &str) -> Option<usize> {
     let decls = split_decls(inherited()?).1;
     decls.split(|&b| b == 0).find_map(|d| {
         let v = d.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
@@ -286,8 +286,10 @@ pub(crate) fn declare(out: &mut Vec<u8>, name: &str, index: usize) {
         out.extend_from_slice(MARK);
         out.push(0);
     }
-    out.push(0);
-    out.extend_from_slice(DECL_MARK);
+    if split_blob(out).1.is_none_or(|env| split_decls(env).1.is_empty()) {
+        out.push(0);
+        out.extend_from_slice(DECL_MARK);
+    }
     out.push(0);
     out.extend_from_slice(name.as_bytes());
     out.push(b'=');

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Compile one C translation unit and link a static YarixOS ELF.
+set -eu
+[ "$#" -eq 3 ] && [ "$2" = "-o" ] || { echo "usage: $0 source.c -o output" >&2; exit 2; }
+sdk=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+root=$(dirname "$(dirname "$sdk")")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+target=aarch64-unknown-none
+(cd "$root" && cargo build --target-dir "$root/target" --locked --release --target "$target" -p yarix-c)
+lld=$(cd "$root" && rustc --print sysroot)/lib/rustlib/$(cd "$root" && rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
+compile() {
+    "${CLANG:-clang}" --target=aarch64-none-elf -DUNIX -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector -Os -I"$sdk/include" -c "$1" -o "$2"
+}
+compile "$1" "$tmp/program.o"
+for src in open stdio strings; do compile "$sdk/src/$src.c" "$tmp/$src.o"; done
+"$lld" -flavor gnu -static --gc-sections -z max-page-size=4096 -z separate-loadable-segments -e _start \
+    "$tmp"/*.o "$root/target/$target/release/libyarix_c.a" -o "$3"

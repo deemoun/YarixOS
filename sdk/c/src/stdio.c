@@ -1,0 +1,178 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <stdarg.h>
+#define NANOPRINTF_IMPLEMENTATION
+#define NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS 1
+#define NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS 1
+#define NANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS 0
+#define NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS 0
+#define NANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS 0
+#define NANOPRINTF_USE_WRITEBACK_FORMAT_SPECIFIERS 0
+#include "nanoprintf.h"
+
+struct yarix_stream {
+    int active, fd, readable, writable, error, eof, tty_checked, line_buffered;
+    size_t pos, end, pending;
+
+};
+static FILE streams[16] = {
+    {.active=1, .fd=0, .readable=1},
+    {.active=1, .fd=1, .writable=1},
+    {.active=1, .fd=2, .writable=1}
+};
+enum { BUFFER_SIZE = 4096 };
+static unsigned char buffers[16][BUFFER_SIZE];
+static unsigned char *buffer(FILE *f) { return buffers[f - streams]; }
+FILE *stdin = streams, *stdout = streams + 1, *stderr = streams + 2;
+
+static int mode_flags(const char *mode) {
+    int flags;
+    switch (*mode++) {
+    case 'r': flags = O_RDONLY; break;
+    case 'w': flags = O_WRONLY | O_CREAT | O_TRUNC; break;
+    case 'a': flags = O_WRONLY | O_CREAT | O_APPEND; break;
+    default: errno = EINVAL; return -1;
+    }
+    while (*mode) {
+        if (*mode == '+') flags = (flags & ~3) | O_RDWR;
+        else if (*mode != 'b') { errno = EINVAL; return -1; }
+        ++mode;
+    }
+    return flags;
+}
+FILE *fdopen(int fd, const char *mode) {
+    int flags = mode_flags(mode);
+    if (flags < 0 || fcntl(fd, F_GETFD) < 0) return NULL;
+    for (size_t i=0; i<sizeof streams/sizeof *streams; ++i) {
+        if (!streams[i].active) {
+            streams[i] = (FILE){.active=1, .fd=fd, .readable=(flags&3)!=O_WRONLY, .writable=(flags&3)!=O_RDONLY};
+            return &streams[i];
+        }
+    }
+    errno = EMFILE; return NULL;
+}
+FILE *fopen(const char *path, const char *mode) {
+    int flags = mode_flags(mode);
+    if (flags < 0) return NULL;
+    int fd = open(path, flags, 0666);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, mode);
+    if (!f) { int saved = errno; close(fd); errno = saved; }
+    return f;
+}
+int fileno(FILE *f) { return f->fd; }
+int feof(FILE *f) { return f->eof; }
+int ferror(FILE *f) { return f->error; }
+static int fail(FILE *f) { f->error = 1; return EOF; }
+static int flush_output(FILE *f) {
+    size_t sent = 0;
+    while (sent < f->pending) {
+        ssize_t n = write(f->fd, buffer(f)+sent, f->pending-sent);
+        if (n <= 0) {
+            if (!n) errno = EIO;
+            f->pending -= sent;
+            for (size_t i=0; i<f->pending; ++i) buffer(f)[i] = buffer(f)[i+sent];
+            return fail(f);
+        }
+        sent += (size_t)n;
+    }
+    f->pending = 0; return 0;
+}
+int fflush(FILE *f) {
+    if (f) return flush_output(f);
+    int rc = 0;
+    for (size_t i=0; i<sizeof streams/sizeof *streams; ++i)
+        if (streams[i].active && flush_output(&streams[i]) < 0) rc = EOF;
+    return rc;
+}
+int fclose(FILE *f) {
+    int rc = flush_output(f);
+    if (close(f->fd) < 0) rc = EOF;
+    f->active = 0; return rc;
+}
+int getc(FILE *f) {
+    if (!f->readable) { errno = EBADF; return fail(f); }
+    if (f->eof || (f->pending && flush_output(f)<0)) return EOF;
+    if (f->pos == f->end) {
+        ssize_t n = read(f->fd, buffer(f), BUFFER_SIZE);
+        if (n < 0) return fail(f);
+        if (!n) { f->eof = 1; return EOF; }
+        f->pos = 0; f->end = (size_t)n;
+    }
+    return buffer(f)[f->pos++];
+}
+int putc(int c, FILE *f) {
+    if (!f->writable) { errno = EBADF; return fail(f); }
+    if (f->end > f->pos && lseek(f->fd, -(long)(f->end-f->pos), SEEK_CUR)<0) return fail(f);
+    f->end = f->pos = 0;
+    if (f->pending == BUFFER_SIZE && flush_output(f)<0) return EOF;
+    buffer(f)[f->pending++] = (unsigned char)c;
+    if (f == stdout && !f->tty_checked) {
+        int saved = errno;
+        f->line_buffered = isatty(f->fd);
+        f->tty_checked = 1;
+        errno = saved;
+    }
+    if ((f == stderr || (c == '\n' && f->line_buffered)) && flush_output(f) < 0) return EOF;
+    return (unsigned char)c;
+}
+int fputs(const char *s, FILE *f) {
+    while (*s) if (putc((unsigned char)*s++,f)==EOF) return EOF;
+    return 0;
+}
+char *fgets(char *s, int size, FILE *f) {
+    if (size<=0) return NULL;
+    int i=0;
+    while (i<size-1) {
+        int c=getc(f);
+        if (c==EOF) { if (!i || ferror(f)) return NULL; break; }
+        s[i++]=(char)c;
+        if (c=='\n') break;
+    }
+    s[i]=0; return s;
+}
+int fseek(FILE *f, long offset, int whence) {
+    if (flush_output(f)<0) return -1;
+    if (whence==SEEK_CUR && __builtin_sub_overflow(offset,(long)(f->end-f->pos),&offset)) {
+        errno=EOVERFLOW; return -1;
+    }
+    if (lseek(f->fd,offset,whence)<0) return -1;
+    f->end=f->pos=0; f->eof=0; return 0;
+}
+long ftell(FILE *f) {
+    long pos=lseek(f->fd,0,SEEK_CUR);
+    if (pos<0) return -1;
+    if (__builtin_add_overflow(pos,(long)f->pending-(long)(f->end-f->pos),&pos)) {
+        errno=EOVERFLOW; return -1;
+    }
+    return pos;
+}
+void rewind(FILE *f) { (void)fseek(f,0,SEEK_SET); f->error=0; }
+struct printer { FILE *stream; int failed; };
+static void emit(int c, void *ctx) {
+    struct printer *p=ctx;
+    if (!p->failed && putc(c,p->stream)==EOF) p->failed=1;
+}
+static int print(FILE *f, const char *fmt, va_list ap) {
+    struct printer p={f,0};
+    int n=npf_vpprintf(emit,&p,fmt,ap);
+    return p.failed ? -1 : n;
+}
+int fprintf(FILE *f,const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); int n=print(f,fmt,ap); va_end(ap); return n;
+}
+int printf(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); int n=print(stdout,fmt,ap); va_end(ap); return n;
+}
+int sprintf(char *s,const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); int n=npf_vsnprintf(s,(size_t)-1,fmt,ap); va_end(ap); return n;
+}
+void perror(const char *s) {
+    int e=errno;
+    fprintf(stderr,"%s%sYarixOS errno %d\n",s?s:"",s&&*s?": ":"",e);
+    errno=e;
+}
+extern _Noreturn void yarix_exit(int);
+_Noreturn void exit(int code) { fflush(NULL); yarix_exit(code); }
