@@ -107,6 +107,7 @@ dependencies = [
  "directory-navigator",
  "turbo-vision",
  "vibe-rt",
+ "vibe-wm",
 ]
 
 [[package]]

@@ -141,6 +141,6 @@ Code Pro, are under the SIL Open Font License 1.1 (see `assets/fonts`).
 
 ## Directory Navigator
 
-Open **Directory Navigator** from the launcher or type `dn` in Terminal. This native proof of concept browses two local directories. Use Tab to switch panes, arrows to select and Enter to enter a folder. Press T for the built-in Tetris game, then Q to return to the same panels. Q in the browser exits.
+Open **Directory Navigator** from the launcher or type `dn` in Terminal. The guest uses DN’s classic palette and three-column Brief view. Tab switches panes, Up/Down selects a neighboring entry, Left/Right moves by one column, and Enter opens the selected folder or launches a native executable. Desktop apps open their own windows, and command-line programs open in a separate terminal. Press T for the built-in Tetris game, then Q to return to the same panels. Q in the browser exits.
 
 Cargo compiles the guest ports of [Directory Navigator](https://github.com/deemoun/Directory-Navigator) 1.1.21 (panel layout and game) and Turbo Vision 4.2.0 (list state and Unicode cell renderer) into the native ARM64 executable. The adapter for terminal I/O and file access lives in `user/dn`. See the [port sources and build details](ports/README.md). The game is based on work by RIT Research Labs. Based on TinyWeb Server by RIT Research Labs. [Distribution notices](assets/licenses/dn.txt).
