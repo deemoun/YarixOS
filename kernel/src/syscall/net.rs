@@ -60,9 +60,48 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::NET_INFO => net_info(a[0], a[1], hv(a[2])?),
         sys::NET_CONFIGURE => net_configure(hv(a[0])?, a[1], a[2]),
         sys::NET_SOCKETS => net_sockets(a[0], a[1]),
+        sys::NET_REQUEST_NOTE => request_note(a[0] as usize, a[1] as usize),
+        sys::NET_PACKET_DETAIL => {
+            proc::current().get::<Resource>(hv(a[3])?, rights::PACKET_INSPECT)?;
+            let bytes = net::traffic::detail(a[2], a[1] as usize)?;
+            copy_to_user(a[0] as usize, &bytes)?;
+            Ok(bytes.len() as u64)
+        }
+        sys::HTTP_INSPECT => exchanges::call(a),
+        sys::NET_PACKET_HISTORY => {
+            let snapshot = net::traffic::history();
+            if a[1] < snapshot.len() as u64 { return Err(Error::BUFFER_TOO_SMALL); }
+            copy_to_user(a[0] as usize, snapshot.as_bytes())?;
+            Ok(snapshot.len() as u64)
+        }
+        sys::NET_REQUEST_HISTORY => request_history(a[0] as usize, a[1] as usize),
         sys::NET_WATCH => net_watch(),
         _ => Err(Error::NOSYS),
     }
+}
+
+// Volatile desktop activity history. Store only one bounded line per client event.
+static REQUESTS: crate::sync::SpinLock<alloc::collections::VecDeque<alloc::string::String>> =
+    crate::sync::SpinLock::new(alloc::collections::VecDeque::new());
+
+fn request_note(ptr: usize, len: usize) -> SysResult {
+    let mut bytes = [0; 192];
+    if len > bytes.len() { return Err(Error::INVALID); }
+    copy_from_user(&mut bytes[..len], ptr)?;
+    let text = core::str::from_utf8(&bytes[..len]).map_err(|_| Error::INVALID)?;
+    if text.chars().any(char::is_control) { return Err(Error::INVALID); }
+    let line = alloc::format!("PID {}  {}", proc::current().pid(), text);
+    let mut history = REQUESTS.lock();
+    if history.len() == 12 { history.pop_back(); }
+    history.push_front(line);
+    Ok(0)
+}
+
+fn request_history(ptr: usize, len: usize) -> SysResult {
+    let snapshot = REQUESTS.lock().iter().cloned().collect::<Vec<_>>().join("\n");
+    if len < snapshot.len() { return Err(Error::BUFFER_TOO_SMALL); }
+    copy_to_user(ptr, snapshot.as_bytes())?;
+    Ok(snapshot.len() as u64)
 }
 
 fn hv(v: u64) -> KResult<u32> {
@@ -783,3 +822,5 @@ fn net_sockets(out: u64, cap: u64) -> SysResult {
     }
     Ok(total as u64)
 }
+
+mod exchanges;

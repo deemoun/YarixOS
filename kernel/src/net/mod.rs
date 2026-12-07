@@ -209,6 +209,7 @@ pub fn init() {
     stack_seed(&mut seed);
     let now = time::now_ns();
     let mut stack = Stack::new(cfg, &seed, now);
+    stack.packet_observer = Some(traffic::record);
     drop(seed); // erases the kernel's copy
     let mut how = "loopback only";
     if let Some(d) = dev {
@@ -511,3 +512,5 @@ fn worker() {
         );
     }
 }
+
+pub(crate) mod traffic;

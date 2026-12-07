@@ -323,6 +323,7 @@ mod paint;
 mod popup;
 mod render;
 mod rows;
+pub mod wallpaper;
 pub mod textlayout;
 mod theme;
 mod automation;

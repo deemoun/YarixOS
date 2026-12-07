@@ -22,6 +22,8 @@ const BUF: usize = 16 * 1024;
 
 /// A byte stream to a server.
 pub trait Conn {
+    fn inspect(_method: &str, _url: &Url) -> u64 { 0 }
+    fn inspect_bytes(_id: u64, _response: bool, _bytes: &[u8]) {}
     type Error;
     /// Reads at least one byte, or returns 0 at end of stream.
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
@@ -32,6 +34,7 @@ pub trait Conn {
 pub trait Connector {
     type Error;
     type Conn: Conn<Error = Self::Error>;
+    fn activity(&self, _method: &str, _url: &Url, _state: &str) {}
     fn connect(&mut self, url: &Url) -> Result<Self::Conn, Self::Error>;
 }
 
@@ -290,6 +293,7 @@ pub struct Response<C: Conn> {
     pub head: Head,
     /// The URL that produced it (after redirects).
     pub url: Url,
+    capture: u64,
     conn: C,
     buf: Vec<u8>,
     pos: usize,
@@ -374,6 +378,7 @@ impl<C: Conn> Response<C> {
                     break;
                 }
             }
+            if self.capture != 0 { C::inspect_bytes(self.capture, true, &raw); }
             let h = parse_head(&raw).map_err(Error::BadResponse)?;
             if (100..200).contains(&h.status) && h.status != 101 {
                 continue;
@@ -407,6 +412,7 @@ impl<C: Conn> Response<C> {
                         _ if left == 0 => Body::ChunkEnd,
                         _ => Body::Chunk(left),
                     };
+                    if self.capture != 0 && n != 0 { C::inspect_bytes(self.capture, true, &out[..n]); }
                     self.received += n as u64;
                     return Ok(n);
                 }
@@ -415,6 +421,7 @@ impl<C: Conn> Response<C> {
                     if n == 0 {
                         self.body = Body::Done;
                     }
+                    if self.capture != 0 && n != 0 { C::inspect_bytes(self.capture, true, &out[..n]); }
                     self.received += n as u64;
                     return Ok(n);
                 }
@@ -565,13 +572,24 @@ pub fn fetch<K: Connector>(
     loop {
         // The connector handles both schemes (or refuses https itself).
         trace(Trace::Connecting(&req.url));
-        let mut conn = k.connect(&req.url).map_err(Error::Io)?;
+        k.activity(&req.method, &req.url, "Connecting");
+        let mut conn = k.connect(&req.url).map_err(|e| {
+            k.activity(&req.method, &req.url, "Connection failed");
+            Error::Io(e)
+        })?;
         let bytes = req
             .encode(user_agent)
             .map_err(|_| Error::BadRequestHeader)?;
         trace(Trace::RequestSent(&bytes));
-        conn.write_all(&bytes).map_err(Error::Io)?;
+        conn.write_all(&bytes).map_err(|e| {
+            k.activity(&req.method, &req.url, "Send failed");
+            Error::Io(e)
+        })?;
+        let capture = K::Conn::inspect(&req.method, &req.url);
+        if capture != 0 { K::Conn::inspect_bytes(capture, false, &bytes); }
+        k.activity(&req.method, &req.url, "Sent");
         let mut r = Response {
+            capture,
             head: Head::default(),
             url: req.url.clone(),
             conn,
@@ -582,7 +600,8 @@ pub fn fetch<K: Connector>(
             body: Body::None,
             received: 0,
         };
-        r.head = r.read_head()?;
+        r.head = r.read_head().inspect_err(|_| k.activity(&req.method, &req.url, "Response failed"))?;
+        k.activity(&req.method, &req.url, &alloc::format!("{}", r.head.status));
         trace(Trace::Head(&r.head));
         let head_req = req.method.eq_ignore_ascii_case("HEAD");
         r.body = if head_req || matches!(r.head.status, 204 | 304) || r.head.status < 200 {

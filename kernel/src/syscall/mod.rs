@@ -112,6 +112,8 @@ pub fn name(nr: u64) -> &'static str {
         sys::NET_CONFIGURE => "net_configure",
         sys::NET_SOCKETS => "net_sockets",
         sys::NET_WATCH => "net_watch",
+        sys::NET_REQUEST_NOTE => "net_request_note",
+        sys::NET_REQUEST_HISTORY => "net_request_history",
         sys::AUDIO_PLAY => "audio_play",
         sys::AUDIO_VOLUME => "audio_volume",
         sys::AUDIO_SET_VOLUME => "audio_set_volume",

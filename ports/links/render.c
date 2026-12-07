@@ -82,7 +82,7 @@ void *memrchr(const void *p, int c, size_t n) {
 }
 
 int render_main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && (argc != 4 || strcmp(argv[3], "--controls"))) return 2;
     long width = strtol(argv[2], NULL, 10);
     if (width < 10 || width > 240) return 2;
     unsigned char *src = mem_alloc(4096);
@@ -110,7 +110,7 @@ int render_main(int argc, char **argv) {
     struct cache_entry *ce = mem_calloc(sizeof(*ce) + strlen(argv[1]));
     strcpy(cast_char ce->url, argv[1]);
     really_format_html(ce, src, src + size, doc, 0);
-    /* NUL separates rendered UTF-8 from (number, URL) string pairs. */
+    /* NUL separates rendered UTF-8 from (number, URL, rendered label) triples. */
     for (int y = 0; y < doc->y; y++) {
         for (int x = 0; x < doc->data[y].l; x++) {
             unsigned c; unsigned char at;
@@ -129,6 +129,38 @@ int render_main(int argc, char **argv) {
         putc(0, stdout);
         fputs(cast_const_char l->where, stdout);
         putc(0, stdout);
+        int previous_y = -1;
+        for (int j = 0; j < l->n; j++) {
+            int x = l->pos[j].x, y = l->pos[j].y;
+            if (y < 0 || y >= doc->y || x < 0 || x >= doc->data[y].l) continue;
+            if (previous_y >= 0 && previous_y != y) putc(' ', stdout);
+            previous_y = y;
+            unsigned c; unsigned char attr;
+            get_char_attr(doc, x, y, &c, &attr);
+            if (c < 32 || (c >= 127 && c < 160)) c = ' ';
+            fputs(cast_const_char encode_utf_8(c), stdout);
+        }
+        putc(0, stdout);
+    }
+    if (argc == 4) {
+        /* An empty link number marks the start of the form control records. */
+        putc(0, stdout);
+        struct form_control *fc;
+        struct list_head *lfc;
+        foreach(struct form_control, fc, lfc, doc->forms) {
+            printf("%d %d %d %d %d %d %d", fc->form_num, fc->position, fc->type,
+                   fc->method, fc->ro, fc->default_state, fc->maxlength);
+            putc(0, stdout);
+            if (fc->action) fputs(cast_const_char fc->action, stdout);
+            putc(0, stdout);
+            if (fc->name) fputs(cast_const_char fc->name, stdout);
+            putc(0, stdout);
+            unsigned char *value = fc->default_value;
+            if (fc->type == FC_SELECT && fc->default_state >= 0 && fc->default_state < fc->nvalues)
+                value = fc->values[fc->default_state];
+            if (value) fputs(cast_const_char value, stdout);
+            putc(0, stdout);
+        }
     }
     return fflush(stdout) != 0;
 }

@@ -15,6 +15,43 @@ def check(guest, command, status=0):
     wait_for(guest, f"YS-result-{status}\r\n".encode())
 
 
+def web_checks(guest):
+    # Use a deterministic guest HTTP endpoint for the sample's public URL.
+    check(guest, """sed 's|https://httpbin.org/post|http://127.0.0.1:18082/post|' /examples/post.html >/data/post.html""")
+    check(guest, """sed 's|/examples/post.html|/data/post.html|' /examples/web.ys >/data/sample.ys""")
+    guest.stdin.write(br"""printf 'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nDemo' | nc -l -v 18082 >/data/sample-request &
+""")
+    guest.stdin.flush()
+    wait_for(guest, b"listening on port 18082")
+    check(guest, "sh -c 'ys /data/sample.ys' >/data/feedback")
+    check(guest, "grep -F 'POST http://127.0.0.1:18082/post -> 200' /data/feedback")
+    check(guest, "grep -F Demo /data/feedback")
+    check(guest, "grep -F 'message=Hello+from+YarixScript' /data/sample-request")
+    check(guest, """echo '<a href="a.html">Next</a> <a href="b.html">Next</a>' >/data/duplicates.html""")
+    check(guest, """echo 'web("/data/duplicates.html").link("Next").click()' >/data/duplicate.ys""")
+    check(guest, "ys /data/duplicate.ys 2>/data/error", 1)
+    check(guest, "grep -F 'multiple links' /data/error")
+    for method, port in [("get", 18080), ("post", 18081)]:
+        form = (f'<form method="{method}" action="http://127.0.0.1:{port}/search">'
+                '<input type="hidden" name="lang" value="en"><input name="q">'
+                '<input type="submit" value="Search"></form>')
+        check(guest, f"echo '{form}' >/data/form.html")
+        script = ['let p = web("/data/form.html")', 'p.fill("q", "a & b")',
+                  'expect p.status() == ""', 'p.submit("Search")', 'p.should_see("Found results")',
+                  'expect p.status() == "200"', 'expect p.requests().ends_with(" -> 200")']
+        check(guest, "printf '%s\\n' " + " ".join(f"'{line}'" for line in script) + " >/data/form.ys")
+        # Delay the fixture body. The user script itself contains no timing instructions.
+        response = r"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
+        command = (f"""sh -c 'printf "{response}"; sleep 1; printf "<p>Found results</p>"' """
+                   f"| nc -l -v {port} >/data/request &\n")
+        guest.stdin.write(command.encode())
+        guest.stdin.flush()
+        wait_for(guest, f"listening on port {port}".encode())
+        check(guest, "ys /data/form.ys")
+        check(guest, "grep -F 'lang=en&q=a+%26+b' /data/request")
+        check(guest, f"grep -F '{method.upper()} /search' /data/request")
+
+
 def main():
     build()
     with tempfile.TemporaryDirectory() as tmp:
@@ -33,6 +70,7 @@ def main():
                               stderr=subprocess.STDOUT) as guest:
             try:
                 wait_for(guest, b"first frame on screen")
+                web_checks(guest)
                 check(guest, "ys /examples/counter.ys")
                 check(guest, "ys inspect Counter | grep '@increment'")
                 check(guest, "yarixscript /examples/calculator.ys")

@@ -439,6 +439,14 @@ pub mod sys {
     /// watch costs nothing while the network is quiet. Errors: `LIMIT`, `NO_MEMORY`.
     pub const NET_WATCH: u64 = 154;
     /// First and last numbers of the network range (`NOSYS` for unassigned ones).
+    /// Publish a bounded HTTP client activity record or read recent records newest first.
+    pub const NET_REQUEST_NOTE: u64 = 155;
+    pub const NET_REQUEST_HISTORY: u64 = 156;
+
+    pub const NET_PACKET_HISTORY: u64 = 157;
+
+    pub const NET_PACKET_DETAIL: u64 = 158;
+    pub const HTTP_INSPECT: u64 = 159;
     pub const NET_FIRST: u64 = 140;
     pub const NET_LAST: u64 = 159;
 
@@ -600,6 +608,8 @@ pub mod rights {
     pub const POWER: u32 = 1 << 11;
     /// Connect to the scripting endpoint of an open app.
     pub const AUTOMATE: u32 = 1 << 12;
+    /// Inspect captured network packet bytes.
+    pub const PACKET_INSPECT: u32 = 1 << 13;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;

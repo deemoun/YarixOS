@@ -26,6 +26,7 @@ use crate::pages::page;
 
 #[derive(Clone)]
 pub enum NetMsg {
+    Requests,
     /// The net watch fired.
     Changed,
     /// The counters' refresh while the page is shown.
@@ -134,6 +135,7 @@ pub fn build(b: &mut Builder<'_, Msg>, ids: &mut NetIds) -> WidgetId {
                             b.caption("").wrap().bind(&mut ids.caption);
                         });
                         b.label("").dim().bind(&mut ids.method);
+                        b.button("Show requests").on_click(Msg::Net(NetMsg::Requests));
                     });
                 ids.details = b.column().spacing(0).children(|b| {
                     b.separator();
@@ -259,6 +261,16 @@ impl NetPage {
 
     pub fn update(&mut self, ui: &mut Ui<Msg>, m: NetMsg) {
         match m {
+            NetMsg::Requests => {
+                let mut command = vibe_rt::process::Command::new("/bin/monitor").arg("--network");
+                use vibe_rt::abi::rights;
+                if let Some(h) = self.resource.as_ref().and_then(|r| r.duplicate(rights::BASIC | rights::PACKET_INSPECT).ok()) {
+                    command = command.handle(h);
+                }
+                if let Err(e) = command.spawn() {
+                    ui.set_text(self.ids.caption, &format!("Could not open System Monitor: {e:?}"));
+                }
+            }
             NetMsg::Changed => self.refresh(ui),
             NetMsg::Tick => {
                 if let Ok(i) = net::interface() {

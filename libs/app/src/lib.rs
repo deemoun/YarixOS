@@ -244,7 +244,12 @@ pub fn theme(fonts: Fonts, dark: bool) -> Theme {
 }
 
 /// Default layout for newly opened Files windows.
-pub const FILES_LAYOUT_PATH: &str = "/data/etc/files-layout";
+pub const FILES_LAYOUT_PATH: &str = "/data/AppSettings/com.yarixos.files/layout";
 pub fn files_dual_default() -> bool {
-    vibe_rt::fs::read_to_string(FILES_LAYOUT_PATH).is_ok_and(|s| s.trim() == "dual")
+    match vibe_rt::fs::read_to_string(FILES_LAYOUT_PATH) {
+        Ok(s) => s.trim() == "dual",
+        Err(vibe_rt::Error::NOT_FOUND) => vibe_rt::fs::read_to_string("/data/etc/files-layout")
+            .is_ok_and(|s| s.trim() == "dual"),
+        Err(_) => false,
+    }
 }

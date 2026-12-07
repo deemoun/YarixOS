@@ -175,8 +175,10 @@ pub(crate) enum PanelHit {
     Bar,
     Launcher,
     Task(u32),
+    Quick(usize),
     Layout,
     Status,
+    Network,
     Volume,
     Clock,
     Power,
@@ -184,6 +186,7 @@ pub(crate) enum PanelHit {
 
 pub(crate) struct Panel {
     pub volume: Option<u8>,
+    pub network: (bool, bool),
     pub rect: Rect,
     pub cache: Surface<'static>,
     /// The whole cache must be re-rendered.
@@ -191,6 +194,7 @@ pub(crate) struct Panel {
     /// Part of the cache (local) to re-render when not `dirty`: the bands of items whose
     /// look changed (a clock tick, a status gauge, a hover), so a tick repaints its item only.
     pub part: Rect,
+    pub quick: Vec<(usize, Icon, Rect)>,
     pub tasks: Vec<(u32, Rect)>,
     pub hover: Option<PanelHit>,
     pub pressed: Option<PanelHit>,
@@ -202,7 +206,7 @@ const P_BTN: i32 = 38;
 
 impl Panel {
     pub fn new(screen: Size, s: Scale) -> Panel {
-        let mut p = Panel { volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, tasks: Vec::new(), hover: None, pressed: None, s };
+        let mut p = Panel { network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
@@ -239,7 +243,12 @@ impl Panel {
     }
     pub fn status_rect(&self) -> Rect {
         let l = self.layout_rect();
-        Rect::new(l.x - self.px(4 + 64), self.y0(), self.px(64), self.px(P_BTN))
+        Rect::new(l.x - self.px(4 + 100), self.y0(), self.px(100), self.px(P_BTN))
+    }
+
+    fn network_rect(&self) -> Rect {
+        let s = self.status_rect();
+        Rect::new(s.x + self.px(64), s.y, self.px(36), s.h)
     }
 
     pub fn volume_rect(&self) -> Rect {
@@ -257,10 +266,12 @@ impl Panel {
         match h {
             PanelHit::Bar => None,
             PanelHit::Launcher => Some(self.launcher_btn()),
+            PanelHit::Quick(app) => self.quick.iter().find(|q| q.0 == app).map(|q| q.2),
             PanelHit::Task(id) => self.tasks.iter().find(|(i, _)| *i == id).map(|(_, r)| *r),
             PanelHit::Layout => Some(self.layout_rect()),
             PanelHit::Volume => Some(self.volume_rect()),
-            PanelHit::Status => Some(self.status_rect()),
+            PanelHit::Network => Some(self.network_rect()),
+            PanelHit::Status => { let mut r = self.status_rect(); r.w = self.px(64); Some(r) },
             PanelHit::Clock => Some(self.clock_rect()),
             PanelHit::Power => Some(self.power_btn()),
         }
@@ -277,10 +288,17 @@ impl Panel {
 
     /// Lays out taskbar buttons: `items` are (window id, preferred width) in taskbar order.
     /// Buttons keep their preferred width when they fit, else share the room equally.
-    pub fn layout_tasks(&mut self, items: &[(u32, i32)]) {
+    pub fn layout_tasks(&mut self, items: &[(u32, i32)], pins: &[(usize, Icon)]) {
         self.tasks.clear();
-        let x0 = self.launcher_btn().right() + self.px(10);
+        let mut x0 = self.launcher_btn().right() + self.px(10);
         let x1 = if self.volume.is_some() { self.volume_rect() } else { self.status_rect() }.x - self.px(12);
+        self.quick.clear();
+        for &(app, icon) in pins {
+            let width = self.px(34);
+            if x0 + width > x1 { break; }
+            self.quick.push((app, icon, Rect::new(x0, self.y0(), width, self.px(P_BTN))));
+            x0 += width + self.px(2);
+        }
         let n = items.len() as i32;
         if n == 0 {
             return;
@@ -329,8 +347,12 @@ impl Panel {
             return Some(PanelHit::Layout);
         }
         if self.volume.is_some() && self.volume_rect().contains(l) { return Some(PanelHit::Volume); }
+        if self.network_rect().contains(l) { return Some(PanelHit::Network); }
         if self.status_rect().contains(l) {
             return Some(PanelHit::Status);
+        }
+        if let Some(&(app, _, _)) = self.quick.iter().find(|q| q.2.contains(l)) {
+            return Some(PanelHit::Quick(app));
         }
         Some(self.tasks.iter().find(|(_, r)| r.contains(l)).map_or(PanelHit::Bar, |(id, _)| PanelHit::Task(*id)))
     }
@@ -365,6 +387,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     let lb = p.launcher_btn();
     let (pw, cr, lr, sr) = (p.power_btn(), p.clock_rect(), p.layout_rect(), p.status_rect());
     let (volume_rect, track, volume) = (p.volume_rect(), p.volume_track(), p.volume);
+    let network_rect = p.network_rect();
     let tasks = p.tasks.clone();
     let colors = look.ui.colors;
     let mut c = p.cache.canvas();
@@ -391,6 +414,12 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     icons.draw_centered(&mut c, Icon::Grid, lb, px(20), colors.accent);
     // Separator between launcher and tasks.
     c.fill_rect(Rect::new(lb.right() + px(5), px(14), l, px(PANEL_H - 28)), look.border);
+    for &(app, icon, rect) in &p.quick {
+        if let Some(bg) = bg_for(PanelHit::Quick(app), false) {
+            c.fill_rounded_rect(rect, pxf(9.0), bg);
+        }
+        icons.draw_centered(&mut c, icon, rect, px(20), colors.accent);
+    }
     // Taskbar.
     for (id, r) in &tasks {
         let Some(w) = st.wins.iter().find(|w| w.id == *id) else { continue };
@@ -426,7 +455,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     }
     // Status meters: CPU and memory as two slim vertical gauges.
     if let Some(bg) = bg_for(PanelHit::Status, false) {
-        c.fill_rounded_rect(sr, pxf(10.0), bg);
+        c.fill_rounded_rect(Rect::new(sr.x, sr.y, px(64), sr.h), pxf(10.0), bg);
     }
     let mem = (st.status.mem_used.min(st.status.mem_total).saturating_mul(100)).checked_div(st.status.mem_total).unwrap_or(0) as i32;
     for (k, (icon, v)) in [(Icon::Cpu, st.status.cpu.min(100) as i32), (Icon::Memory, mem)].iter().enumerate() {
@@ -438,6 +467,13 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
         let h = (track.h * v / 100).clamp(if *v > 0 { px(2) } else { 0 }, track.h);
         let col = if *v >= 90 { colors.danger } else if *v >= 70 { colors.warning } else { colors.accent };
         c.fill_rounded_rect(Rect::new(track.x, track.bottom() - h, track.w, h), tw as f32 * 0.5, col);
+    }
+    if let Some(bg) = bg_for(PanelHit::Network, false) {
+        c.fill_rounded_rect(network_rect, pxf(10.0), bg);
+    }
+    for (offset, icon, active) in [(65, Icon::ArrowUp, p.network.0), (81, Icon::ArrowDown, p.network.1)] {
+        let color = if active { colors.accent } else { colors.text_disabled };
+        icons.draw_centered(&mut c, icon, Rect::new(sr.x + px(offset), sr.y, px(16), sr.h), px(16), color);
     }
     // Keyboard layout chip.
     if let Some(bg) = bg_for(PanelHit::Layout, false) {
@@ -694,6 +730,8 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    Pin,
+    Unpin,
     RemoveShortcut,
     DisplaySettings,
     TestSound,
@@ -726,11 +764,14 @@ pub(crate) enum MenuAnchor {
     Power(Rect),
     Desktop(Point),
     Shortcut(Point, usize),
+    Quick(Point, usize, bool),
 }
 
 impl MenuAnchor {
     fn items(self) -> &'static [Option<MenuItem>] {
         match self {
+            Self::Quick(_, _, true) => &[Some(MenuItem::Unpin)],
+            Self::Quick(_, _, false) => &[Some(MenuItem::Pin)],
             Self::Sound(_) => &[Some(MenuItem::TestSound)],
             Self::Power(_) => &MENU,
             Self::Shortcut(..) => &[Some(MenuItem::RemoveShortcut)],
@@ -787,7 +828,7 @@ impl Menu {
         let m = scale.px(4);
         let (x, y) = match anchor {
             MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
-            MenuAnchor::Desktop(p) | MenuAnchor::Shortcut(p, _) => (p.x, p.y),
+            MenuAnchor::Quick(p, ..) | MenuAnchor::Desktop(p) | MenuAnchor::Shortcut(p, _) => (p.x, p.y),
         };
         self.rect = Rect::new(
             x.clamp(m, (screen.w - s.w - m).max(m)),
@@ -849,6 +890,8 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         }
         let danger = item == MenuItem::PowerOff;
         let (icon, label) = match item {
+            MenuItem::Pin => (Icon::Star, "Pin to Quick Launch"),
+            MenuItem::Unpin => (Icon::Close, "Unpin from Quick Launch"),
             MenuItem::RemoveShortcut => (Icon::Close, "Remove Shortcut"),
             MenuItem::TestSound => (Icon::Volume, "Test Sound"),
             MenuItem::Terminal => (Icon::Terminal, "Terminal"),

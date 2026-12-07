@@ -656,6 +656,10 @@ fn http_error(e: TlsError) -> HttpNetError {
 }
 
 impl vibe_http::http::Conn for HttpsConn {
+    fn inspect(method: &str, url: &vibe_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
+    fn inspect_bytes(id: u64, response: bool, bytes: &[u8]) {
+        crate::sys::http_append(id, response, bytes);
+    }
     type Error = HttpNetError;
     fn read(&mut self, buf: &mut [u8]) -> core::result::Result<usize, HttpNetError> {
         match self {
@@ -701,6 +705,9 @@ impl HttpsConnector {
 }
 
 impl vibe_http::http::Connector for HttpsConnector {
+    fn activity(&self, method: &str, url: &vibe_http::url::Url, state: &str) {
+        crate::net::record_http(method, url, state);
+    }
     type Error = HttpNetError;
     type Conn = HttpsConn;
     fn connect(

@@ -92,7 +92,9 @@ impl Engine {
             self.wins.iter().filter(|w| w.in_taskbar()).map(|w| (w.seq, w.id, crate::shell::Panel::task_width(&look, &w.title))).collect();
         ids.sort_unstable();
         let items: Vec<(u32, i32)> = ids.into_iter().map(|(_, id, w)| (id, w)).collect();
-        self.panel.layout_tasks(&items);
+        let pins = self.pins.iter().filter_map(|cmd| self.apps.iter().enumerate()
+            .find(|(_, app)| &app.command == cmd).map(|(index, app)| (index, app.icon))).collect::<Vec<_>>();
+        self.panel.layout_tasks(&items, &pins);
         self.dirty_panel();
     }
 

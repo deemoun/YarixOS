@@ -15,6 +15,10 @@ use crate::{Msg, SECTIONS};
 #[derive(Default)]
 pub struct Ids {
     pub sidebar: WidgetId,
+    pub search: WidgetId,
+    pub no_results: WidgetId,
+    pub volume: WidgetId,
+    pub volume_note: WidgetId,
     pub pages: Vec<WidgetId>,
     pub tiles: [WidgetId; 2],
     pub theme_caption: WidgetId,
@@ -103,7 +107,7 @@ pub fn build(ui: &mut Ui<Msg>, s: &Settings) -> Ids {
     let mut ids = Ids::default();
     let items = SECTIONS
         .iter()
-        .map(|(name, icon)| ListItem::new(name).icon(*icon, Tone::Accent))
+        .map(|section| ListItem::new(section.name).icon(section.icon, Tone::Accent))
         .collect();
     ui.build(|b| {
         b.row()
@@ -125,6 +129,9 @@ pub fn build(ui: &mut Ui<Msg>, s: &Settings) -> Ids {
                                 b.icon(Icon::Settings, 22).tone(Tone::Accent);
                                 b.heading("Settings");
                             });
+                        b.dropdown(crate::GROUPS, 0).on_select(Msg::Group);
+                        b.text_field("").placeholder("Search settings").on_change(Msg::Search).bind(&mut ids.search);
+                        b.caption("No matching settings").visible(false).bind(&mut ids.no_results);
                         b.list(VecModel { items })
                             .transparent()
                             .row_height(38)
@@ -170,6 +177,17 @@ pub fn build(ui: &mut Ui<Msg>, s: &Settings) -> Ids {
                             });
                         },
                     );
+                    ids.pages.push(p);
+                    let p = page(b, "Sound", "Adjust the desktop playback volume.", |b| {
+                        b.card().spacing(8).children(|b| {
+                            b.row().spacing(8).children(|b| {
+                                b.heading("Output volume").fill();
+                                b.label("").bind(&mut ids.volume_note);
+                            });
+                            b.slider(0.0, 100.0, 0.0).step(1.0).align(Align::Stretch)
+                                .on_change(Msg::Volume).bind(&mut ids.volume);
+                        });
+                    });
                     ids.pages.push(p);
                 });
             });

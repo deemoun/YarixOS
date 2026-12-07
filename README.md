@@ -223,10 +223,25 @@ For a cross-app example, create a scratch document with `echo hello > /data/note
 
 For app authors, set `"functions": "open"` in the bundle's `app.json` and add `.open_functions()` to its `WindowOptions`. Standard widgets then support inspection and input. Use `.script_id("name")` on a widget to give scripts a selector that survives layout changes. Implement `App::script_functions` and `App::script_call` for operations on app data. The desktop Terminal and serial console supply the interpreter's automation capability. Scripts work in a headless QEMU guest with the compositor running.
 
+### Web automation with YarixScript
+
+Run `ys /examples/web.ys` in the guest to follow a local link, then POST the sample message “Hello from YarixScript” to https://httpbin.org/post and print the request, HTTP status and rendered echo response. The second step requires networking. Left-click the panel’s network arrows or choose **Show requests** in Network settings to open System Monitor’s live Network tab. Recent packets shows the latest 32 incoming, outgoing and loopback packets, including ping requests and replies. Select a packet to inspect retained traffic for that exchange. Previous and Next page through captured HTTP/1 text and the complete packet bytes in hexadecimal and ASCII. TLS packets show their encrypted wire bytes. In **HTTP and HTTPS exchanges**, click **Start capture** before running a built-in HTTP client, then select its exchange to see **Request** and **Response** side by side. Each pane pages independently. Capture includes sensitive headers and bodies in memory, retains eight exchanges and up to 1 MiB per side, and marks truncation. **Stop and clear** erases these records. Response capture includes the body bytes the client actually reads. The tab also keeps the latest 12 HTTP client events and lists current connected sockets. A web script uses a headless Links page. Opening a page, clicking a link, and submitting a form each wait for redirects, the response body, and rendering before the next line runs.
+
+```text
+let page = web("/share/links/index.html")
+page.link("Keyboard shortcuts").click()
+page.should_see("Open selected link")
+expect page.url().ends_with("/keys.html")
+```
+
+`web()` accepts HTTP(S) addresses and guest files. Link locators use the rendered label with whitespace normalized and resolve against the current page on each click. Missing or ambiguous matches fail the script. For ordinary HTML forms, use `page.fill("q", "YarixOS")` to set the text control named `q` and `page.submit("Search")` to activate the submit control with value `Search`. GET and URL-encoded POST are supported. `page.text()` returns the rendered page, including HTTP error pages. `page.status()` returns the final HTTP status as text. `page.requests()` lists the method, URL and response status for each hop of the latest navigation. Both return empty text for local files. The desktop panel’s up and down arrows light up when the guest network interface sends or receives packets during a sampling interval. Links processes static HTML; JavaScript-driven applications, cookies, file uploads, and multipart forms are outside this backend.
+
 ### Dual-pane Files
 
 Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.
 
 ### Desktop shortcuts
+
+Search in **Settings** by feature, such as “volume”, “DNS”, or “dual pane”. **Sound** and the panel speaker control share the same output volume. Desktop preferences, including volume and ordered Quick Launch pins, are saved in `/data/etc/desktop.conf`. Files saves its default layout under `/data/AppSettings/com.yarixos.files/`. Earlier pin lists and Files preferences are read automatically.
 
 Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click the icon and choose **Remove Shortcut** to remove just the link. Custom shortcuts are saved in `/data/home/Desktop/` and survive reboot.

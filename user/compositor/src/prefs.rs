@@ -95,6 +95,22 @@ struct Shared {
 }
 
 impl Store {
+    pub fn volume(&self) -> Option<u8> { self.doc.get("volume")?.parse().ok().filter(|v| *v <= 100) }
+
+    pub fn quick_launch(&mut self) -> Vec<String> {
+        if let Some(pins) = self.doc.quick_launch() { return pins; }
+        if let Ok(text) = fs::read_to_string("/data/etc/quick-launch.conf") {
+            let pins: Vec<String> = text.lines().map(String::from).collect();
+            self.set_quick_launch(&pins, 0);
+            return pins;
+        }
+        Vec::new()
+    }
+
+    pub fn set_quick_launch(&mut self, pins: &[String], now: u64) {
+        self.doc.set_quick_launch(pins);
+        self.due = Some(now + DEBOUNCE_MS);
+    }
     /// Records a change made by the user; the file is written [`DEBOUNCE_MS`] after the last
     /// one.
     pub fn changed(&mut self, s: &Setting, now: u64) {
@@ -140,40 +156,26 @@ impl Store {
 
     /// Writes a pending change now (power off / reboot), after any write in flight.
     pub fn flush_now(&mut self) {
-        let queued = self.writer.as_ref().and_then(|sh| sh.pending.lock().take());
-        if self.due.take().is_none() && queued.is_none() {
-            // Nothing pending; still wait for a write in flight to finish.
-            if let Some(sh) = &self.writer {
-                drop(sh.io.lock());
-            }
-            return;
-        }
-        let text = self.doc.to_text();
-        match &self.writer {
-            Some(sh) => {
-                let mut last = sh.io.lock();
-                let _ = write_logged(&text, &mut last);
-            }
-            None => {
-                let _ = write_logged(&text, &mut None);
-            }
+        let dirty = self.due.take().is_some();
+        if let Some(sh) = &self.writer {
+            let mut io = sh.io.lock();
+            let queued = sh.pending.lock().take().is_some();
+            if dirty || queued { let _ = write_logged(&self.doc.to_text(), &mut io); }
+        } else if dirty {
+            let _ = write_logged(&self.doc.to_text(), &mut None);
         }
     }
 }
 
 fn writer(sh: &Shared) {
     loop {
-        let text = {
-            let mut p = sh.pending.lock();
-            loop {
-                if let Some(t) = p.take() {
-                    break t;
-                }
-                p = sh.wake.wait(p);
-            }
-        };
+        {
+            let mut pending = sh.pending.lock();
+            while pending.is_none() { pending = sh.wake.wait(pending); }
+        }
         let mut last = sh.io.lock();
-        let _ = write_logged(&text, &mut last);
+        let text = sh.pending.lock().take();
+        if let Some(text) = text { let _ = write_logged(&text, &mut last); }
     }
 }
 

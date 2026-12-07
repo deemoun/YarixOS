@@ -562,6 +562,13 @@ fn desktop_context_menu_clamps_dismisses_and_launches_terminal_once() {
 }
 
 #[test]
+fn network_arrows_open_monitor_network_view() {
+    let mut r = Raw::new();
+    r.click(1075, 768);
+    assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/monitor --network".into() }]);
+}
+
+#[test]
 fn speaker_drag_changes_volume_and_context_item_plays_preview() {
     let mut r = Raw::new();
     r.eng.set_audio_volume(Some(65));
@@ -574,7 +581,7 @@ fn speaker_drag_changes_volume_and_context_item_plays_preview() {
     assert!(r.actions.iter().any(|a| matches!(a, HostAction::SetVolume(0))));
     assert!(matches!(r.actions.last(), Some(HostAction::SetVolume(100))));
     r.actions.clear();
-    r.move_to(990, 768);
+    r.move_to(950, 768);
     for pressed in [true, false] {
         r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
     }

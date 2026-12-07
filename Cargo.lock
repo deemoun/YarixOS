@@ -651,6 +651,7 @@ dependencies = [
 name = "ys"
 version = "0.1.0"
 dependencies = [
+ "links",
  "vibe-json",
  "vibe-rt",
 ]

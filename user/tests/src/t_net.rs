@@ -773,6 +773,11 @@ fn hostile() {
                 _ => 0,
             };
         }
+        // Output syscalls can legitimately write to a valid address. Give them an
+        // owned buffer or an invalid pointer, independently of the randomized length.
+        if matches!(n, nr::NET_PACKET_HISTORY | nr::NET_REQUEST_HISTORY | nr::NET_PACKET_DETAIL) {
+            if a[0] == ga || a[0] == bp { a[0] = bp; a[1] = a[1].min(buf.len() as u64); }
+        }
         // Never block: deadline arguments 0.
         match n {
             nr::SOCKET_CONNECT | nr::SOCKET_ACCEPT => a[2] = 0,

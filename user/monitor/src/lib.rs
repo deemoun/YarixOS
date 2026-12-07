@@ -18,6 +18,7 @@ pub mod cpu;
 pub mod fmt;
 pub mod graph;
 pub mod net;
+pub mod packet;
 pub mod table;
 
 #[cfg(test)]

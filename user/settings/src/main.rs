@@ -37,25 +37,38 @@ use pages::Ids;
 vibe_rt::entry!(main);
 
 /// Sidebar sections, in order.
-pub const SECTIONS: [(&str, Icon); 9] = [
-    ("Appearance", Icon::Sun),
-    ("Display", Icon::Grid),
-    ("Network", Icon::Network),
-    ("Remote Login", Icon::Terminal),
-    ("Keyboard", Icon::Edit),
-    ("Date & time", Icon::Clock),
-    ("Storage", Icon::Folder),
-    ("About", Icon::Info),
-    ("Files", Icon::Folder),
+struct Section {
+    name: &'static str,
+    icon: Icon,
+    group: &'static str,
+    keywords: &'static str,
+}
+
+const GROUPS: &[&str] = &["All settings", "Desktop", "System", "Applications"];
+const SECTIONS: &[Section] = &[
+    Section { name: "Appearance", icon: Icon::Sun, group: "Desktop", keywords: "theme dark light motion" },
+    Section { name: "Display", icon: Icon::Grid, group: "Desktop", keywords: "resolution scale monitor" },
+    Section { name: "Network", icon: Icon::Network, group: "System", keywords: "ip dns gateway dhcp traffic" },
+    Section { name: "Remote Login", icon: Icon::Terminal, group: "System", keywords: "ssh server keys" },
+    Section { name: "Keyboard", icon: Icon::Edit, group: "Desktop", keywords: "layout typing" },
+    Section { name: "Date & time", icon: Icon::Clock, group: "System", keywords: "clock timezone offset" },
+    Section { name: "Storage", icon: Icon::Folder, group: "System", keywords: "disk space" },
+    Section { name: "About", icon: Icon::Info, group: "System", keywords: "version system" },
+    Section { name: "Files", icon: Icon::Folder, group: "Applications", keywords: "file manager folders dual pane" },
+    Section { name: "Sound", icon: Icon::Volume, group: "System", keywords: "audio volume playback speaker mute" },
 ];
 const NETWORK: usize = 2;
 const REMOTE: usize = 3;
 const DATE_TIME: usize = 5;
+const SOUND: usize = 9;
 const STORAGE: usize = 6;
 
 #[derive(Clone)]
 pub enum Msg {
     Section(usize),
+    Search,
+    Group(usize),
+    Volume(f32),
     Settings(Settings),
     Visible(bool),
     Tick(u32),
@@ -86,6 +99,8 @@ struct SettingsApp {
     cx: Context<Msg>,
     ids: Ids,
     section: usize,
+    results: alloc::vec::Vec<usize>,
+    group: usize,
     settings: Settings,
     known: bool,
     light: Palette,
@@ -123,6 +138,8 @@ impl SettingsApp {
             cx: cx.clone(),
             ids,
             section: 0,
+            group: 0,
+            results: (0..SECTIONS.len()).collect(),
             settings,
             known: false,
             light,
@@ -144,7 +161,7 @@ impl SettingsApp {
         while let Some(a0) = args.next() {
             if a0 == "--page"
                 && let Some(page) = args.next()
-                && let Some(n) = SECTIONS.iter().position(|(name, _)| name.eq_ignore_ascii_case(page))
+                && let Some(n) = SECTIONS.iter().position(|s| s.name.eq_ignore_ascii_case(page))
                     .or_else(|| page.parse::<usize>().ok())
             {
                 a.section = n.min(SECTIONS.len() - 1);
@@ -153,6 +170,22 @@ impl SettingsApp {
         ui.set_selected(a.ids.sidebar, Some(a.section));
         a.show_section(ui);
         a
+    }
+
+    fn filter_sections(&mut self, ui: &mut Ui<Msg>) {
+        let query = ui.text(self.ids.search).trim().to_ascii_lowercase();
+        self.results = SECTIONS.iter().enumerate().filter_map(|(i, section)| {
+            let in_group = self.group == 0 || GROUPS.get(self.group) == Some(&section.group);
+            let matches = section.name.to_ascii_lowercase().contains(&query) || section.keywords.contains(&query);
+            (in_group && matches).then_some(i)
+        }).collect();
+        let items = self.results.iter().map(|&i| {
+            let section = &SECTIONS[i];
+            ListItem::new(section.name).icon(section.icon, Tone::Accent)
+        }).collect();
+        ui.set_list_model(self.ids.sidebar, VecModel { items });
+        ui.set_selected(self.ids.sidebar, self.results.iter().position(|&i| i == self.section));
+        ui.set_visible(self.ids.no_results, self.results.is_empty());
     }
 
     fn show_section(&mut self, ui: &mut Ui<Msg>) {
@@ -172,7 +205,7 @@ impl SettingsApp {
     fn update_ticking(&mut self, ui: &mut Ui<Msg>) {
         self.net
             .set_shown(ui, self.section == NETWORK && self.cx.visible());
-        let want = self.section == DATE_TIME && self.cx.visible();
+        let want = matches!(self.section, DATE_TIME | SOUND) && self.cx.visible();
         if want && !self.ticking {
             self.ticking = true;
             self.tick_gen = self.tick_gen.wrapping_add(1);
@@ -186,6 +219,18 @@ impl SettingsApp {
 
     /// Updates the clock texts and schedules the next tick just after the next second.
     fn tick(&mut self, ui: &mut Ui<Msg>) {
+        if self.section == SOUND {
+            let volume = vibe_rt::sys::audio_volume().ok();
+            ui.set_enabled(self.ids.volume, volume.is_some());
+            if let Some(value) = volume {
+                ui.set_value(self.ids.volume, f32::from(value));
+                ui.set_text(self.ids.volume_note, &format!("{value}%"));
+            } else {
+                ui.set_text(self.ids.volume_note, "No playback device");
+            }
+            ui.after(1000, Msg::Tick(self.tick_gen));
+            return;
+        }
         let Ok(ns) = vibe_rt::time::wall_clock_ns() else {
             ui.set_text(self.ids.time, "No clock");
             ui.set_text(self.ids.date, "This machine has no real-time clock");
@@ -408,11 +453,11 @@ impl SettingsApp {
         ui.set_text(
             ids.prefs_text,
             if saved && ro {
-                "Your settings were last saved in /data/etc/desktop.conf."
+                "Desktop preferences were last saved in /data/etc/desktop.conf."
             } else if saved {
-                "Your settings are saved in /data/etc/desktop.conf."
+                "Desktop preferences are saved in /data/etc/desktop.conf."
             } else {
-                "Your settings will be saved in /data/etc/desktop.conf."
+                "Desktop preferences will be saved in /data/etc/desktop.conf."
             },
         );
     }
@@ -456,8 +501,25 @@ impl App for SettingsApp {
     type Msg = Msg;
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
-            Msg::Section(i) => {
-                if i != self.section && i < SECTIONS.len() {
+            Msg::Search => {
+                self.filter_sections(ui);
+            }
+            Msg::Group(i) => {
+                self.group = i;
+                self.filter_sections(ui);
+                if !self.results.contains(&self.section) && let Some(&first) = self.results.first() {
+                    self.section = first;
+                    ui.set_selected(self.ids.sidebar, Some(0));
+                    self.show_section(ui);
+                }
+            }
+            Msg::Volume(v) => {
+                let value = v as u8;
+                self.set(Setting::Volume(value));
+                ui.set_text(self.ids.volume_note, &format!("{value}%"));
+            }
+            Msg::Section(row) => {
+                if let Some(&i) = self.results.get(row) && i != self.section {
                     self.section = i;
                     self.show_section(ui);
                 }

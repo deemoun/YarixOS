@@ -271,6 +271,10 @@ impl Default for System {
 pub struct Conn(HttpsConn);
 
 impl http::Conn for Conn {
+    fn inspect(method: &str, url: &Url) -> u64 { <HttpsConn as http::Conn>::inspect(method, url) }
+    fn inspect_bytes(id: u64, response: bool, bytes: &[u8]) {
+        <HttpsConn as http::Conn>::inspect_bytes(id, response, bytes);
+    }
     type Error = NetError;
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
         http::Conn::read(&mut self.0, buf).map_err(NetError::Http)

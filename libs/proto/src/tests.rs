@@ -44,6 +44,7 @@ fn requests() -> Vec<Request> {
         Request::SetSetting { setting: Setting::TzMinutes(i32::MIN) },
         Request::SetSetting { setting: Setting::ReduceMotion(false) },
         Request::SetSetting { setting: Setting::Clock24h(true) },
+        Request::SetSetting { setting: Setting::Volume(65) },
         Request::SetSetting { setting: Setting::Scale(150) },
         Request::SetSetting { setting: Setting::Scale(u16::MAX) },
         Request::SetSetting { setting: Setting::Resolution { w: 1920, h: 1200 } },
@@ -275,7 +276,7 @@ fn settings_messages() {
     Request::GetSettings.encode(&mut b, &mut h).unwrap();
     assert_eq!(b, [16]);
     // Unknown setting tag, bad bool, over-long layout name.
-    assert_eq!(Request::decode(&[17, 7, 0], &[]), Err(DecodeError::BadValue));
+    assert_eq!(Request::decode(&[17, 8, 0], &[]), Err(DecodeError::BadValue));
     assert_eq!(Request::decode(&[17, 0, 2], &[]), Err(DecodeError::BadValue));
     let long = Request::SetSetting { setting: Setting::Layout("x".repeat(MAX_LAYOUT_NAME + 1)) };
     assert_eq!(long.encode(&mut b, &mut h), Err(EncodeError::TooLong));

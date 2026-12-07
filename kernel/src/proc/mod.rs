@@ -753,6 +753,7 @@ pub fn start_init() {
             | rights::NET_ADMIN
             | rights::SECRETS
             | rights::POWER
+            | rights::PACKET_INSPECT
             | rights::AUTOMATE
     )];
     if let Some(c) = crate::fs::console::get() {

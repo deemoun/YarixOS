@@ -2,6 +2,9 @@
 #![no_main]
 extern crate alloc;
 mod lang;
+use alloc::rc::Rc;
+use core::cell::RefCell;
+type WebPage = Rc<RefCell<links::Page>>;
 use alloc::{
     collections::BTreeMap,
     format,
@@ -27,13 +30,15 @@ type R<T> = Result<T, String>;
 const HELP: &str = "ys FILE.ys | ys apps | ys windows | ys inspect APP|PID|--focused | ys call APP|PID FUNCTION [ARG]\n";
 #[derive(Clone)]
 enum Value {
+    Page(WebPage),
+    Link(WebPage, String),
     Window(u64),
     Item(u64, String),
     Text(String),
     Bool(bool),
 }
 struct Engine {
-    authority: Handle,
+    authority: Option<Handle>,
     vars: BTreeMap<String, Value>,
 }
 fn bounded_file(path: &str, limit: usize) -> R<String> {
@@ -78,13 +83,19 @@ fn bundle(name: &str) -> R<Bundle> {
     Bundle::load(&path).map_err(|e| format!("{path}: {e}"))
 }
 impl Engine {
+    fn authority(&self) -> R<&Handle> {
+        self.authority
+            .as_ref()
+            .ok_or_else(|| "desktop automation permission required".into())
+    }
     fn channel(&self, pid: u64) -> R<Channel> {
-        service::script(pid, &self.authority).map_err(|e| format!("window {pid}: {e}"))
+        service::script(pid, self.authority()?).map_err(|e| format!("window {pid}: {e}"))
     }
     fn send(&self, pid: u64, op: &str, arg: &str, end: Instant) -> R<String> {
         rpc(&self.channel(pid)?, op, arg, end)
     }
     fn launch(&self, name: &str) -> R<u64> {
+        self.authority()?;
         let b = bundle(name)?;
         if !b.open_functions {
             return Err("app functions are closed".into());
@@ -93,6 +104,7 @@ impl Engine {
         self.window(&process.pid().to_string(), "", deadline(), true)
     }
     fn windows(&self, name: &str, end: Instant) -> R<Vec<(u64, String)>> {
+        let authority = self.authority()?;
         let mut out = Vec::new();
         for p in sysinfo::processes().map_err(|e| e.to_string())? {
             if let Ok(id) = name.parse::<u64>()
@@ -100,7 +112,7 @@ impl Engine {
             {
                 continue;
             }
-            if let Ok(ch) = service::script(p.pid, &self.authority) {
+            if let Ok(ch) = service::script(p.pid, authority) {
                 if !name.is_empty()
                     && name != "--focused"
                     && name.parse::<u64>().is_err()
@@ -123,7 +135,7 @@ impl Engine {
     }
     fn window(&self, name: &str, title: &str, end: Instant, wait: bool) -> R<u64> {
         let watch = if wait {
-            Some(service::watch_windows(&self.authority).map_err(|e| e.to_string())?)
+            Some(service::watch_windows(self.authority()?).map_err(|e| e.to_string())?)
         } else {
             None
         };
@@ -171,7 +183,7 @@ impl Engine {
             Value::Text(s) => Ok(s),
             Value::Window(pid) => Ok(pid.to_string()),
             Value::Bool(b) => Ok(b.to_string()),
-            Value::Item(..) => Err("expected a scalar".into()),
+            Value::Link(..) | Value::Page(_) | Value::Item(..) => Err("expected a scalar".into()),
         }
     }
     fn line(&mut self, l: Line) -> R<Option<String>> {
@@ -198,6 +210,76 @@ impl Engine {
                 }
             };
             v = Some(match (v, name.as_str()) {
+                (None, "web") => {
+                    let target = one()?;
+                    let page =
+                        links::open_web(target).map_err(|e| format!("opening {target}: {e}"))?;
+                    Value::Page(Rc::new(RefCell::new(page)))
+                }
+                (Some(Value::Page(p)), "link") => Value::Link(p, links::normalize(one()?)),
+                (Some(Value::Link(p, label)), "click") => {
+                    none()?;
+                    let url = {
+                        let page = p.borrow();
+                        let mut matches = page.links.iter().filter(|l| l.label == label);
+                        let first = matches
+                            .next()
+                            .ok_or_else(|| format!("{}: no link named {label:?}", page.doc.url))?;
+                        if matches.next().is_some() {
+                            return Err(format!(
+                                "{}: multiple links named {label:?}",
+                                page.doc.url
+                            ));
+                        }
+                        first.url.clone()
+                    };
+                    let next = links::open_web(&url)
+                        .map_err(|e| format!("click {label:?} → {url}: {e}"))?;
+                    *p.borrow_mut() = next;
+                    Value::Page(p)
+                }
+                (Some(Value::Page(p)), "fill") => {
+                    let [(k, field), (v, value)] = args.as_slice() else {
+                        return Err("fill takes a field name and a value".into());
+                    };
+                    if !k.is_empty() || !v.is_empty() {
+                        return Err("fill takes positional arguments".into());
+                    }
+                    p.borrow_mut().fill(field, value)?;
+                    Value::Page(p)
+                }
+                (Some(Value::Page(p)), "submit") => {
+                    let next = p.borrow().submit(one()?)?;
+                    *p.borrow_mut() = next;
+                    Value::Page(p)
+                }
+                (Some(Value::Page(p)), "url") => {
+                    none()?;
+                    Value::Text(p.borrow().doc.url.clone())
+                }
+                (Some(Value::Page(p)), "status") => {
+                    none()?;
+                    Value::Text(p.borrow().doc.status.map(|s| s.to_string()).unwrap_or_default())
+                }
+                (Some(Value::Page(p)), "requests") => {
+                    none()?;
+                    Value::Text(p.borrow().doc.requests.clone())
+                }
+                (Some(Value::Page(p)), "text") => {
+                    none()?;
+                    Value::Text(p.borrow().text.clone())
+                }
+                (Some(Value::Page(p)), "should_see") => {
+                    let wanted = links::normalize(one()?);
+                    let page = p.borrow();
+                    if wanted.is_empty() || !links::normalize(&page.text).contains(&wanted) {
+                        return Err(format!(
+                            "{}: expected visible text {wanted:?}",
+                            page.doc.url
+                        ));
+                    }
+                    Value::Bool(true)
+                }
                 (None, "launch") => Value::Window(self.launch(one()?)?),
                 (None, "read_text") => Value::Text(bounded_file(one()?, 1 << 20)?),
                 (None, "window") => {
@@ -314,8 +396,7 @@ fn run(io: &mut Io, args: &[&str]) -> R<()> {
         }
         return Ok(());
     }
-    let authority = process::take_startup_handle_of_type(obj::RESOURCE)
-        .ok_or("desktop automation permission required")?;
+    let authority = process::take_startup_handle_of_type(obj::RESOURCE);
     let mut e = Engine {
         authority,
         vars: BTreeMap::new(),

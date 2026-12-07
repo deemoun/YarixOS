@@ -289,6 +289,8 @@ pub enum HostAction {
     OpenDesktop(Option<String>),
     /// Remove a link record, leaving its target intact.
     RemoveShortcut(String),
+    /// Persist the ordered Quick Launch commands.
+    SaveQuickLaunch(Vec<String>),
     /// Start an app (the launcher's [`AppEntry::command`]).
     Launch {
         /// The command.

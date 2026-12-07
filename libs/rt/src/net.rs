@@ -1158,6 +1158,10 @@ pub enum HttpNetError {
 pub struct HttpConn(pub TcpStream);
 
 impl vibe_http::http::Conn for HttpConn {
+    fn inspect(method: &str, url: &vibe_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
+    fn inspect_bytes(id: u64, response: bool, bytes: &[u8]) {
+        crate::sys::http_append(id, response, bytes);
+    }
     type Error = HttpNetError;
     fn read(&mut self, buf: &mut [u8]) -> core::result::Result<usize, HttpNetError> {
         match self.0.read(buf) {
@@ -1195,7 +1199,23 @@ impl HttpConnector {
     }
 }
 
+pub(crate) fn begin_http_inspection(method: &str, url: &vibe_http::url::Url) -> u64 {
+    let label = alloc::format!("{method} {}://{}:{}{}", url.scheme.as_str(), url.host, url.port, url.path.split('?').next().unwrap_or("/"));
+    crate::sys::http_begin(&label[..label.floor_char_boundary(192)])
+}
+
+pub(crate) fn record_http(method: &str, url: &vibe_http::url::Url, state: &str) {
+    // Omit query parameters from the system-wide display.
+    let path = url.path.split(['?', '#']).next().unwrap_or("/");
+    let mut line = alloc::format!("{state}  {method} {}://{}:{}{path}", url.scheme.as_str(), url.host, url.port);
+    line.truncate(line.floor_char_boundary(192));
+    crate::sys::net_request_note(&line);
+}
+
 impl vibe_http::http::Connector for HttpConnector {
+    fn activity(&self, method: &str, url: &vibe_http::url::Url, state: &str) {
+        crate::net::record_http(method, url, state);
+    }
     type Error = HttpNetError;
     type Conn = HttpConn;
     fn connect(

@@ -269,7 +269,12 @@ through `Ui::dispatch`. Declare durable selectors with `WidgetRef::script_id` an
 app-specific operations with `App::script_functions` and `App::script_call`.
 Calculator, Counter, Editor, Files and Widgets are open. About is closed. The interpreter
 discovers the application's main toolkit window and its in-window dialogs.
-Run `python3 xtask/tests/yarixscript.py` for the multi-window QEMU regression.
+Web-only scripts can run without desktop automation authority. `web(target)` owns a
+headless Links page. A link locator resolves its exact whitespace-normalized label
+on the current rendered page when clicked. HTML form controls come from the same
+formatter. Fetch, redirects, complete body reads and rendering finish before a
+navigation or submission returns. Test desktop and web flows, including delayed
+HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.py`.
 
 ## Command line
 
@@ -666,8 +671,8 @@ Calculator stores its Scientific mode as a presence flag and allows multiple win
 Files keeps independent navigation, listing, selection and asynchronous loading state per pane.
 The optional second pane shares the existing transfer planner, conflict dialogs and workers.
 Cross-pane drops copy into the receiving pane's displayed directory. F3 changes the current
-window's layout. Settings → Files chooses the default for new windows (`/data/etc/files-layout`,
-single when absent).
+window's layout. Settings → Files chooses the default for new windows (`/data/AppSettings/com.yarixos.files/layout`,
+single when absent; older installations may use `/data/etc/files-layout`).
 
 The compositor draws Home and desktop shortcuts below windows. Files creates individual
 `.ylink` records in `/data/home/Desktop` through `vibe_rt::desktop` and notifies the compositor

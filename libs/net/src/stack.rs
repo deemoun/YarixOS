@@ -395,6 +395,8 @@ enum AddrMode {
 }
 
 pub struct Stack {
+    /// Optional monitor hook. Directions are outgoing, incoming and loopback.
+    pub packet_observer: Option<fn(&'static str, bool, &[u8])>,
     cfg: Config,
     rng: Rng,
     // interface
@@ -440,6 +442,7 @@ impl Stack {
     /// `seed`: the stack's randomness (see [`crate::rng`]); the caller erases its copy.
     pub fn new(cfg: Config, seed: &crate::rng::Seed, now: u64) -> Stack {
         Stack {
+            packet_observer: None,
             cfg,
             rng: Rng::new(seed),
             link_up: cfg.mac.is_some(),
@@ -1889,6 +1892,7 @@ impl Stack {
                 return Err(Error::NoMemory);
             }
             self.loopq.try_reserve(1).map_err(|_| Error::NoMemory)?;
+            if let Some(note) = self.packet_observer { note("LO", false, &pkt); }
             self.loopq.push_back(pkt);
             self.counters.loopback_packets += 1;
             return Ok(());
@@ -2035,6 +2039,7 @@ impl Stack {
             msg.copy_from_slice(payload);
             msg[0] = 129;
             let reply = v6::packet(dst, src, 64, &msg).ok_or(Error::NoMemory)?;
+            if let Some(note) = self.packet_observer { note("LO", false, &request); note("LO", false, &reply); }
             self.echo6_input(&reply, src);
             self.counters.loopback_packets += 2;
         } else {
@@ -2070,6 +2075,7 @@ impl Stack {
     /// Handles one received Ethernet frame.
     pub fn ingest(&mut self, frame: &[u8], now: u64) {
         self.clock = self.clock.max(now);
+        if let Some(note) = self.packet_observer { note("RX", true, frame); }
         self.counters.rx_frames += 1;
         self.counters.rx_bytes += frame.len() as u64;
         let Some(mac) = self.cfg.mac else {
@@ -2752,6 +2758,7 @@ impl Stack {
         let id = self.next_ip_id();
         ipv4::emit(&mut p, src, dst, proto, ipv4::DEFAULT_TTL, id, len);
         self.counters.loopback_packets += 1;
+        if let Some(note) = self.packet_observer { note("LO", false, &p); }
         self.loopq.push_back(p);
     }
 
@@ -2840,6 +2847,7 @@ impl Stack {
             }
             buf[off..off + len].copy_from_slice(&c.data[ipv4::HEADER_LEN..]);
             let n = self.finish_frame(buf, mac, src, dst, proto, len);
+            if let Some(note) = self.packet_observer { note("TX", true, &buf[..n]); }
             link.commit(n);
             self.count_tx(n);
             let c = self.ctlq.remove(k).expect("index valid");
@@ -2883,6 +2891,7 @@ impl Stack {
             };
             let n = frame.len();
             buf[..n].copy_from_slice(frame);
+            if let Some(note) = self.packet_observer { note("TX", true, &buf[..n]); }
             link.commit(n);
             self.count_tx(n);
             self.ipv6_out.pop_front();
@@ -2904,6 +2913,7 @@ impl Stack {
             eth::emit(buf, dst, p.sha, eth::TYPE_ARP);
             wire::arp::emit(&mut buf[eth::HEADER_LEN..], &p);
             buf[eth::HEADER_LEN + wire::arp::LEN..60].fill(0);
+            if let Some(note) = self.packet_observer { note("TX", true, &buf[..60]); }
             link.commit(60);
             self.count_tx(60);
             self.arp_out.pop_front();
@@ -3061,6 +3071,7 @@ impl Stack {
                     wire::tcp::emit(&mut buf[off..], &out.repr, src, dst, out.len);
                     let len = hl + out.len;
                     let frame = self.finish_frame(buf, mac, src, dst, ipv4::PROTO_TCP, len);
+                    if let Some(note) = self.packet_observer { note("TX", true, &buf[..frame]); }
                     link.commit(frame);
                     self.count_tx(frame);
                 }

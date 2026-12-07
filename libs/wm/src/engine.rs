@@ -112,6 +112,7 @@ pub struct Engine {
     pub(crate) consumed: [u64; 4],
     pub(crate) logo_alone: bool,
 
+    pub(crate) pins: Vec<String>,
     pub(crate) apps: Vec<AppEntry>,
     pub(crate) status: Status,
     pub(crate) wall_offset: Option<i64>,
@@ -245,6 +246,7 @@ impl Engine {
             snap: None,
             consumed: [0; 4],
             logo_alone: false,
+            pins: Vec::new(),
             apps: cfg.apps,
             status: Status::default(),
             wall_offset: None,
@@ -571,6 +573,15 @@ impl Engine {
                 self.set_reduce_motion(*v);
                 c
             }
+            Setting::Volume(v) => {
+                if *v > 100 || self.panel.volume.is_none() { return false; }
+                if self.panel.volume != Some(*v) {
+                    self.panel.volume = Some(*v);
+                    self.dirty_panel_item(crate::shell::PanelHit::Volume);
+                    self.actions.push_back(HostAction::SetVolume(*v));
+                }
+                return true;
+            }
             Setting::Clock24h(v) => {
                 let c = *v != self.clock_24h;
                 self.set_clock_24h(*v);
@@ -657,17 +668,32 @@ impl Engine {
 
     /// Replaces the launcher's app list.
     pub fn set_apps(&mut self, apps: Vec<AppEntry>) {
+        if matches!(self.menu.anchor, crate::shell::MenuAnchor::Quick(..)) { self.close_menu(); }
         self.apps = apps;
+        self.relayout_panel();
         self.launcher.filter(&self.apps);
         if self.launcher.open {
             self.damage.add(self.launcher.rect);
         }
     }
 
+    /// Restore the ordered list of pinned app commands.
+    pub fn set_quick_launch(&mut self, commands: Vec<String>) {
+        self.pins = commands;
+        self.relayout_panel();
+    }
+
     /// Show the master volume control when the host has a playback device.
     pub fn set_audio_volume(&mut self, volume: Option<u8>) {
         self.panel.volume = volume.map(|v| v.min(100));
         self.relayout_panel();
+    }
+
+    pub fn set_network_activity(&mut self, sent: bool, received: bool) {
+        if self.panel.network != (sent, received) {
+            self.panel.network = (sent, received);
+            self.dirty_panel_item(crate::shell::PanelHit::Network);
+        }
     }
 
     /// Update the CPU and memory indicators.

@@ -41,6 +41,11 @@ enum Msg {
     Net(CanvasEvent),
     Sort(usize),
     Select(usize),
+    Capture,
+    Exchange(usize),
+    ExchangePage { side: usize, next: bool },
+    Packet(usize),
+    PacketPage(bool),
     Filter,
     /// "End process" clicked.
     End,
@@ -85,6 +90,22 @@ struct Monitor {
     cpu_caption: WidgetId,
     mem_value: WidgetId,
     mem_caption: WidgetId,
+    network: WidgetId,
+    packets: WidgetId,
+    packet_detail: WidgetId,
+    packet_id: Option<u64>,
+    packet_pages: Vec<String>,
+    packet_page: usize,
+    exchanges: WidgetId,
+    capture_button: WidgetId,
+    exchange_text: [WidgetId; 2],
+    exchange_panes: WidgetId,
+    exchange_hint: WidgetId,
+    capture_on: bool,
+    exchange_id: Option<u64>,
+    exchange_offset: [usize; 2],
+    requests: WidgetId,
+    connections: WidgetId,
     net_graph: WidgetId,
     net_rates: WidgetId,
     net_caption: WidgetId,
@@ -137,6 +158,10 @@ struct Monitor {
 }
 
 /// A card with a title and a big value on one line; returns (value label, card content).
+fn packet_id(row: &str) -> Option<u64> {
+    row.split_whitespace().next()?.strip_prefix('#')?.parse().ok()
+}
+
 fn card_header(b: &mut Builder<'_, Msg>, title: &str, value: &mut WidgetId) {
     b.row().spacing(8).children(|b| {
         b.heading(title).fill();
@@ -149,6 +174,7 @@ impl Monitor {
         let si = sysinfo::system().ok();
         let ncpu = si.map_or(1, |s| s.cpu_count as usize).clamp(1, MAX_CPUS);
         let trace = vibe_rt::process::args().any(|a| a == "--trace");
+        let tab = if vibe_rt::process::args().any(|a| a == "--network") { 2 } else { 0 };
         let mut m = Monitor {
             cx: cx.clone(),
             timer: cx.every_visible(1000, Msg::Sample),
@@ -157,7 +183,23 @@ impl Monitor {
             me: vibe_rt::process::pid(),
             overview: WidgetId::NONE,
             processes: WidgetId::NONE,
-            tab: 0,
+            tab,
+            network: WidgetId::NONE,
+            packets: WidgetId::NONE,
+            packet_detail: WidgetId::NONE,
+            packet_id: None,
+            packet_pages: Vec::new(),
+            packet_page: 0,
+            exchanges: WidgetId::NONE,
+            capture_button: WidgetId::NONE,
+            exchange_text: [WidgetId::NONE; 2],
+            exchange_panes: WidgetId::NONE,
+            exchange_hint: WidgetId::NONE,
+            capture_on: false,
+            exchange_id: None,
+            exchange_offset: [0; 2],
+            requests: WidgetId::NONE,
+            connections: WidgetId::NONE,
             cpu_graph: WidgetId::NONE,
             mem_graph: WidgetId::NONE,
             cores: WidgetId::NONE,
@@ -215,10 +257,10 @@ impl Monitor {
                     .insets(Insets::new(16, 8, 16, 0))
                     .style(PanelStyle::Toolbar)
                     .children(|b| {
-                        b.tabs(&["Overview", "Processes"], 0).on_select(Msg::Tab);
+                        b.tabs(&["Overview", "Processes", "Network"], tab).on_select(Msg::Tab);
                     });
                 b.stack().fill().children(|b| {
-                    m.overview = b.column().fill().padding(16).spacing(12).children(|b| {
+                    m.overview = b.column().fill().visible(tab == 0).padding(16).spacing(12).children(|b| {
                         b.row()
                             .fill()
                             .spacing(12)
@@ -284,6 +326,38 @@ impl Monitor {
                                     });
                             }
                         });
+                    });
+                    m.network = b.scroll().fill().visible(tab == 2).padding(16).spacing(8).children(|b| {
+                        b.row().spacing(8).children(|b| {
+                            b.heading("HTTP and HTTPS exchanges").fill();
+                            b.button("Start capture").bind(&mut m.capture_button).on_click(Msg::Capture);
+                        });
+                        b.list(Vec::<String>::new()).height(96).on_select(Msg::Exchange).bind(&mut m.exchanges);
+                        b.label("").wrap().bind(&mut m.exchange_hint);
+                        m.exchange_panes = b.row().spacing(12).align_items(Align::Stretch).visible(false).children(|b| {
+                            for (side, title) in ["Request", "Response"].into_iter().enumerate() {
+                                b.column().flex(1).spacing(6).children(|b| {
+                                    b.row().spacing(4).children(|b| {
+                                        b.heading(title).fill();
+                                        b.button("Previous").on_click(Msg::ExchangePage { side, next: false });
+                                        b.button("Next").on_click(Msg::ExchangePage { side, next: true });
+                                    });
+                                    b.label("").wrap().bind(&mut m.exchange_text[side]);
+                                });
+                            }
+                        });
+                        b.heading("Recent packets");
+                        b.list(Vec::<String>::new()).height(156).on_select(Msg::Packet).bind(&mut m.packets);
+                        b.row().spacing(8).children(|b| {
+                            b.heading("Packet details").fill();
+                            b.button("Previous").on_click(Msg::PacketPage(false));
+                            b.button("Next").on_click(Msg::PacketPage(true));
+                        });
+                        b.label("Select a packet to see its bytes and related traffic.").wrap().bind(&mut m.packet_detail);
+                        b.heading("Recent HTTP requests");
+                        b.label("").wrap().bind(&mut m.requests);
+                        b.heading("Connected sockets");
+                        b.label("").wrap().bind(&mut m.connections);
                     });
                     m.processes = b.column().fill().visible(false).children(|b| {
                         b.row().insets(Insets::xy(16, 10)).spacing(8).children(|b| {
@@ -408,7 +482,149 @@ impl Monitor {
         m
     }
 
+    fn show_packet(&self, ui: &mut Ui<Msg>) {
+        if let Some(page) = self.packet_pages.get(self.packet_page) {
+            ui.set_text(self.packet_detail, &format!("Page {} of {}\n{}", self.packet_page + 1, self.packet_pages.len(), page));
+        }
+    }
+
+    fn load_packet(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.packet_id else { return };
+        let Some(handle) = &self.resource else {
+            ui.set_text(self.packet_detail, "Open System Monitor from the desktop panel to inspect bytes.");
+            return;
+        };
+        let mut bytes = vec![0; 32 * (16384 + 12)];
+        let Ok(n) = vibe_rt::sys::net_packet_detail(handle.raw(), id, &mut bytes) else {
+            if self.packet_pages.is_empty() { ui.set_text(self.packet_detail, "Capture expired or packet inspection unavailable."); }
+            return;
+        };
+        let rows = ui.list_model::<Vec<String>>(self.packets);
+        let mut input = &bytes[..n];
+        let mut captures = Vec::new();
+        while input.len() >= 12 {
+            let seq = u64::from_le_bytes(input[..8].try_into().unwrap());
+            let size = u32::from_le_bytes(input[8..12].try_into().unwrap()) as usize;
+            let Some(data) = input[12..].get(..size) else { break };
+            captures.push((seq, data));
+            input = &input[12 + size..];
+        }
+        captures.sort_by_key(|(seq, _)| *seq);
+        let local = rows.and_then(|rows| rows.iter().find(|r| packet_id(r) == Some(id)))
+            .and_then(|r| r.split_whitespace().nth(1)) == Some("LO");
+        let mut pages = monitor::packet::http_pages(&captures, local);
+        for (seq, data) in captures {
+            let title = rows.and_then(|rows| rows.iter().find(|row| packet_id(row) == Some(seq)))
+                .cloned().unwrap_or_else(|| format!("Packet #{seq}"));
+            for (chunk, part) in data.chunks(256).enumerate() {
+                use core::fmt::Write;
+                let mut page = format!("{title}{}\n", if seq == id { " (selected)" } else { "" });
+                for (i, line) in part.chunks(16).enumerate() {
+                    let _ = write!(page, "\n{:04x}   ", chunk * 256 + i * 16);
+                    for byte in line { let _ = write!(page, "{byte:02x} "); }
+                    page.push_str("   ");
+                    for &byte in line { page.push(if byte.is_ascii_graphic() || byte == b' ' { byte as char } else { '.' }); }
+                }
+                pages.push(page);
+            }
+        }
+        self.packet_pages = pages;
+        self.packet_page = self.packet_page.min(self.packet_pages.len().saturating_sub(1));
+        self.show_packet(ui);
+    }
+
+    fn refresh_exchanges(&mut self, ui: &mut Ui<Msg>) {
+        let Some(h) = &self.resource else {
+            ui.set_enabled(self.capture_button, false);
+            ui.set_text(self.exchange_hint, "Open System Monitor from the desktop panel to capture exchanges.");
+            return;
+        };
+        let mut buf = [0; 3072];
+        let Ok(n) = vibe_rt::sys::http_view(h.raw(), 0, false, 0, &mut buf) else { return };
+        let mut lines = core::str::from_utf8(&buf[..n]).unwrap_or("").lines();
+        self.capture_on = lines.next() == Some("1");
+        ui.set_text(self.capture_button, if self.capture_on { "Stop and clear" } else { "Start capture" });
+        let rows: Vec<String> = lines.map(String::from).collect();
+        if ui.list_model::<Vec<String>>(self.exchanges) != Some(&rows) {
+            let index = self.exchange_id.and_then(|id| rows.iter().position(|r| packet_id(r) == Some(id)));
+            ui.set_list_model(self.exchanges, rows);
+            ui.set_selected(self.exchanges, index);
+            if index.is_none() { self.exchange_id = None; }
+        }
+        self.show_exchange(ui);
+    }
+
+    fn show_exchange(&self, ui: &mut Ui<Msg>) {
+        ui.set_visible(self.exchange_panes, self.exchange_id.is_some());
+        ui.set_visible(self.exchange_hint, self.exchange_id.is_none());
+        let Some(id) = self.exchange_id else {
+            for label in self.exchange_text { ui.set_text(label, ""); }
+            ui.set_text(self.exchange_hint, if self.capture_on { "Select an exchange to inspect its headers and body." }
+                else { "Start capture to inspect requests from the built-in HTTP client." });
+            return;
+        };
+        let Some(h) = &self.resource else { return };
+        for (side, offset) in self.exchange_offset.into_iter().enumerate() {
+            let mut buf = [0; 1024];
+            let Ok(n) = vibe_rt::sys::http_view(h.raw(), id, side == 1, offset, &mut buf) else {
+                ui.set_text(self.exchange_text[side], "Exchange expired.");
+                continue;
+            };
+            let mut text = if offset == 0 { String::new() } else { format!("Byte {offset}\n") };
+            if n == 0 { text.push_str("No captured bytes on this page."); }
+            else if let Ok(s) = core::str::from_utf8(&buf[..n]) && !s.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+                text.extend(s.chars().filter(|c| *c != '\r'));
+            } else {
+                use core::fmt::Write;
+                for line in buf[..n].chunks(16) {
+                    text.push('\n');
+                    for byte in line { let _ = write!(text, "{byte:02x} "); }
+                }
+            }
+            ui.set_text(self.exchange_text[side], &text);
+        }
+    }
+
+    fn refresh_requests(&mut self, ui: &mut Ui<Msg>) {
+        self.refresh_exchanges(ui);
+        let mut packets = alloc::vec![0; 8192];
+        let text = match vibe_rt::sys::net_packet_history(&mut packets) {
+            Ok(0) => "Waiting for network traffic…",
+            Ok(n) => core::str::from_utf8(&packets[..n]).unwrap_or("Invalid packet record"),
+            Err(_) => "Packet history unavailable",
+        };
+        let rows: Vec<String> = text.lines().map(String::from).collect();
+        if ui.list_model::<Vec<String>>(self.packets) != Some(&rows) {
+            let index = self.packet_id.and_then(|id| rows.iter().position(|row| packet_id(row) == Some(id)));
+            ui.set_list_model(self.packets, rows);
+            ui.set_selected(self.packets, index);
+            if index.is_some() { self.load_packet(ui); }
+        }
+        let mut buf = [0; 3072];
+        let text = match vibe_rt::sys::net_request_history(&mut buf) {
+            Ok(0) => "Waiting for HTTP requests…",
+            Ok(n) => core::str::from_utf8(&buf[..n]).unwrap_or("Invalid activity record"),
+            Err(_) => "Request history unavailable",
+        };
+        ui.set_text(self.requests, text);
+        let mut peers = Vec::new();
+        if let Ok(sockets) = vibe_rt::net::sockets() {
+            for socket in sockets {
+                if let Some(peer) = vibe_rt::net::SocketAddr::from_abi(&socket.peer) {
+                    let protocol = match socket.kind {
+                        vibe_rt::abi::net::KIND_STREAM => "TCP",
+                        vibe_rt::abi::net::KIND_DGRAM => "UDP",
+                        _ => "ICMP",
+                    };
+                    peers.push(format!("PID {}  {protocol}  {peer}", socket.pid));
+                }
+            }
+        }
+        ui.set_text(self.connections, &if peers.is_empty() { "No connected sockets".into() } else { peers.join("\n") });
+    }
+
     fn sample(&mut self, ui: &mut Ui<Msg>) {
+        if self.tab == 2 { self.refresh_requests(ui); }
         let t0 = Instant::now();
         let Ok(si) = sysinfo::system() else { return };
         let now_ms = si.uptime_ns / 1_000_000;
@@ -861,7 +1077,8 @@ impl App for Monitor {
                 self.tab = i;
                 ui.set_visible(self.overview, i == 0);
                 ui.set_visible(self.processes, i == 1);
-                if i == 0 {
+                ui.set_visible(self.network, i == 2);
+                if i == 2 { self.refresh_requests(ui); } else if i == 0 {
                     self.draw_graphs(ui);
                 } else {
                     let up = self.last_ms * 1_000_000;
@@ -921,6 +1138,42 @@ impl App for Monitor {
                 }
             }
             Msg::End => self.end_selected(ui),
+            Msg::Capture => {
+                if let Some(h) = &self.resource {
+                    let _ = vibe_rt::sys::http_capture(h.raw(), !self.capture_on);
+                    self.refresh_exchanges(ui);
+                }
+            }
+            Msg::Exchange(k) => {
+                self.exchange_id = ui.list_model::<Vec<String>>(self.exchanges)
+                    .and_then(|r| r.get(k)).and_then(|row| packet_id(row));
+                self.exchange_offset = [0; 2];
+                self.show_exchange(ui);
+            }
+            Msg::ExchangePage { side, next } => {
+                let offset = &mut self.exchange_offset[side];
+                if next {
+                    if let (Some(h), Some(id)) = (&self.resource, self.exchange_id) {
+                        let mut check = [0];
+                        if vibe_rt::sys::http_view(h.raw(), id, side == 1, *offset + 1024, &mut check) == Ok(1) {
+                            *offset += 1024;
+                        }
+                    }
+                } else { *offset = offset.saturating_sub(1024); }
+                self.show_exchange(ui);
+            }
+            Msg::Packet(k) => {
+                self.packet_id = ui.list_model::<Vec<String>>(self.packets)
+                    .and_then(|rows| rows.get(k)).and_then(|row| packet_id(row));
+                self.packet_pages.clear();
+                self.packet_page = 0;
+                self.load_packet(ui);
+            }
+            Msg::PacketPage(next) => {
+                if next { self.packet_page = (self.packet_page + 1).min(self.packet_pages.len().saturating_sub(1)); }
+                else { self.packet_page = self.packet_page.saturating_sub(1); }
+                self.show_packet(ui);
+            }
             Msg::Select(k) => {
                 self.selected = ui.list_model::<Table>(self.table).and_then(|t| t.pid_at(k));
                 let can_end = self.resource.is_some()

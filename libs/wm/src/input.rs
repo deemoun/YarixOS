@@ -366,6 +366,14 @@ impl Engine {
             Hit::Menu(Some(i)) => {
                 if left { self.grab = Grab::Shell(ShellTarget::Menu(i)); }
             }
+            Hit::Launcher(LauncherHit::App(k)) if button == Button::Right => {
+                if let Some(&app) = self.launcher.matches.get(k) {
+                    self.open_menu(MenuAnchor::Quick(p, app, self.pins.contains(&self.apps[app].command)));
+                }
+            }
+            Hit::Panel(PanelHit::Quick(app)) if button == Button::Right => {
+                self.open_menu(MenuAnchor::Quick(p, app, true));
+            }
             Hit::Launcher(h) => {
                 if left {
                     self.grab = Grab::Shell(ShellTarget::Launcher(h));
@@ -627,6 +635,11 @@ impl Engine {
                     self.open_launcher();
                 }
             }
+            ShellTarget::Panel(PanelHit::Quick(app)) => {
+                if let Some(a) = self.apps.get(app) {
+                    self.actions.push_back(HostAction::Launch { command: a.command.clone() });
+                }
+            }
             ShellTarget::Panel(PanelHit::Task(id)) => {
                 let Some(i) = self.idx(id) else { return };
                 let top = self.wins.iter().rev().find(|w| w.interactive()).map(|w| w.id);
@@ -647,6 +660,9 @@ impl Engine {
             ShellTarget::Panel(PanelHit::Layout) => {
                 let l = self.kbd.layout().next();
                 self.change_setting(vibe_proto::Setting::Layout(l.code().into()));
+            }
+            ShellTarget::Panel(PanelHit::Network) => {
+                self.actions.push_back(HostAction::Launch { command: "/bin/monitor --network".into() });
             }
             ShellTarget::Panel(PanelHit::Clock | PanelHit::Status | PanelHit::Volume | PanelHit::Bar) => {}
             ShellTarget::Launcher(LauncherHit::App(k)) => self.launch(k),
@@ -675,6 +691,17 @@ impl Engine {
 
     fn menu_activate(&mut self, i: usize) {
         match self.menu.item(i) {
+            Some(MenuItem::Pin | MenuItem::Unpin) => {
+                if let MenuAnchor::Quick(_, index, pinned) = self.menu.anchor
+                    && let Some(app) = self.apps.get(index) {
+                    if pinned { self.pins.retain(|cmd| cmd != &app.command); }
+                    else if !self.pins.contains(&app.command) { self.pins.push(app.command.clone()); }
+                    self.relayout_panel();
+                    self.actions.push_back(HostAction::SaveQuickLaunch(self.pins.clone()));
+                }
+                self.close_menu();
+                self.close_launcher();
+            }
             Some(MenuItem::RemoveShortcut) => {
                 if let MenuAnchor::Shortcut(_, i) = self.menu.anchor
                     && let Some(item) = self.desktop_items.get(i) {
@@ -796,7 +823,7 @@ impl Engine {
             }
             return;
         }
-        if pressed && !modifier && self.launcher_active() {
+        if pressed && !modifier && self.launcher_active() && !self.menu.open {
             self.launcher_key(&ev);
             if ev.state == KeyState::Pressed {
                 self.consume(ev.code);

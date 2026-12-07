@@ -694,6 +694,7 @@ impl Settings {
             Setting::Layout(v) => self.layout = v.clone(),
             Setting::TzMinutes(v) => self.tz_minutes = *v,
             Setting::ReduceMotion(v) => self.reduce_motion = *v,
+            Setting::Volume(_) => {} // Hardware state is queried through audio_volume.
             Setting::Clock24h(v) => self.clock_24h = *v,
             Setting::Scale(v) => self.scale = *v,
             Setting::Resolution { w, h } => self.resolution = Resolution::new(*w, *h),
@@ -722,6 +723,8 @@ pub enum Setting {
     ReduceMotion(bool),
     /// 24-hour (`true`) or 12-hour clock.
     Clock24h(bool),
+    /// Master playback volume, from 0 to 100.
+    Volume(u8),
     /// UI scale in percent: one of [`SCALES`] allowed on the current screen
     /// ([`scale_allowed`]); others are rejected.
     Scale(u16),
@@ -1284,6 +1287,7 @@ impl Setting {
                 w.u8(3);
                 w.bool(*v);
             }
+            Setting::Volume(v) => { w.u8(7); w.u8(*v); }
             Setting::Clock24h(v) => {
                 w.u8(4);
                 w.bool(*v);
@@ -1308,6 +1312,7 @@ impl Setting {
             2 => Setting::TzMinutes(r.i32()?),
             3 => Setting::ReduceMotion(r.bool()?),
             4 => Setting::Clock24h(r.bool()?),
+            7 => Setting::Volume(r.u8()?),
             5 => Setting::Scale(r.u16()?),
             6 => Setting::Resolution { w: r.u16()?, h: r.u16()? },
             _ => return Err(DecodeError::BadValue),

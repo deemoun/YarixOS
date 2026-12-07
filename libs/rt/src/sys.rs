@@ -698,6 +698,24 @@ pub fn net_sockets(out: &mut [vibe_abi::NetSocket]) -> Result<usize> {
     .map(|v| v as usize)
 }
 
+pub fn net_request_note(text: &str) {
+    let _ = raw(sys::NET_REQUEST_NOTE, text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0);
+}
+
+pub fn net_request_history(out: &mut [u8]) -> Result<usize> {
+    ret(raw(sys::NET_REQUEST_HISTORY, out.as_mut_ptr() as u64, out.len() as u64, 0, 0, 0, 0))
+        .map(|n| n as usize)
+}
+
+pub fn net_packet_detail(resource: u32, id: u64, out: &mut [u8]) -> Result<usize> {
+    ret(raw(sys::NET_PACKET_DETAIL, out.as_mut_ptr() as u64, out.len() as u64, id, resource as u64, 0, 0)).map(|n| n as usize)
+}
+
+pub fn net_packet_history(out: &mut [u8]) -> Result<usize> {
+    ret(raw(sys::NET_PACKET_HISTORY, out.as_mut_ptr() as u64, out.len() as u64, 0, 0, 0, 0))
+        .map(|n| n as usize)
+}
+
 pub fn net_watch() -> Result<u32> {
     ret(raw(sys::NET_WATCH, 0, 0, 0, 0, 0, 0)).map(|v| v as u32)
 }
@@ -772,4 +790,20 @@ pub fn secret_remove(resource: u32, name: &[u8]) -> Result<u64> {
         0,
         0,
     ))
+}
+
+pub fn http_begin(label: &str) -> u64 {
+    ret(raw(sys::HTTP_INSPECT, 0, 0, 0, label.as_ptr() as u64, label.len() as u64, 0)).unwrap_or(0)
+}
+pub fn http_append(id: u64, response: bool, bytes: &[u8]) {
+    for chunk in bytes.chunks(16384) {
+        if raw(sys::HTTP_INSPECT, 1, id, response as u64, chunk.as_ptr() as u64, chunk.len() as u64, 0) <= 0 { break; }
+    }
+}
+pub fn http_capture(resource: u32, enable: bool) -> Result<u64> {
+    ret(raw(sys::HTTP_INSPECT, 2, 0, enable as u64, 0, 0, resource as u64))
+}
+pub fn http_view(resource: u32, id: u64, response: bool, offset: usize, buf: &mut [u8]) -> Result<usize> {
+    ret(raw(sys::HTTP_INSPECT, if id == 0 { 3 } else { 4 + response as u64 }, id, offset as u64,
+        buf.as_mut_ptr() as u64, buf.len() as u64, resource as u64)).map(|n| n as usize)
 }

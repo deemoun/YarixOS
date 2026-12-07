@@ -1,0 +1,13 @@
+let page = web("/share/links/index.html")
+page.should_see("Links on YarixOS")
+page.link("Keyboard shortcuts").click()
+page.should_see("Open selected link")
+expect page.url().ends_with("/keys.html")
+page.url()
+
+let response = web("/examples/post.html")
+response.fill("message", "Hello from YarixScript")
+response.submit("Send")
+response.requests()
+response.status()
+response.text()

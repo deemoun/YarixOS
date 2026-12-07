@@ -76,6 +76,7 @@ fn load_font(path: &str) -> Option<&'static Font<'static>> {
 /// CPU load from the kernel's per-CPU idle counters.
 #[derive(Default)]
 struct Sampler {
+    packets: Option<(u64, u64)>,
     idle_ns: u64,
     at_ns: u64,
     /// `perfpanel`: this sample is offset.
@@ -203,7 +204,7 @@ fn main() -> i32 {
     };
     let t_setup = Instant::now().as_nanos();
     let (apps, grants) = options::load_apps();
-    let (settings, store) = prefs::load(process::args().skip(1));
+    let (settings, mut store) = prefs::load(process::args().skip(1));
     // A persisted (or `res=`) mode other than the boot mode: switch before the first frame.
     let boot = vibe_proto::Resolution::new(info.width as u16, info.height as u16);
     let mut screen = Size::new(info.width as i32, info.height as i32);
@@ -263,7 +264,11 @@ fn main() -> i32 {
     };
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
+    eng.set_quick_launch(store.quick_launch());
     eng.set_desktop_links(desktop::links());
+    if let (Some(volume), Some(resource)) = (store.volume(), &root) {
+        let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
+    }
     eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
     let t_engine = Instant::now().as_nanos();
     println!(
@@ -389,6 +394,12 @@ impl Compositor {
             self.next_clock_sync = now + 60_000;
         }
         if now >= self.next_status && self.eng.panel_visible() {
+            let packets = vibe_rt::net::interface().ok().filter(|i| i.present)
+                .map(|i| (i.raw.tx_packets, i.raw.rx_packets));
+            let activity = self.sampler.packets.zip(packets)
+                .map_or((false, false), |(old, new)| (new.0 > old.0, new.1 > old.1));
+            self.sampler.packets = packets;
+            self.eng.set_network_activity(activity.0, activity.1);
             if let Some(mut s) = self.sampler.sample() {
                 if self.opts.perf_panel {
                     self.sampler.flip = !self.sampler.flip;
@@ -721,6 +732,9 @@ impl Compositor {
                     }
                 }
                 HostAction::RefreshDesktop => reload_desktop = true,
+                HostAction::SaveQuickLaunch(commands) => {
+                    self.store.set_quick_launch(&commands, now);
+                }
                 HostAction::RemoveShortcut(path) => {
                     if let Err(e) = vibe_rt::fs::remove_file(&path).and_then(|_| vibe_rt::fs::sync()) {
                         println!("compositor: cannot remove shortcut: {:?}", e);
@@ -739,11 +753,14 @@ impl Compositor {
                     if let Some(root) = &self.root {
                         if let Err(e) = vibe_rt::sys::audio_set_volume(root.raw(), value) {
                             println!("compositor: volume: {:?}", e);
+                            self.eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
+                        } else {
+                            self.store.changed(&vibe_proto::Setting::Volume(value), now);
                         }
                     }
                 }
                 HostAction::Launch { command } => {
-                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else { &command };
+                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { &command };
                     let hs = self.grant(grant);
                     launch(&command, hs)
                 }
@@ -971,7 +988,7 @@ impl Compositor {
         let Some(g) = self.grants.iter().find(|g| g.command == command) else {
             return out;
         };
-        let mut r = 0;
+        let mut r = if matches!(command, "/bin/monitor" | "/bin/settings") { rights::PACKET_INSPECT } else { 0 };
         if g.caps & options::caps::PROCESS != 0 {
             r |= rights::OPEN_PROCESS;
         }

@@ -54,7 +54,7 @@ pub const KEY_SCALE: &str = "scale";
 pub const KEY_RESOLUTION: &str = "resolution";
 
 const HEADER: &str =
-    "# vibeOS desktop preferences (written by the Settings app; edits are kept).\n";
+    "# YarixOS desktop preferences (managed by the compositor).\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Line {
@@ -186,6 +186,23 @@ impl Prefs {
         }
     }
 
+    /// Ordered Quick Launch commands. A count of zero is an explicitly empty list.
+    pub fn quick_launch(&self) -> Option<Vec<String>> {
+        let count = self.get("quick_launch.count")?.parse::<usize>().ok()?;
+        Some((0..count.min(self.lines.len())).filter_map(|i|
+            self.get(&format!("quick_launch.{i}")).map(String::from)).collect())
+    }
+
+    /// Replace the indexed pin entries, retaining other preferences and comments.
+    pub fn set_quick_launch(&mut self, pins: &[String]) {
+        self.lines.retain(|line| !matches!(line, Line::Entry { key, .. }
+            if key.strip_prefix("quick_launch.").is_some_and(|k| k.parse::<usize>().is_ok())));
+        self.set("quick_launch.count", &pins.len().to_string());
+        for (i, command) in pins.iter().enumerate() {
+            self.set(&format!("quick_launch.{i}"), command);
+        }
+    }
+
     /// The file contents.
     pub fn to_text(&self) -> String {
         let mut s = String::new();
@@ -279,6 +296,7 @@ pub fn entry(s: &Setting) -> (&'static str, String) {
         Setting::Layout(l) => (KEY_KEYBOARD, l.to_ascii_lowercase()),
         Setting::TzMinutes(m) => (KEY_TIMEZONE, format_offset(*m)),
         Setting::ReduceMotion(v) => (KEY_REDUCE_MOTION, b(*v)),
+        Setting::Volume(v) => ("volume", v.to_string()),
         Setting::Clock24h(v) => (KEY_CLOCK_24H, b(*v)),
         Setting::Scale(v) => (KEY_SCALE, format!("{}", v)),
         Setting::Resolution { w, h } => (KEY_RESOLUTION, format!("{}x{}", w, h)),
@@ -489,6 +507,23 @@ mod tests {
     fn parse(t: &str) -> (Prefs, Vec<String>) {
         let mut w = Vec::new();
         (Prefs::parse(t.as_bytes(), &mut w), w)
+    }
+
+    #[test]
+    fn quick_launch_preserves_order_and_explicit_empty_state() {
+        let mut p = Prefs::new();
+        assert_eq!(p.quick_launch(), None);
+        let pins = vec![String::from("/bin/files"), String::from("/bin/terminal /bin/agent")];
+        p.set_quick_launch(&pins);
+        p.set("volume", "55");
+        let mut warnings = Vec::new();
+        let mut loaded = Prefs::parse(p.to_text().as_bytes(), &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(loaded.quick_launch(), Some(pins));
+        loaded.set_quick_launch(&[]);
+        assert_eq!(loaded.quick_launch(), Some(Vec::new()));
+        assert_eq!(loaded.get("quick_launch.0"), None);
+        assert_eq!(loaded.get("volume"), Some("55"));
     }
 
     #[test]
