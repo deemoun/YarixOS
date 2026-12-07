@@ -68,6 +68,10 @@ pub use watch::NetWatch;
 /// DHCP timers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shape {
+    addr6: Option<core::net::Ipv6Addr>,
+    router6: Option<core::net::Ipv6Addr>,
+    preferred6: bool,
+    dns6: Option<core::net::Ipv6Addr>,
     link_up: bool,
     addr: Option<(Ipv4Addr, u8)>,
     gateway: Option<Ipv4Addr>,
@@ -79,6 +83,10 @@ impl Shape {
     fn of(st: &Stack) -> Shape {
         let i = st.info();
         Shape {
+            addr6: i.addr6,
+            router6: i.router6,
+            preferred6: i.preferred6,
+            dns6: i.dns6,
             link_up: i.present && i.link_up,
             addr: i.addr,
             gateway: i.gateway,

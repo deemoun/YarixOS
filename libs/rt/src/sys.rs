@@ -672,6 +672,11 @@ pub fn net_info_watched(out: &mut vibe_abi::NetInfo, watch: u32) -> Result<u64> 
     ))
 }
 
+pub fn net_info_v2(out: &mut vibe_abi::NetInfoV2, watch: u32) -> Result<u64> {
+    ret(raw(sys::NET_INFO, out as *mut _ as u64,
+        core::mem::size_of::<vibe_abi::NetInfoV2>() as u64,watch as u64,0,0,0))
+}
+
 pub fn net_sockets(out: &mut [vibe_abi::NetSocket]) -> Result<usize> {
     ret(raw(
         sys::NET_SOCKETS,

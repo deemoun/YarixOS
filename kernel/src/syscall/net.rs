@@ -33,6 +33,8 @@ unsafe impl Pod for DatagramInfo {}
 unsafe impl Pod for SocketInfo {}
 // SAFETY: as above.
 unsafe impl Pod for NetInfo {}
+// SAFETY: a padding-free NetInfo followed by three SockAddr values.
+unsafe impl Pod for vibe_abi::NetInfoV2 {}
 // SAFETY: as above.
 unsafe impl Pod for NetConfig {}
 // SAFETY: as above.
@@ -99,6 +101,7 @@ fn socket(h: u32, need: u32) -> KResult<Arc<Socket>> {
 pub fn to_sockaddr(a: SocketAddr) -> SockAddr {
     match a.ip {
         IpAddr::V4(v) => SockAddr::v4(v.0, a.port),
+        IpAddr::V6(v) => SockAddr::v6(v.octets(), a.port, u32::from(v.is_unicast_link_local())),
     }
 }
 
@@ -108,7 +111,17 @@ pub fn from_sockaddr(s: &SockAddr) -> KResult<SocketAddr> {
             let a = s.ipv4().ok_or(Error::INVALID)?;
             Ok(SocketAddr::v4(Ipv4Addr(a), s.port))
         }
-        nabi::FAMILY_IPV6 => Err(Error::UNSUPPORTED),
+        nabi::FAMILY_IPV6 => {
+            let a = core::net::Ipv6Addr::from(s.addr);
+            if s.flow != 0
+                || s._reserved != 0
+                || s.scope > 1
+                || (s.scope != 0 && !a.is_unicast_link_local())
+            {
+                return Err(Error::INVALID);
+            }
+            Ok(SocketAddr::new(IpAddr::V6(a), s.port))
+        }
         _ => Err(Error::INVALID),
     }
 }
@@ -171,7 +184,7 @@ fn blocking<T>(
 fn create(family: u64, kind: u64, cap: u64, flags: u64) -> SysResult {
     match family {
         f if f == nabi::FAMILY_IPV4 as u64 => {}
-        f if f == nabi::FAMILY_IPV6 as u64 => return Err(Error::UNSUPPORTED),
+        f if f == nabi::FAMILY_IPV6 as u64 => {}
         _ => return Err(Error::INVALID),
     }
     // `cap` is reserved for a future network capability handle.
@@ -181,6 +194,7 @@ fn create(family: u64, kind: u64, cap: u64, flags: u64) -> SysResult {
     let kind = match u32::try_from(kind).map_err(|_| Error::INVALID)? {
         nabi::KIND_STREAM => Kind::Tcp,
         nabi::KIND_DGRAM => Kind::Udp,
+        nabi::KIND_PING if family == nabi::FAMILY_IPV6 as u64 => Kind::Ping6,
         nabi::KIND_PING => Kind::Ping,
         _ => return Err(Error::INVALID),
     };
@@ -189,7 +203,16 @@ fn create(family: u64, kind: u64, cap: u64, flags: u64) -> SysResult {
         return Err(Error::LIMIT);
     }
     let s = with(|st, _| {
-        let id = st.socket(kind)?;
+        let id = st.socket_family(kind, family == nabi::FAMILY_IPV6 as u64)?;
+        if kind == Kind::Ping6
+            && let Err(e) = st.bind(
+                id,
+                SocketAddr::new(IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED), 0),
+            )
+        {
+            st.close(id, 0);
+            return Err(e);
+        }
         Ok::<_, NErr>(Socket::new(id, kind, st.readiness(id)))
     })?
     .map_err(map_err)?;
@@ -207,6 +230,9 @@ fn bind(h: u32, addr: u64) -> SysResult {
 fn connect(h: u32, addr: u64, dl: u64) -> SysResult {
     let a = read_addr(addr)?;
     let s = socket(h, rights::WRITE)?;
+    if s.kind() == Kind::Ping6 {
+        return Err(Error::UNSUPPORTED);
+    }
     let id = s.id();
     // First call starts it (or reports it is already under way)...
     let started = with(|st, now| match st.connect(id, a, now) {
@@ -281,12 +307,39 @@ fn send(h: u32, buf: u64, len: u64, to: Option<u64>, flags: u64, dl: u64) -> Sys
     }
     let (buf, len) = (buf as usize, len as usize);
     check_range(buf, len)?;
+    let s = socket(h, rights::WRITE)?;
+    let id = s.id();
+    if s.kind() == Kind::Ping6 {
+        let addr = read_user::<SockAddr>(to.ok_or(Error::INVALID)? as usize)?;
+        let dst = core::net::Ipv6Addr::from(addr.addr);
+        if addr.family != nabi::FAMILY_IPV6
+            || addr.flow != 0
+            || addr._reserved != 0
+            || addr.port != 0
+            || addr.scope > 1
+            || (addr.scope != 0 && !dst.is_unicast_link_local())
+        {
+            return Err(Error::INVALID);
+        }
+        if len
+            > if dst.is_loopback() {
+                16384 - 40
+            } else {
+                1500 - 40
+            }
+        {
+            return Err(Error::TOO_BIG);
+        }
+        let mut tmp = buffer(len)?;
+        copy_from_user(&mut tmp, buf)?;
+        return with(|st, now| st.send_echo6(id, dst, &tmp, now))?
+            .map(|n| n as u64)
+            .map_err(map_err);
+    }
     let to = match to {
         Some(p) => Some(read_addr(p)?),
         None => None,
     };
-    let s = socket(h, rights::WRITE)?;
-    let id = s.id();
     if s.kind() != Kind::Tcp {
         if len > 65535 {
             return Err(Error::TOO_BIG);
@@ -474,7 +527,11 @@ fn socket_info(h: u32, out: u64, len: u64) -> SysResult {
             _ => nabi::KIND_PING,
         },
         state: i.tcp_state.map_or(0, tcp_state),
-        local: to_sockaddr(i.local),
+        local: if s.kind() == Kind::Ping6 {
+            SockAddr::v6([0; 16], i.local.port, 0)
+        } else {
+            to_sockaddr(i.local)
+        },
         peer: i.remote.map_or(SockAddr::default(), to_sockaddr),
         recv_queued: i.recv_queued as u32,
         send_queued: i.send_queued as u32,
@@ -492,10 +549,15 @@ fn socket_info(h: u32, out: u64, len: u64) -> SysResult {
 
 /// The interface state for `NET_INFO` (also used by self-tests).
 pub fn info() -> NetInfo {
-    let mut ni = NetInfo::default();
-    let Some(n) = net::get() else { return ni };
+    info_v2().base
+}
+
+fn info_v2() -> vibe_abi::NetInfoV2 {
+    let mut snap = vibe_abi::NetInfoV2::default();
+    let ni = &mut snap.base;
+    let Some(n) = net::get() else { return snap };
     let Some(i) = net::with(|st, _| st.info()) else {
-        return ni;
+        return snap;
     };
     let now = crate::time::now_ns();
     if n.disabled() {
@@ -552,7 +614,19 @@ pub fn info() -> NetInfo {
     ni.buffer_bytes = i.buffer_bytes as u64;
     ni.tcp_retransmits = c.tcp_retransmits;
     ni.generation = n.generation();
-    ni
+    if i.preferred6 {
+        ni.flags |= nabi::FLAG_IPV6_PREFERRED;
+    }
+    if let Some(a) = i.addr6 {
+        snap.addr6 = SockAddr::v6(a.octets(), 0, 0);
+    }
+    if let Some(a) = i.dns6 {
+        snap.dns6 = SockAddr::v6(a.octets(), 53, u32::from(a.is_unicast_link_local()));
+    }
+    if let Some(a) = i.router6 {
+        snap.router6 = SockAddr::v6(a.octets(), 0, 1);
+    }
+    snap
 }
 
 fn net_info(out: u64, len: u64, watch: u32) -> SysResult {
@@ -565,6 +639,10 @@ fn net_info(out: u64, len: u64, watch: u32) -> SysResult {
         proc::current()
             .get::<NetWatch>(watch, rights::READ)?
             .clear();
+    }
+    if len as usize >= core::mem::size_of::<vibe_abi::NetInfoV2>() {
+        write_user(out as usize, &info_v2())?;
+        return Ok(core::mem::size_of::<vibe_abi::NetInfoV2>() as u64);
     }
     write_user(out as usize, &info())?;
     Ok(core::mem::size_of::<NetInfo>() as u64)
@@ -614,7 +692,7 @@ fn net_configure(res: u32, cfg: u64, len: u64) -> SysResult {
         if s.family == 0 {
             Ok(None)
         } else {
-            Ok(Some(from_sockaddr(s)?.ip.v4()))
+            from_sockaddr(s)?.ip.as_v4().map(Some).ok_or(Error::INVALID)
         }
     };
     match c.op {
@@ -679,11 +757,15 @@ fn net_sockets(out: u64, cap: u64) -> SysResult {
                 kind: match s.kind {
                     Kind::Tcp => nabi::KIND_STREAM,
                     Kind::Udp => nabi::KIND_DGRAM,
-                    Kind::Ping => nabi::KIND_PING,
+                    Kind::Ping | Kind::Ping6 => nabi::KIND_PING,
                 },
                 state: s.tcp_state.map_or(0, tcp_state),
                 flags,
-                local: to_sockaddr(s.local),
+                local: if s.kind == Kind::Ping6 {
+                    SockAddr::v6([0; 16], s.local.port, 0)
+                } else {
+                    to_sockaddr(s.local)
+                },
                 peer: s.remote.map_or(SockAddr::default(), to_sockaddr),
                 recv_queued: s.recv_queued as u32,
                 send_queued: s.send_queued as u32,

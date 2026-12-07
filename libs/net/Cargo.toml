@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 vibe-crypto = { workspace = true }
+vibe-abi = { workspace = true }

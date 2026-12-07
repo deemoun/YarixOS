@@ -343,6 +343,10 @@ impl File {
         File(h)
     }
 
+    pub fn into_handle(self) -> Handle {
+        self.0
+    }
+
     fn h(&self) -> u32 {
         self.0.raw()
     }
@@ -755,12 +759,19 @@ impl Iterator for ReadDir {
 }
 
 pub fn read_dir(path: &str) -> Result<ReadDir> {
-    Ok(ReadDir {
-        dir: File::open_flags(path, vfs::READ | vfs::DIRECTORY)?,
-        buf: Vec::new(),
-        pos: 0,
-        done: false,
-    })
+    Ok(File::open_flags(path, vfs::READ | vfs::DIRECTORY)?.into_entries())
+}
+
+impl File {
+    /// Iterate an already-open directory starting at its current position.
+    pub fn into_entries(self) -> ReadDir {
+        ReadDir {
+            dir: self,
+            buf: Vec::new(),
+            pos: 0,
+            done: false,
+        }
+    }
 }
 
 /// Buffered reading (line by line, or small reads without a syscall each).

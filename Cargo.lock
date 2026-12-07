@@ -141,6 +141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "file"
+version = "0.1.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
 name = "files"
 version = "0.1.0"
 dependencies = [
@@ -214,6 +221,14 @@ dependencies = [
 name = "init"
 version = "0.1.0"
 dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
+name = "links"
+version = "0.1.0"
+dependencies = [
+ "vibe-http",
  "vibe-rt",
 ]
 
@@ -490,6 +505,7 @@ dependencies = [
 name = "vibe-net"
 version = "0.1.0"
 dependencies = [
+ "vibe-abi",
  "vibe-crypto",
 ]
 

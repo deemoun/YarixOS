@@ -16,6 +16,7 @@ pub enum Kind {
     Bundle,
     Program,
     Text,
+    Html,
     Reveal,
 }
 
@@ -26,6 +27,7 @@ impl Kind {
             Self::Bundle => "bundle",
             Self::Program => "program",
             Self::Text => "text",
+            Self::Html => "html",
             Self::Reveal => "reveal",
         }
     }
@@ -34,6 +36,7 @@ impl Kind {
         match self {
             Self::Bundle => Bundle::load(target)?.launch(),
             Self::Program => Command::new(target).spawn(),
+            Self::Html => Command::new("/bin/terminal").arg("/bin/links").arg(target).spawn(),
             Self::Text => Command::new("/bin/editor").arg(target).spawn(),
             Self::Folder | Self::Reveal => Command::new("/bin/files").arg(target).spawn(),
         }
@@ -55,6 +58,7 @@ pub fn read(path: &str) -> Result<(Kind, String)> {
         Kind::Bundle,
         Kind::Program,
         Kind::Text,
+        Kind::Html,
         Kind::Reveal,
     ]
     .into_iter()

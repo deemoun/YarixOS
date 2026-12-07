@@ -1069,7 +1069,7 @@ int npf_vsnprintf(char *buffer, size_t bufsz, char const *format, va_list vlist)
 #ifdef NANOPRINTF_SNPRINTF_SAFE_EMPTY_STRING_ON_OVERFLOW
     if (n >= (int)bufsz) { buffer[0] = '\0'; }
 #else
-    buffer[bufsz - 1] = '\0';
+    if ((size_t)n >= bufsz) { buffer[bufsz - 1] = '\0'; }
 #endif
   }
 

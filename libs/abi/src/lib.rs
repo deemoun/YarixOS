@@ -971,8 +971,14 @@ const _: () = assert!(
 /// and of receive buffer (window scaling negotiated); `DGRAM_BUFFER` bytes of queued
 /// datagrams per UDP/ping socket.
 pub mod net {
+    /// Ethernet link-local address on YarixOS's single virtio interface.
+    pub const fn link_local(mac: [u8; 6]) -> [u8; 16] {
+        let [a, b, c, d, e, f] = mac;
+        [0xfe, 0x80, 0, 0, 0, 0, 0, 0, a ^ 2, b, c, 0xff, 0xfe, d, e, f]
+    }
+
     pub const FAMILY_IPV4: u16 = 4;
-    /// Reserved for IPv6 (`SockAddr::addr` holds 16 bytes for it).
+    /// IPv6 stream, datagram and ping sockets.
     pub const FAMILY_IPV6: u16 = 6;
     pub const KIND_STREAM: u32 = 1;
     pub const KIND_DGRAM: u32 = 2;
@@ -1006,6 +1012,7 @@ pub mod net {
     /// An address is configured.
     pub const FLAG_CONFIGURED: u32 = 1 << 3;
     /// Networking disabled on the command line (`net=off`).
+    pub const FLAG_IPV6_PREFERRED: u32 = 1 << 5;
     pub const FLAG_DISABLED: u32 = 1 << 4;
     /// `NetInfo::dhcp_state`.
     pub const DHCP_OFF: u32 = 0;
@@ -1036,12 +1043,16 @@ pub struct SockAddr {
     /// IPv6 flow label (reserved, 0).
     pub flow: u32,
     pub addr: [u8; 16],
-    /// IPv6 scope id (reserved, 0).
+    /// IPv6 scope id (0 = implicit, 1 = eth0).
     pub scope: u32,
     pub _reserved: u32,
 }
 
 impl SockAddr {
+    pub const fn v6(addr: [u8; 16], port: u16, scope: u32) -> Self {
+        Self { family: net::FAMILY_IPV6, port, flow: 0, addr, scope, _reserved: 0 }
+    }
+
     pub const fn v4(a: [u8; 4], port: u16) -> Self {
         Self {
             family: net::FAMILY_IPV4,
@@ -1138,6 +1149,17 @@ pub struct NetInfo {
     /// Monotonic time (ns) the interface got its current address, 0 if none.
     pub configured_ns: u64,
 }
+
+/// Extended NET_INFO snapshot. Older callers can request the original prefix.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NetInfoV2 {
+    pub base: NetInfo,
+    pub addr6: SockAddr,
+    pub router6: SockAddr,
+    pub dns6: SockAddr,
+}
+const _: () = assert!(core::mem::size_of::<NetInfoV2>() == 376);
 
 /// `NET_SOCKETS` record (112 bytes).
 #[repr(C)]

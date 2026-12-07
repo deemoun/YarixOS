@@ -41,6 +41,7 @@ pub mod ring;
 pub mod rng;
 mod stack;
 pub mod tcp;
+mod slaac;
 pub mod wire;
 
 pub use addr::{IpAddr, Ipv4Addr, MacAddr, SocketAddr};

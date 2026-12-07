@@ -13,11 +13,11 @@ use crate::Shell;
 /// Every builtin (for Tab completion; `run` is a prefix, not a command).
 pub const NAMES: &[&str] = &[
     "cat", "cd", "clear", "cp", "date", "df", "echo", "exit", "export", "help", "history", "jobs",
-    "kill", "ls", "mem", "mkdir", "mv", "poweroff", "ps", "pwd", "reboot", "rm", "rmdir", "run",
-    "shift", "stat", "sync", "threads", "touch", "uname", "unset", "uptime", "write", ":", ".",
-    "[", "break", "continue", "false", "local", "printf", "read", "return", "set", "source",
-    "test", "true", "wait", "basename", "command", "dirname", "mktemp", "seq", "sleep", "tee",
-    "type", "which",
+    "kill", "ls", "mem", "mkdir", "mv", "poweroff", "shutdown", "ps", "pwd", "reboot", "rm",
+    "rmdir", "run", "shift", "stat", "sync", "threads", "touch", "uname", "unset", "uptime",
+    "write", ":", ".", "[", "break", "continue", "false", "local", "printf", "read", "return",
+    "set", "source", "test", "true", "wait", "basename", "command", "dirname", "mktemp", "seq",
+    "sleep", "tee", "type", "which",
 ];
 
 /// `name` runs inside the shell rather than as `/bin/<name>` (the bash builtins the shell
@@ -74,7 +74,11 @@ const HELP: &[(&str, &str, &str)] = &[
     ("System", "ps, threads", "processes, threads"),
     ("", "mem, uptime", "memory and CPU use; time since boot"),
     ("", "uname [-a], date", "system name; date and time"),
-    ("", "poweroff, reboot", "turn the machine off / restart it"),
+    (
+        "",
+        "shutdown [now], poweroff, reboot",
+        "turn the machine off / restart it",
+    ),
     (
         "Shell",
         "echo [-n] [-e] ...",

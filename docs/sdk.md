@@ -122,8 +122,10 @@ the QEMU checks, including a terminal resized while the C program is waiting.
 ### Buffered C streams
 
 The SDK includes a small single-threaded stdio implementation for CLI ports:
-16 streams, 4 KiB buffers, stdin/stdout/stderr, open/close, character and line
+16 streams, 4 KiB buffers, stdin/stdout/stderr, open/close, block (fread/fwrite), character and line
 I/O, seek/tell, EOF and error flags, and integer/string formatted output.
+For bounded formatting, snprintf and vsnprintf return the length before truncation.
+A zero-sized buffer can be NULL for a length query.
 Normal return from main and exit flush pending output. Use fflush or fclose
 to check for a write error before returning success. Floating-point formats
 are outside this subset. The QEMU smoke test uses a host `xxd` on PATH as the

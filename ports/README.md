@@ -47,3 +47,17 @@ In the guest, run `xxd -l 64 /shared/app.apk` to inspect a file header.
 Use `xxd -R never input dump.hex` for a color-free dump and
 `xxd -r dump.hex output.bin` to restore it. Upstream reverse mode can
 patch an existing output file; use a new output name for a fresh copy.
+
+## Links 2
+
+The ARM64 terminal browser uses the HTML parser, table engine, character conversion,
+URL resolution and text formatter from Links 2.25. The source snapshot is
+[deepin-community/links2 at 28cf054](https://github.com/deepin-community/links2/tree/28cf054c65019a45897bc8c69a3df9c14b90b0db).
+The upstream license is in `ports/links/upstream/COPYING`. The port removes network
+prefetch, protocol dispatch and interactive form callbacks from the formatter.
+`render_support.c` contains selected helpers from http.c, view.c, error.c and terminal.c.
+
+The YarixOS frontend supplies local files, HTTP/HTTPS, keyboard navigation and history.
+It sends each document to a fresh `/bin/links-render` process. The formatter emits UTF-8
+text and numbered destinations. Forms are display-only. Upstream menus, bookmarks,
+downloads, cookies and graphics mode are outside this port.

@@ -1,5 +1,4 @@
-//! Address types. IPv4 only today; [`IpAddr`] is an enum so IPv6 can be added as a variant
-//! without changing the socket layer's signatures.
+//! Ethernet, IPv4 and IPv6 address types used by the socket and wire layers.
 
 use core::fmt;
 
@@ -143,24 +142,37 @@ impl fmt::Debug for Ipv4Addr {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IpAddr {
     V4(Ipv4Addr),
+    V6(core::net::Ipv6Addr),
 }
 
 impl IpAddr {
-    pub fn v4(self) -> Ipv4Addr {
+    pub fn as_v4(self) -> Option<Ipv4Addr> {
         match self {
-            IpAddr::V4(a) => a,
+            IpAddr::V4(a) => Some(a),
+            IpAddr::V6(_) => None,
         }
     }
 
+    pub fn is_v6(self) -> bool {
+        matches!(self, Self::V6(_))
+    }
+    pub fn bytes(self) -> [u8; 16] {
+        match self {
+            Self::V4(a) => core::net::Ipv4Addr::from(a.0).to_ipv6_mapped().octets(),
+            Self::V6(a) => a.octets(),
+        }
+    }
     pub fn is_unspecified(self) -> bool {
         match self {
             IpAddr::V4(a) => a.is_unspecified(),
+            IpAddr::V6(a) => a.is_unspecified(),
         }
     }
 
     pub fn is_loopback(self) -> bool {
         match self {
             IpAddr::V4(a) => a.is_loopback(),
+            IpAddr::V6(a) => a.is_loopback(),
         }
     }
 }
@@ -181,6 +193,7 @@ impl fmt::Display for IpAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             IpAddr::V4(a) => fmt::Display::fmt(a, f),
+            IpAddr::V6(a) => fmt::Display::fmt(a, f),
         }
     }
 }
@@ -199,6 +212,9 @@ pub struct SocketAddr {
 }
 
 impl SocketAddr {
+    pub(crate) fn port_key(self) -> (bool, u16) {
+        (self.ip.is_v6(), self.port)
+    }
     pub const fn new(ip: IpAddr, port: u16) -> Self {
         Self { ip, port }
     }

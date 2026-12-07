@@ -356,7 +356,11 @@ impl Shell {
                 self.out.push(s.as_bytes());
             }
             "kill" => self.kill(args.first().copied()),
-            "poweroff" | "reboot" => {
+            "poweroff" | "shutdown" | "reboot" => {
+                if !args.is_empty() && !(cmd == "shutdown" && args == ["now"]) {
+                    err!(self, "{}: unexpected arguments\n", cmd);
+                    return true;
+                }
                 if self.root.is_none() {
                     err!(self, "{}: not permitted\n", cmd);
                     return true;
@@ -365,7 +369,9 @@ impl Shell {
                 // Say it before the machine goes.
                 self.flush_out();
                 if let Some(r) = &self.root {
-                    let _ = sysinfo::poweroff(r, cmd == "reboot");
+                    if let Err(e) = sysinfo::poweroff(r, cmd == "reboot") {
+                        err!(self, "{}: {}\n", cmd, e);
+                    }
                 }
             }
             _ => return false,

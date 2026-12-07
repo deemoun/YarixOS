@@ -91,9 +91,13 @@ memory objects, channels, files, sockets; rights on every handle).
   virtio (gpu, input, blk, net, rng) over MMIO or PCI with MSI-X.
 - Two boot paths: QEMU `-kernel`, or UEFI with its own loader on a GPT disk image.
 
+**Terminal browser**
+
+Open **Links Browser** from the launcher or double-click an HTML document in Files. Run `links` for the built-in start page, `links URL` to browse, or `links -dump FILE` to write formatted text to stdout. Tab selects a link, Enter opens it, and **b** goes back. The Links 2.25 text renderer supports HTML tables and relative links. The native frontend uses YarixOS HTTP and TLS.
+
 **Storage and network**
 - A persistent copy-on-write filesystem, tested with power cuts at random moments.
-- An IPv4 stack: Ethernet, ARP, ICMP, UDP, TCP, DHCP, loopback; DNS resolver in userspace.
+- Dual-stack TCP, UDP and ping on Ethernet and loopback. IPv4 uses DHCP. IPv6 supports neighbor discovery, SLAAC and router-advertised DNS. Run `ifconfig --wait-ipv6 15` in a script to wait for a preferred address and default route, or `ping -6 -c 2 ::1` to check loopback.
 - Cryptography from scratch, constant time where it matters: SHA-2, HMAC, HKDF, ChaCha20-Poly1305,
   AES-GCM, X25519, Ed25519, ECDSA and RSA verification. Tested against published vectors
   (Wycheproof, NIST CAVP, RFCs).
@@ -156,7 +160,7 @@ the ABI, build commands and tests.
 This is a demonstration, not a product.
 
 - It runs on QEMU's `virt` machine only. No real hardware has been tried.
-- IPv4 only; TLS 1.3 client only; no web browser; one user and no file permissions.
+- One IPv6 prefix and default router per interface. IPv6 fragmentation, extension headers and DHCPv6 are unsupported. TLS 1.3 client only; one user and no file permissions.
 - The cryptography follows the constructions of audited libraries and is heavily tested, but
   it has not been audited itself. Do not trust it with real secrets.
 - The shell is bash-like, not bash: no arrays, and variables are never split into words.

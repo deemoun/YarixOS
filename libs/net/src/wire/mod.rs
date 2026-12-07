@@ -4,11 +4,12 @@
 pub mod arp;
 pub mod eth;
 pub mod icmp;
+pub mod icmpv6;
 pub mod ipv4;
 pub mod tcp;
 pub mod udp;
 
-use crate::addr::Ipv4Addr;
+use crate::addr::IpAddr;
 
 #[inline]
 pub fn be16(b: &[u8], i: usize) -> u16 {
@@ -60,8 +61,10 @@ pub fn checksum(data: &[u8]) -> u16 {
 }
 
 /// Sum of the IPv4 pseudo-header for a transport checksum.
-pub fn pseudo_sum(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, len: usize) -> u32 {
-    let mut acc = sum(0, &src.0);
-    acc = sum(acc, &dst.0);
-    acc + proto as u32 + len as u32
+pub fn pseudo_sum(src: impl Into<IpAddr>, dst: impl Into<IpAddr>, proto: u8, len: usize) -> u32 {
+    let add = |acc, ip| match ip {
+        IpAddr::V4(a) => sum(acc, &a.0),
+        IpAddr::V6(a) => sum(acc, &a.octets()),
+    };
+    add(add(proto as u32 + len as u32, src.into()), dst.into())
 }

@@ -99,10 +99,13 @@ fn discover_offer_request_ack() {
     assert_eq!(i.gateway, Some(SERVER));
     assert_eq!(i.dns[0], Some(DNS));
     assert_eq!(i.dhcp, Some(dhcp::State::Bound));
+    // Allow the finite IPv6 router-solicitation sequence to finish.
+    n.stop_on_foreign = false;
+    n.run_for(9 * S);
     // Idle afterwards: the next deadline is T1 (half the lease).
     let d = n.s(0).next_deadline().unwrap();
     assert!(
-        d >= n.now + 1799 * S && d <= n.now + 1801 * S,
+        d >= t0 + 1799 * S && d <= t0 + 1801 * S,
         "next deadline in {} s",
         (d - n.now) / S
     );

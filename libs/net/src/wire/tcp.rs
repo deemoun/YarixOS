@@ -2,7 +2,7 @@
 //! options. Other options (SACK-permitted, timestamps, ...) are parsed over and ignored.
 
 use super::{be16, be32, fold, pseudo_sum, put16, put32, sum};
-use crate::addr::Ipv4Addr;
+use crate::addr::IpAddr;
 use crate::wire::ipv4::PROTO_TCP;
 
 pub const HEADER_LEN: usize = 20;
@@ -73,7 +73,7 @@ fn parse_options(mut o: &[u8]) -> Options {
 }
 
 /// Parses a segment from `src` to `dst`, verifying the checksum.
-pub fn parse(b: &[u8], src: Ipv4Addr, dst: Ipv4Addr) -> Option<Segment<'_>> {
+pub fn parse(b: &[u8], src: impl Into<IpAddr>, dst: impl Into<IpAddr>) -> Option<Segment<'_>> {
     if b.len() < HEADER_LEN {
         return None;
     }
@@ -115,7 +115,13 @@ pub struct Repr {
 
 /// Writes header and options at `b[..header_len]` for the `payload_len` bytes that follow,
 /// with checksum. Returns the header length.
-pub fn emit(b: &mut [u8], r: &Repr, src: Ipv4Addr, dst: Ipv4Addr, payload_len: usize) -> usize {
+pub fn emit(
+    b: &mut [u8],
+    r: &Repr,
+    src: impl Into<IpAddr>,
+    dst: impl Into<IpAddr>,
+    payload_len: usize,
+) -> usize {
     let hl = header_len(&r.opts);
     put16(b, 0, r.src_port);
     put16(b, 2, r.dst_port);

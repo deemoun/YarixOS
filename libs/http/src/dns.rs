@@ -1,4 +1,4 @@
-//! DNS messages (RFC 1035): A-record queries, response parsing with name compression and
+//! DNS messages (RFC 1035): A and AAAA queries, response parsing with name compression and
 //! CNAME chains, and a small server-side encoder (tests, the xtask test responder).
 //!
 //! Parsing is defensive: every length and pointer is checked, compression pointers may only
@@ -50,7 +50,7 @@ impl fmt::Display for DnsError {
             DnsError::Server(c) => write!(f, "DNS server failure (rcode {c})"),
             DnsError::Truncated => f.write_str("DNS answer truncated"),
             DnsError::CnameLoop => f.write_str("CNAME loop"),
-            DnsError::NoAddress => f.write_str("host has no IPv4 address"),
+            DnsError::NoAddress => f.write_str("host has no address of the requested type"),
         }
     }
 }
@@ -150,6 +150,11 @@ pub enum Record {
         addr: [u8; 4],
         ttl: u32,
     },
+    Aaaa {
+        name: String,
+        addr: [u8; 16],
+        ttl: u32,
+    },
     Cname {
         name: String,
         target: String,
@@ -213,6 +218,11 @@ pub fn parse_response(m: &[u8], id: u16, qname: &str, qtype: u16) -> Result<Resp
                     addr: [m[rd], m[rd + 1], m[rd + 2], m[rd + 3]],
                     ttl,
                 }),
+                (TYPE_AAAA, 16) => r.records.push(Record::Aaaa {
+                    name,
+                    addr: m[rd..rd + 16].try_into().map_err(|_| DnsError::Malformed)?,
+                    ttl,
+                }),
                 (TYPE_CNAME, _) => {
                     let (target, after) = read_name(m, rd).ok_or(DnsError::Malformed)?;
                     if after > rd + rdlen {
@@ -230,9 +240,9 @@ pub fn parse_response(m: &[u8], id: u16, qname: &str, qtype: u16) -> Result<Resp
 
 /// What an answer says about `qname`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Resolution {
+pub enum Resolution<const N: usize = 4> {
     /// Addresses of the name (after following CNAMEs inside the answer).
-    Addrs(Vec<[u8; 4]>),
+    Addrs(Vec<[u8; N]>),
     /// The chain ends in a CNAME whose target the answer does not resolve: query it.
     QueryAgain(String),
 }
@@ -261,16 +271,31 @@ impl Response {
 
     /// Follows the CNAME chain starting at `qname` within this answer.
     pub fn resolve(&self, qname: &str) -> Result<Resolution, DnsError> {
+        self.resolve_with(qname, |record, owner| match record {
+            Record::A { name, addr, .. } if name == owner => Some(*addr),
+            _ => None,
+        })
+    }
+
+    pub fn resolve6(&self, qname: &str) -> Result<Resolution<16>, DnsError> {
+        self.resolve_with(qname, |record, owner| match record {
+            Record::Aaaa { name, addr, .. } if name == owner => Some(*addr),
+            _ => None,
+        })
+    }
+
+    fn resolve_with<const N: usize>(
+        &self,
+        qname: &str,
+        address: impl Fn(&Record, &str) -> Option<[u8; N]>,
+    ) -> Result<Resolution<N>, DnsError> {
         let mut name = String::from(qname.trim_end_matches('.'));
         name.make_ascii_lowercase();
         for _ in 0..=MAX_CNAME_HOPS {
-            let addrs: Vec<[u8; 4]> = self
+            let addrs: Vec<_> = self
                 .records
                 .iter()
-                .filter_map(|r| match r {
-                    Record::A { name: n, addr, .. } if *n == name => Some(*addr),
-                    _ => None,
-                })
+                .filter_map(|r| address(r, &name))
                 .collect();
             if !addrs.is_empty() {
                 return Ok(Resolution::Addrs(addrs));
@@ -332,6 +357,14 @@ pub fn build_response(query: &[u8], records: &[Record], nxdomain: bool) -> Optio
                 m.extend_from_slice(&CLASS_IN.to_be_bytes());
                 m.extend_from_slice(&ttl.to_be_bytes());
                 m.extend_from_slice(&4u16.to_be_bytes());
+                m.extend_from_slice(addr);
+            }
+            Record::Aaaa { name, addr, ttl } => {
+                put_name(&mut m, name)?;
+                m.extend_from_slice(&TYPE_AAAA.to_be_bytes());
+                m.extend_from_slice(&CLASS_IN.to_be_bytes());
+                m.extend_from_slice(&ttl.to_be_bytes());
+                m.extend_from_slice(&16u16.to_be_bytes());
                 m.extend_from_slice(addr);
             }
             Record::Cname { name, target } => {

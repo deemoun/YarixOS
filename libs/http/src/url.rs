@@ -37,7 +37,7 @@ pub enum UrlError {
     UnsupportedScheme,
     BadHost,
     BadPort,
-    /// IPv6 literal (`[::1]`): not supported yet.
+    /// Invalid bracketed IPv6 address.
     Ipv6,
 }
 
@@ -49,7 +49,7 @@ impl fmt::Display for UrlError {
             UrlError::UnsupportedScheme => "unsupported scheme (only http:// and https://)",
             UrlError::BadHost => "bad host name",
             UrlError::BadPort => "bad port",
-            UrlError::Ipv6 => "IPv6 addresses are not supported",
+            UrlError::Ipv6 => "invalid IPv6 address",
         })
     }
 }
@@ -106,30 +106,37 @@ impl Url {
             Some(i) => &auth[i + 1..],
             None => auth,
         };
-        if auth.starts_with('[') {
-            return Err(UrlError::Ipv6);
-        }
-        let (host, port) = match auth.rsplit_once(':') {
-            Some((h, p)) => {
-                if p.is_empty() {
-                    (h, scheme.default_port())
-                } else {
-                    if !p.bytes().all(|b| b.is_ascii_digit()) || p.len() > 5 {
-                        return Err(UrlError::BadPort);
-                    }
-                    let v: u32 = p.parse().map_err(|_| UrlError::BadPort)?;
-                    if v == 0 || v > 65535 {
-                        return Err(UrlError::BadPort);
-                    }
-                    (h, v as u16)
-                }
+        let (host, port_text) = if let Some(rest) = auth.strip_prefix('[') {
+            let (literal, suffix) = rest.split_once(']').ok_or(UrlError::Ipv6)?;
+            let address: core::net::Ipv6Addr = literal.parse().map_err(|_| UrlError::Ipv6)?;
+            let port = if suffix.is_empty() {
+                None
+            } else {
+                Some(suffix.strip_prefix(':').ok_or(UrlError::BadHost)?)
+            };
+            (address.to_string(), port)
+        } else {
+            let (raw, port) = auth
+                .rsplit_once(':')
+                .map_or((auth, None), |(h, p)| (h, Some(p)));
+            let host = raw.trim_end_matches('.').to_ascii_lowercase();
+            if !valid_host(&host) {
+                return Err(UrlError::BadHost);
             }
-            None => (auth, scheme.default_port()),
+            (host, port)
         };
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if !valid_host(&host) {
-            return Err(UrlError::BadHost);
-        }
+        let port = match port_text {
+            Some(p) if !p.is_empty() => {
+                if p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(UrlError::BadPort);
+                }
+                p.parse::<u16>()
+                    .ok()
+                    .filter(|&port| port != 0)
+                    .ok_or(UrlError::BadPort)?
+            }
+            _ => scheme.default_port(),
+        };
         let tail = tail.split('#').next().unwrap_or("");
         let path = if tail.is_empty() {
             String::from("/")
@@ -148,10 +155,15 @@ impl Url {
 
     /// The `Host:` header value (port only when not the default).
     pub fn host_header(&self) -> String {
-        if self.port == self.scheme.default_port() {
-            self.host.clone()
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        if self.port == self.scheme.default_port() {
+            host
+        } else {
+            format!("{host}:{}", self.port)
         }
     }
 

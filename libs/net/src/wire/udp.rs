@@ -1,7 +1,7 @@
 //! UDP (RFC 768).
 
 use super::{be16, fold, pseudo_sum, put16, sum};
-use crate::addr::Ipv4Addr;
+use crate::addr::IpAddr;
 use crate::wire::ipv4::PROTO_UDP;
 
 pub const HEADER_LEN: usize = 8;
@@ -14,7 +14,7 @@ pub struct Datagram<'a> {
 
 /// Parses a datagram carried from `src` to `dst`; checks the length and (if present) the
 /// checksum.
-pub fn parse(b: &[u8], src: Ipv4Addr, dst: Ipv4Addr) -> Option<Datagram<'_>> {
+pub fn parse(b: &[u8], src: impl Into<IpAddr>, dst: impl Into<IpAddr>) -> Option<Datagram<'_>> {
     if b.len() < HEADER_LEN {
         return None;
     }
@@ -23,6 +23,10 @@ pub fn parse(b: &[u8], src: Ipv4Addr, dst: Ipv4Addr) -> Option<Datagram<'_>> {
         return None;
     }
     let b = &b[..len];
+    let src = src.into();
+    if src.is_v6() && be16(b, 6) == 0 {
+        return None;
+    }
     if be16(b, 6) != 0 && fold(sum(pseudo_sum(src, dst, PROTO_UDP, len), b)) != 0 {
         return None;
     }
@@ -36,8 +40,8 @@ pub fn parse(b: &[u8], src: Ipv4Addr, dst: Ipv4Addr) -> Option<Datagram<'_>> {
 /// Writes the header for the `payload_len` bytes already at `b[8..]`, with checksum.
 pub fn emit(
     b: &mut [u8],
-    src: Ipv4Addr,
-    dst: Ipv4Addr,
+    src: impl Into<IpAddr>,
+    dst: impl Into<IpAddr>,
     src_port: u16,
     dst_port: u16,
     payload_len: usize,

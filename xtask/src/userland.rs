@@ -207,6 +207,12 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
     if !status.success() { return Err("xxd build failed".into()); }
     let elf = std::fs::read(&xxd).map_err(|e| format!("reading xxd: {e}"))?;
     files.push(("bin/xxd".into(), strip_elf(&elf)?));
+    let renderer = root.join("target").join(USER_TARGET).join(profile).join("links-render");
+    let status = Command::new(root.join("ports/links/build.sh"))
+        .arg(&renderer).status().map_err(|e| format!("building Links: {e}"))?;
+    if !status.success() { return Err("Links formatter build failed".into()); }
+    let elf = std::fs::read(renderer).map_err(|e| format!("reading Links formatter: {e}"))?;
+    files.push(("bin/links-render".into(), strip_elf(&elf)?));
     collect_assets(&root.join("assets"), "", &mut files)?;
     let list = image_path(root, release).with_file_name(if crate::selftest() {
         "roots-selftest.txt"

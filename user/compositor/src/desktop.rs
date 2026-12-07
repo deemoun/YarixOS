@@ -26,7 +26,7 @@ pub fn links() -> Vec<AppEntry> {
                         .and_then(|bundle| Icon::from_name(&bundle.icon))
                         .unwrap_or(Icon::Grid),
                     Kind::Program => Icon::Terminal,
-                    Kind::Text => Icon::FileText,
+                    Kind::Text | Kind::Html => Icon::FileText,
                     Kind::Reveal => Icon::File,
                 };
                 links.push(AppEntry::new(label, icon, &path));

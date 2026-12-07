@@ -27,7 +27,16 @@ fn url_parsing() {
         UrlError::BadPort
     );
     assert_eq!(Url::parse("http://h:8x/").unwrap_err(), UrlError::BadPort);
-    assert_eq!(Url::parse("http://[::1]/").unwrap_err(), UrlError::Ipv6);
+    let v6 = Url::parse("http://[2001:db8::1]:8080/foo").unwrap();
+    assert_eq!(v6.host, "2001:db8::1");
+    assert_eq!(v6.host_header(), "[2001:db8::1]:8080");
+    assert_eq!(
+        v6.join("/bar").unwrap().to_string(),
+        "http://[2001:db8::1]:8080/bar"
+    );
+    assert_eq!(Url::parse("http://[::1]/").unwrap().host_header(), "[::1]");
+    assert!(Url::parse("http://::1/").is_err());
+    assert!(Url::parse("http://[::1]suffix/").is_err());
     assert_eq!(Url::parse("http:///x").unwrap_err(), UrlError::BadHost);
     assert_eq!(Url::parse("http://a..b/").unwrap_err(), UrlError::BadHost);
     assert_eq!(Url::parse("").unwrap_err(), UrlError::Empty);

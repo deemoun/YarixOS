@@ -33,7 +33,7 @@ libs/wm/       vibe-wm       compositor engine + desktop shell as a pure library
 libs/term/     vibe-term     terminal emulator core: VT parser, screen model, renderer (host-testable)
 libs/fs/       vibe-fs       persistent copy-on-write filesystem (pure library, linked into the kernel and xtask)
 libs/fdt/      vibe-fdt      device tree reader (the kernel's) + editable tree/writer (the loader's), host-tested
-libs/net/      vibe-net      IPv4 network stack: Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, loopback (pure library,
+libs/net/      vibe-net      Dual-stack network library: Ethernet, ARP, NDP, SLAAC, ICMP, UDP, TCP, DHCPv4, loopback (pure library,
                              linked into the kernel; time, frames and randomness fed in)
 libs/http/     vibe-http     network wire formats for userspace: URLs, DNS messages, HTTP/1.1 client (pull and
                              push), server-sent events (pure library)
@@ -178,7 +178,7 @@ userspace).
   `SECRETS` (it can be neither moved nor duplicated). Not protected: the disk image on the host (no encryption
   at rest), old blocks of a replaced or removed record (copy-on-write, no secure delete), and a kernel without
   this guard booted on the same disk.
-- **Network** (`kernel/src/net/`, `drivers/virtio/net.rs`): one virtio-net interface plus loopback, IPv4 only (TLS is
+- **Network** (`kernel/src/net/`, `drivers/virtio/net.rs`): one virtio-net interface plus loopback, IPv4 and IPv6 (TLS is
   userspace: see TLS below). The `vibe-net` stack runs behind one mutex; a `net` kernel thread does the device- and
   time-driven work (woken by the NIC interrupt and the stack's one-shot deadline: an idle network takes no wakeups).
   Sockets are `Socket` objects (`READABLE`/`WRITABLE`/`PEER_CLOSED`), syscalls 140..=159 (`vibe_abi::net` documents
@@ -193,6 +193,15 @@ userspace).
   (`NO_MEMORY`) or drops a segment (resent). Syscalls move stream data a page at a time; the socket table,
   readiness batches and `NET_SOCKETS` work in page-sized pieces; loopback segments shrink to a page when no
   larger block is free.
+  IPv6 TCP and UDP use the existing stream/datagram ABI with scoped 16-byte addresses. IPv6 ping sockets use `FAMILY_IPV6/KIND_PING`. `ping -6 -c 2 ::1` exercises loopback.
+  `ping -6 fe80::ADDRESS%eth0` uses Neighbor Solicitation and Advertisement on Ethernet.
+  `host -6 NAME` queries AAAA using the configured DNS servers (including an RA-provided IPv6 resolver).
+  `python3 xtask/tests/ipv6_guests.py` boots two guests on an isolated Ethernet segment
+  and checks both directions, IPv6-only HTTP and router discovery. `ifconfig --wait-ipv6 SECONDS`
+  waits on NetWatch until a preferred SLAAC address and a default router are available.
+  The single-interface configuration tracks one autonomous /64, one default router and
+  one advertised IPv6 DNS server. IPv6 extension headers, fragmentation and DHCPv6
+  are outside this implementation.
 - **Randomness** (`kernel/src/random.rs`): one kernel CSPRNG (`vibe_crypto::rand::Csprng`, ChaCha20 with
   fast key erasure) seeded from virtio-rng (`drivers/entropy.rs`) on first use and reseeded at most once a
   minute; each request expands a one-use key outside the lock. `RANDOM` (160) fills a user buffer
@@ -273,6 +282,23 @@ userspace).
   rule), `try_status`, `kill`; never blocks, its handles go into any wait set. `Child` is the same rule for a
   program whose streams the caller wired. `capture(cmd, input, max_output, deadline)` runs a program to
   completion: output bounded (`truncated`), killed at the deadline (`timed_out`), exit code.
+- For automation, `file -b --mime-type -- PATH` prints the detected media type.
+  It inspects up to 4 KiB of content. A failed operand writes a diagnostic to stderr,
+  sets exit status 1 and leaves later operands to run. Power controls are shell builtins:
+  `shutdown`, `shutdown now` and `poweroff` power off the guest, and `reboot` resets it.
+  Each requires the shell's power-management capability.
+- `file --run [--] PATH` identifies an open file and transfers that same handle to a
+  headless handler process. Text is copied verbatim, directories produce one entry name
+  per line in filesystem order, and binary formats produce a hex preview of the first
+  32 bytes. The worker signals readiness and awaits a start message on a dedicated
+  channel. The caller publishes stdout only on success (64 KiB maximum, 10 s deadline).
+  Errors go to stderr and return status 1. Invalid invocation returns 2.
+- **Links** (`user/links`, `ports/links`): terminal browser with Links 2.25's upstream
+  HTML, charset, table and text formatting code. The frontend handles fetch and navigation.
+  The launcher starts Links in a terminal. Files opens .html and .htm documents in Links.
+  The formatter runs once per document with bounded memory and a deadline.
+  `links [-dump] [URL|FILE]` defaults to the bundled home page. Exercise local navigation
+  and HTTP over IPv4 and IPv6 with `python3 xtask/tests/links_browser.py`.
 - **awk** (`user/awk`, `ports/eawk`) installs the eawk interpreter as `/bin/awk`.
   CLI and shebang coverage runs in the guest as `tests shell::awk_port`.
 - **Environment** (`vibe_rt::env`): the working directory and variables travel in the startup argument blob

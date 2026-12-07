@@ -201,6 +201,9 @@ impl Net {
     }
 
     fn wire(&mut self, from: usize, f: Vec<u8>) {
+        // This harness replays seeded IPv4 link impairments. IPv6 Ethernet tests
+        // use the two-guest segment in xtask/tests/ipv6_guests.py.
+        if eth::parse(&f).is_some_and(|e|e.ethertype==vibe_net::wire::icmpv6::ETHERTYPE) {return;}
         if self.keep_log {
             self.log.push((self.now, from, f.clone()));
         }
@@ -449,11 +452,11 @@ pub fn tcp_frame(
     let mut f = vec![0u8; eth::HEADER_LEN + ipv4::HEADER_LEN + hl + payload.len()];
     let o = eth::HEADER_LEN + ipv4::HEADER_LEN;
     f[o + hl..].copy_from_slice(payload);
-    wtcp::emit(&mut f[o..], &r, src.ip.v4(), dst.ip.v4(), payload.len());
+    wtcp::emit(&mut f[o..], &r, src.ip.as_v4().unwrap(), dst.ip.as_v4().unwrap(), payload.len());
     ipv4::emit(
         &mut f[eth::HEADER_LEN..],
-        src.ip.v4(),
-        dst.ip.v4(),
+        src.ip.as_v4().unwrap(),
+        dst.ip.as_v4().unwrap(),
         ipv4::PROTO_TCP,
         64,
         1,

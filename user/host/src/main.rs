@@ -12,34 +12,53 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use vibe_rt::cli::Io;
-use vibe_rt::net::{self, Ipv4Addr, Resolver, SocketAddr};
+use vibe_rt::net::{self, Resolver, SocketAddr};
 use vibe_rt::{Error, process};
 
 vibe_rt::entry!(main);
 
 fn main() -> i32 {
     let mut io = Io::take();
-    let args: Vec<&str> = process::args().skip(1).collect();
+    let mut iter = process::args().skip(1).peekable();
+    let ipv6 = iter.next_if_eq(&"-6").is_some();
+    let args: Vec<_> = iter.collect();
     let Some(&name) = args.first().filter(|a| !a.starts_with('-')) else {
-        let _ = io.err().write_str("usage: host NAME [SERVER[:PORT]]\n");
+        let _ = io
+            .err()
+            .write_str("usage: host [-6] NAME [SERVER[:PORT]]\n");
         return 2;
     };
     let resolver = match args.get(1) {
         Some(s) => {
-            let (h, p) = match s.rsplit_once(':') {
-                Some((h, p)) => (h, p.parse().ok()),
-                None => (*s, Some(53)),
-            };
-            let (Some(ip), Some(port)) = (Ipv4Addr::parse(h), p) else {
+            let server = SocketAddr::parse(s)
+                .or_else(|| net::IpAddr::parse(s).map(|ip| SocketAddr::new(ip, 53)));
+            let Some(server) = server else {
                 let _ = writeln!(io.err(), "host: bad server address {s}");
                 return 2;
             };
-            let _ = writeln!(io.out, "Using domain server:\nAddress: {ip}#{port}\n");
-            Resolver::with_servers(vec![SocketAddr::v4(ip, port)])
+            let _ = writeln!(
+                io.out,
+                "Using domain server:\nAddress: {}#{}\n",
+                server.ip, server.port
+            );
+            Resolver::with_servers(vec![server])
         }
         None => Resolver::system(),
     };
-    match resolver.lookup(name) {
+    if ipv6 {
+        report(resolver.lookup6(name), name, "IPv6 address", &mut io)
+    } else {
+        report(resolver.lookup(name), name, "address", &mut io)
+    }
+}
+
+fn report<A: core::fmt::Display>(
+    lookup: vibe_rt::Result<net::Lookup<A>>,
+    name: &str,
+    kind: &str,
+    io: &mut Io,
+) -> i32 {
+    match lookup {
         Ok(l) => {
             let mut owner = name;
             for a in &l.aliases {
@@ -47,7 +66,7 @@ fn main() -> i32 {
                 owner = a;
             }
             for a in &l.addrs {
-                let _ = writeln!(io.out, "{owner} has address {a}");
+                let _ = writeln!(io.out, "{owner} has {kind} {a}");
             }
             0
         }

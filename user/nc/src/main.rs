@@ -1,6 +1,6 @@
 //! nc: connect standard input/output to a socket.
 //!
-//! `nc [-u] [-v] [-w SECS] HOST PORT` connects (TCP, or UDP with `-u`); `nc -l [-u] [-v]
+//! `nc [-6] [-u] [-v] [-w SECS] HOST PORT` connects (TCP, or UDP with `-u`); `nc -l [-6] [-u] [-v]
 //! PORT` waits for one connection (or the first datagram) on PORT. What you type is sent
 //! line by line (with local echo when the input is a terminal; Ctrl-D ends the input:
 //! TCP then half-closes and keeps printing until the peer closes); what arrives is printed.
@@ -15,7 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::abi::{obj, signals};
+use vibe_rt::abi::signals;
 use vibe_rt::cli::Io;
 use vibe_rt::handle::{wait_item, wait_many};
 use vibe_rt::io::Stream;
@@ -25,7 +25,8 @@ use vibe_rt::{AsHandle, Error, process};
 
 vibe_rt::entry!(main);
 
-const USAGE: &str = "usage: nc [-u] [-v] [-w SECS] HOST PORT\n       nc -l [-u] [-v] PORT\n";
+const USAGE: &str =
+    "usage: nc [-6] [-u] [-v] [-w SECS] HOST PORT\n       nc -l [-6] [-u] [-v] PORT\n";
 
 enum Sock {
     Tcp(TcpStream),
@@ -78,11 +79,13 @@ fn main() -> i32 {
     let mut io = Io::take();
     let args: Vec<&str> = process::args().skip(1).collect();
     let (mut listen, mut udp, mut verbose) = (false, false, false);
+    let mut ipv6 = false;
     let mut wait: Option<Duration> = None;
     let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i] {
+            "-6" => ipv6 = true,
             "-l" => listen = true,
             "-u" => udp = true,
             "-v" => verbose = true,
@@ -115,7 +118,11 @@ fn main() -> i32 {
             let _ = io.err().write_str(USAGE);
             return 2;
         };
-        let any = SocketAddr::v4(Ipv4Addr::UNSPECIFIED, port);
+        let any = if ipv6 {
+            SocketAddr::new(net::IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED, 0), port)
+        } else {
+            SocketAddr::v4(Ipv4Addr::UNSPECIFIED, port)
+        };
         if udp {
             match UdpSocket::bind(any) {
                 Ok(s) => {
@@ -160,16 +167,38 @@ fn main() -> i32 {
             let _ = io.err().write_str(USAGE);
             return 2;
         };
-        let addrs = match net::resolve(host) {
-            Ok(a) => a,
-            Err(e) => {
-                let _ = writeln!(io.err(), "nc: {host}: {}", net::error_text(e));
+        let resolver = net::Resolver::system();
+        let addrs = if ipv6 {
+            if let Some(ip @ net::IpAddr::V6(..)) = net::IpAddr::parse(host) {
+                Ok(vec![SocketAddr::new(ip, port)])
+            } else {
+                resolver.lookup6(host).map(|l| {
+                    l.addrs
+                        .into_iter()
+                        .map(|a| SocketAddr::new(net::IpAddr::V6(a, 0), port))
+                        .collect()
+                })
+            }
+        } else {
+            resolver.endpoints(host, port)
+        };
+        let to = match addrs {
+            Ok(a) if !a.is_empty() => a[0],
+            result => {
+                let _ = writeln!(
+                    io.err(),
+                    "nc: {host}: {}",
+                    net::error_text(result.err().unwrap_or(Error::NOT_FOUND))
+                );
                 return 1;
             }
         };
-        let to = SocketAddr::v4(addrs[0], port);
         if udp {
-            let s = match UdpSocket::bind(SocketAddr::v4(Ipv4Addr::UNSPECIFIED, 0))
+            let any = match to.ip {
+                net::IpAddr::V6(..) => net::IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED, 0),
+                _ => net::IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            };
+            let s = match UdpSocket::bind(SocketAddr::new(any, 0))
                 .and_then(|s| s.connect(to).map(|_| s))
             {
                 Ok(s) => s,
@@ -200,9 +229,8 @@ fn main() -> i32 {
 fn run(io: &mut Io, mut sock: Sock) -> i32 {
     let mut input: Option<Stream> = io.input.take();
     let cooked = input.as_ref().is_some_and(|s| {
-        s.handle()
-            .info()
-            .is_ok_and(|i| i.obj_type == obj::CHANNEL || i.obj_type == obj::CONSOLE)
+        vibe_rt::handle::object_info::<u32>(s.handle().raw(), vibe_rt::abi::info::IS_TERMINAL)
+            .is_ok_and(|mark| mark != 0)
     });
     let mut lin = LineIn {
         cooked,

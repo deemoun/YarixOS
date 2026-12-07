@@ -83,15 +83,24 @@ impl fmt::Debug for Ipv4Addr {
     }
 }
 
-/// An IP address. IPv4 only today; an enum so IPv6 can be added without API changes.
+/// An internet address, including the interface scope for IPv6.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IpAddr {
     V4(Ipv4Addr),
+    V6(core::net::Ipv6Addr, u32),
 }
 
 impl IpAddr {
     pub fn parse(s: &str) -> Option<IpAddr> {
-        Ipv4Addr::parse(s).map(IpAddr::V4)
+        if let Some(a) = Ipv4Addr::parse(s) {
+            return Some(Self::V4(a));
+        }
+        let (ip, scope) = match s.split_once('%') {
+            Some((ip, "eth0")) => (ip, 1),
+            Some((ip, n)) => (ip, n.parse().ok()?),
+            None => (s, 0),
+        };
+        Some(Self::V6(ip.parse().ok()?, scope))
     }
 }
 
@@ -105,6 +114,8 @@ impl fmt::Display for IpAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             IpAddr::V4(a) => fmt::Display::fmt(a, f),
+            IpAddr::V6(a, 0) => fmt::Display::fmt(a, f),
+            IpAddr::V6(a, scope) => write!(f, "{a}%{scope}"),
         }
     }
 }
@@ -136,23 +147,38 @@ impl SocketAddr {
     /// `a.b.c.d:port`.
     pub fn parse(s: &str) -> Option<SocketAddr> {
         let (h, p) = s.rsplit_once(':')?;
-        Some(SocketAddr::new(IpAddr::parse(h)?, p.parse().ok()?))
+        let ip = if h.starts_with('[') {
+            match IpAddr::parse(h.strip_prefix('[')?.strip_suffix(']')?)? {
+                v @ IpAddr::V6(..) => v,
+                _ => return None,
+            }
+        } else {
+            IpAddr::V4(Ipv4Addr::parse(h)?)
+        };
+        Some(SocketAddr::new(ip, p.parse().ok()?))
     }
 
     pub fn to_abi(&self) -> SockAddr {
         match self.ip {
             IpAddr::V4(a) => SockAddr::v4(a.0, self.port),
+            IpAddr::V6(a, scope) => SockAddr::v6(a.octets(), self.port, scope),
         }
     }
 
     pub fn from_abi(s: &SockAddr) -> Option<SocketAddr> {
+        if s.family == nabi::FAMILY_IPV6 {
+            return Some(Self::new(IpAddr::V6(s.addr.into(), s.scope), s.port));
+        }
         s.ipv4().map(|a| SocketAddr::v4(Ipv4Addr(a), s.port))
     }
 }
 
 impl fmt::Display for SocketAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.ip, self.port)
+        match self.ip {
+            IpAddr::V6(..) => write!(f, "[{}]:{}", self.ip, self.port),
+            _ => write!(f, "{}:{}", self.ip, self.port),
+        }
     }
 }
 
@@ -187,16 +213,16 @@ impl ToSocketAddrs for (Ipv4Addr, u16) {
 
 impl ToSocketAddrs for (&str, u16) {
     fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>> {
-        Ok(resolve(self.0)?
-            .into_iter()
-            .map(|a| SocketAddr::v4(a, self.1))
-            .collect())
+        Resolver::system().endpoints(self.0, self.1)
     }
 }
 
 impl ToSocketAddrs for &str {
     /// `host:port`.
     fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>> {
+        if let Some(a) = SocketAddr::parse(self) {
+            return Ok(vec![a]);
+        }
         let (h, p) = self.rsplit_once(':').ok_or(Error::INVALID)?;
         let port: u16 = p.parse().map_err(|_| Error::INVALID)?;
         (h, port).to_socket_addrs()
@@ -224,7 +250,10 @@ fn info_of(h: &Handle) -> Result<SocketInfo> {
 }
 
 fn new_socket(kind: u32) -> Result<Handle> {
-    let h = sys::socket_create(nabi::FAMILY_IPV4, kind)?;
+    family_socket(nabi::FAMILY_IPV4, kind)
+}
+fn family_socket(family: u16, kind: u32) -> Result<Handle> {
+    let h = sys::socket_create(family, kind)?;
     // SAFETY: a fresh handle we own.
     Ok(unsafe { Handle::from_raw(h) })
 }
@@ -260,7 +289,7 @@ impl TcpStream {
     ) -> Result<TcpStream> {
         let mut last = Error::INVALID;
         for a in addr.to_socket_addrs()? {
-            let h = new_socket(nabi::KIND_STREAM)?;
+            let h = family_socket(a.to_abi().family, nabi::KIND_STREAM)?;
             let d = deadline.map_or(DEADLINE_INFINITE, |d| d.as_nanos().max(1));
             match sys::socket_connect(h.raw(), &a.to_abi(), d) {
                 Ok(_) => {
@@ -391,7 +420,7 @@ impl TcpListener {
     /// Binds (port 0 picks a free one) and listens with the maximum backlog.
     pub fn bind(addr: impl ToSocketAddrs) -> Result<TcpListener> {
         let a = *addr.to_socket_addrs()?.first().ok_or(Error::INVALID)?;
-        let h = new_socket(nabi::KIND_STREAM)?;
+        let h = family_socket(a.to_abi().family, nabi::KIND_STREAM)?;
         sys::socket_bind(h.raw(), &a.to_abi())?;
         sys::socket_listen(h.raw(), nabi::BACKLOG_MAX)?;
         Ok(TcpListener { h })
@@ -437,7 +466,7 @@ impl UdpSocket {
     /// A socket bound to `addr` (port 0: any free port).
     pub fn bind(addr: impl ToSocketAddrs) -> Result<UdpSocket> {
         let a = *addr.to_socket_addrs()?.first().ok_or(Error::INVALID)?;
-        let h = new_socket(nabi::KIND_DGRAM)?;
+        let h = family_socket(a.to_abi().family, nabi::KIND_DGRAM)?;
         sys::socket_bind(h.raw(), &a.to_abi())?;
         Ok(UdpSocket {
             h,
@@ -497,8 +526,8 @@ impl AsHandle for UdpSocket {
 
 /// An echo reply received by a [`PingSocket`].
 #[derive(Clone, Debug)]
-pub struct EchoReply {
-    pub from: Ipv4Addr,
+pub struct EchoReply<A = Ipv4Addr> {
+    pub from: A,
     pub seq: u16,
     pub ttl: u8,
     /// ICMP message length (header + payload).
@@ -521,31 +550,68 @@ impl PingSocket {
         Ok(PingSocket { h })
     }
 
+    pub fn new_v6() -> Result<Self> {
+        let raw = sys::socket_create(nabi::FAMILY_IPV6, nabi::KIND_PING)?;
+        // SAFETY: the syscall returned a fresh socket handle.
+        Ok(Self {
+            h: unsafe { Handle::from_raw(raw) },
+        })
+    }
+
+    pub fn send_echo6(
+        &self,
+        to: core::net::Ipv6Addr,
+        scope: u32,
+        seq: u16,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.send_message(SockAddr::v6(to.octets(), 0, scope), 128, seq, payload)
+    }
+
     /// The ICMP identifier replies carry.
     pub fn ident(&self) -> Result<u16> {
         Ok(info_of(&self.h)?.local.port)
     }
 
     pub fn send_echo(&self, to: Ipv4Addr, seq: u16, payload: &[u8]) -> Result<()> {
+        self.send_message(SockAddr::v4(to.0, 0), 8, seq, payload)
+    }
+
+    fn send_message(&self, addr: SockAddr, ty: u8, seq: u16, payload: &[u8]) -> Result<()> {
         let mut m = vec![0u8; 8 + payload.len()];
-        m[0] = 8; // echo request
+        m[0] = ty; // echo request
         m[6..8].copy_from_slice(&seq.to_be_bytes());
         m[8..].copy_from_slice(payload);
-        sys::socket_sendto(self.h.raw(), &m, &SockAddr::v4(to.0, 0), DEADLINE_INFINITE).map(|_| ())
+        sys::socket_sendto(self.h.raw(), &m, &addr, DEADLINE_INFINITE).map(|_| ())
     }
 
     /// The next echo reply, waiting until `deadline` (`TIMED_OUT`; `None` = forever).
     pub fn recv_echo(&self, deadline: Option<Instant>) -> Result<EchoReply> {
+        self.recv_message(deadline, 0, |a| a.ipv4().map(Ipv4Addr))
+    }
+
+    pub fn recv_echo6(&self, deadline: Option<Instant>) -> Result<EchoReply<core::net::Ipv6Addr>> {
+        self.recv_message(deadline, 129, |a| {
+            (a.family == nabi::FAMILY_IPV6).then(|| a.addr.into())
+        })
+    }
+
+    fn recv_message<A>(
+        &self,
+        deadline: Option<Instant>,
+        ty: u8,
+        from: impl Fn(SockAddr) -> Option<A>,
+    ) -> Result<EchoReply<A>> {
         let mut buf = vec![0u8; 65536];
         loop {
             let mut info = DatagramInfo::default();
             let d = deadline.map_or(DEADLINE_INFINITE, |d| d.as_nanos().max(1));
             let n = sys::socket_recvfrom(self.h.raw(), &mut buf, &mut info, d)?;
-            if n < 8 || buf[0] != 0 {
+            if n < 8 || buf[0] != ty {
                 continue;
             }
             return Ok(EchoReply {
-                from: Ipv4Addr(info.from.ipv4().unwrap_or([0; 4])),
+                from: from(info.from).ok_or(Error::INVALID)?,
                 seq: u16::from_be_bytes([buf[6], buf[7]]),
                 ttl: info.ttl,
                 len: n,
@@ -566,6 +632,10 @@ impl AsHandle for PingSocket {
 /// The network interface as `NET_INFO` reports it.
 #[derive(Clone, Debug)]
 pub struct Interface {
+    pub addr6: Option<core::net::Ipv6Addr>,
+    pub router6: Option<core::net::Ipv6Addr>,
+    pub preferred6: bool,
+    pub dns6: Option<SocketAddr>,
     pub present: bool,
     pub link_up: bool,
     /// `net=off` on the kernel command line.
@@ -589,15 +659,20 @@ fn ip_of(s: &SockAddr) -> Option<Ipv4Addr> {
 
 /// Current interface state and counters.
 pub fn interface() -> Result<Interface> {
-    let mut n = NetInfo::default();
-    sys::net_info(&mut n)?;
+    let mut n = vibe_abi::NetInfoV2::default();
+    sys::net_info_v2(&mut n, 0)?;
     Ok(decode(n))
 }
 
-fn decode(n: NetInfo) -> Interface {
+fn decode(snap: vibe_abi::NetInfoV2) -> Interface {
+    let n = snap.base;
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&n.mac[..6]);
     Interface {
+        addr6: (snap.addr6.family == nabi::FAMILY_IPV6).then(|| snap.addr6.addr.into()),
+        router6: (snap.router6.family == nabi::FAMILY_IPV6).then(|| snap.router6.addr.into()),
+        dns6: SocketAddr::from_abi(&snap.dns6),
+        preferred6: n.flags & nabi::FLAG_IPV6_PREFERRED != 0,
         present: n.flags & nabi::FLAG_PRESENT != 0,
         link_up: n.flags & nabi::FLAG_LINK_UP != 0,
         disabled: n.flags & nabi::FLAG_DISABLED != 0,
@@ -677,10 +752,21 @@ impl Watch {
         })
     }
 
+    /// Sleep until a preferred SLAAC address and default router are available.
+    pub fn wait_ipv6(&self, deadline: Option<Instant>) -> Result<Interface> {
+        loop {
+            let state = self.interface()?;
+            if state.link_up && state.preferred6 && state.router6.is_some() {
+                return Ok(state);
+            }
+            self.h.wait(Self::SIGNAL, deadline)?;
+        }
+    }
+
     /// The current state; clears the signal first, so a change after this read fires again.
     pub fn interface(&self) -> Result<Interface> {
-        let mut n = NetInfo::default();
-        sys::net_info_watched(&mut n, self.h.raw())?;
+        let mut n = vibe_abi::NetInfoV2::default();
+        sys::net_info_v2(&mut n, self.h.raw())?;
         Ok(decode(n))
     }
 }
@@ -806,8 +892,8 @@ pub struct Resolver {
 
 /// The result of [`Resolver::lookup`].
 #[derive(Clone, Debug, Default)]
-pub struct Lookup {
-    pub addrs: Vec<Ipv4Addr>,
+pub struct Lookup<A = Ipv4Addr> {
+    pub addrs: Vec<A>,
     /// Canonical names followed, in order (the last one owns the addresses).
     pub aliases: Vec<String>,
 }
@@ -822,6 +908,7 @@ impl Resolver {
                 i.dns
                     .iter()
                     .map(|d| SocketAddr::v4(*d, dns::PORT))
+                    .chain(i.dns6)
                     .collect()
             })
             .unwrap_or_default();
@@ -848,6 +935,33 @@ impl Resolver {
         self.lookup(host).map(|l| l.addrs)
     }
 
+    /// Resolve a name for a transport connection. Preserve IPv4 preference on dual-stack hosts.
+    pub fn endpoints(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+        if let Some(ip) = IpAddr::parse(host) {
+            return Ok(vec![SocketAddr::new(ip, port)]);
+        }
+        let v4 = self.lookup(host);
+        let mut out: Vec<_> = v4
+            .as_ref()
+            .ok()
+            .into_iter()
+            .flat_map(|l| l.addrs.iter())
+            .map(|&a| SocketAddr::v4(a, port))
+            .collect();
+        if out.is_empty() || interface().is_ok_and(|i| i.preferred6) {
+            match self.lookup6(host) {
+                Ok(l) => out.extend(
+                    l.addrs
+                        .into_iter()
+                        .map(|a| SocketAddr::new(IpAddr::V6(a, 0), port)),
+                ),
+                Err(e) if out.is_empty() => return Err(v4.err().unwrap_or(e)),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
     /// Like [`resolve`](Self::resolve), also reporting the aliases (CNAMEs) followed.
     pub fn lookup(&self, host: &str) -> Result<Lookup> {
         let host = host.trim_end_matches('.');
@@ -866,18 +980,61 @@ impl Resolver {
                 aliases: Vec::new(),
             });
         }
+        self.lookup_dns(host, dns::TYPE_A, dns::Response::resolve, Ipv4Addr)
+    }
+
+    /// IPv6 literals, /etc/hosts and DNS AAAA records over configured DNS transports.
+    pub fn lookup6(&self, host: &str) -> Result<Lookup<core::net::Ipv6Addr>> {
+        let host = host.trim_end_matches('.');
+        let local = host.parse().ok().or_else(|| {
+            if !self.use_hosts {
+                return None;
+            }
+            let hosts = crate::fs::read_to_string("/etc/hosts").ok()?;
+            hosts.lines().find_map(|line| {
+                let mut fields = line.split('#').next()?.split_whitespace();
+                let ip = fields.next()?.parse().ok()?;
+                fields
+                    .any(|alias| alias.eq_ignore_ascii_case(host))
+                    .then_some(ip)
+            })
+        });
+        if let Some(ip) = local {
+            return Ok(Lookup {
+                addrs: vec![ip],
+                aliases: Vec::new(),
+            });
+        }
+        self.lookup_dns(
+            host,
+            dns::TYPE_AAAA,
+            dns::Response::resolve6,
+            core::net::Ipv6Addr::from,
+        )
+    }
+
+    fn lookup_dns<const N: usize, A>(
+        &self,
+        host: &str,
+        qtype: u16,
+        resolve: fn(
+            &dns::Response,
+            &str,
+        ) -> core::result::Result<dns::Resolution<N>, dns::DnsError>,
+        address: impl Fn([u8; N]) -> A,
+    ) -> Result<Lookup<A>> {
         if self.servers.is_empty() {
             return Err(Error::UNREACHABLE);
         }
         let mut name = String::from(host);
         let mut aliases = Vec::new();
         for _ in 0..=dns::MAX_CNAME_HOPS {
-            let r = self.query(&name)?;
+            let r = self.query(&name, qtype)?;
             aliases.extend(r.aliases(&name));
-            match r.resolve(&name) {
+            match resolve(&r, &name) {
                 Ok(dns::Resolution::Addrs(a)) => {
                     return Ok(Lookup {
-                        addrs: a.into_iter().map(Ipv4Addr).collect(),
+                        addrs: a.into_iter().map(address).collect(),
                         aliases,
                     });
                 }
@@ -889,13 +1046,23 @@ impl Resolver {
     }
 
     /// One A query, retried over the servers with growing timeouts.
-    fn query(&self, name: &str) -> Result<dns::Response> {
-        let sock = UdpSocket::bind(SocketAddr::v4(Ipv4Addr::UNSPECIFIED, 0))?;
+    fn query(&self, name: &str, qtype: u16) -> Result<dns::Response> {
         let mut buf = vec![0u8; dns::MAX_UDP];
         let mut wait = self.timeout;
         let mut last = Error::TIMED_OUT;
         for _ in 0..self.attempts.max(1) {
             for &server in &self.servers {
+                let any = match server.ip {
+                    IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                    IpAddr::V6(..) => IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED, 0),
+                };
+                let sock = match UdpSocket::bind(SocketAddr::new(any, 0)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        last = e;
+                        continue;
+                    }
+                };
                 // Unpredictable ids (with the kernel-chosen random source port) are what keeps an
                 // off-path attacker from spoofing answers; the clock is only the fallback of a
                 // machine without an entropy source.
@@ -906,7 +1073,7 @@ impl Resolver {
                         .wrapping_add(QUERY_ID.fetch_add(1, Ordering::Relaxed))
                         as u16,
                 };
-                let q = dns::build_query(id, name, dns::TYPE_A).map_err(|_| Error::INVALID)?;
+                let q = dns::build_query(id, name, qtype).map_err(|_| Error::INVALID)?;
                 if let Err(e) = sock.send_to(&q, server) {
                     last = e;
                     continue;
@@ -924,7 +1091,7 @@ impl Resolver {
                     if from != server {
                         continue; // not our server: ignore (spoofing)
                     }
-                    match dns::parse_response(&buf[..n], id, name, dns::TYPE_A) {
+                    match dns::parse_response(&buf[..n], id, name, qtype) {
                         Ok(r) => return Ok(r),
                         Err(dns::DnsError::Mismatch) | Err(dns::DnsError::Malformed) => continue,
                         Err(dns::DnsError::NoSuchName) => return Err(Error::NOT_FOUND),
@@ -1040,13 +1207,12 @@ impl vibe_http::http::Connector for HttpConnector {
         }
         let addrs = self
             .resolver
-            .resolve(&url.host)
+            .endpoints(&url.host, url.port)
             .map_err(HttpNetError::Resolve)?;
         let limit = Instant::after(self.connect_timeout);
         let d = self.deadline.map_or(limit, |d| d.min(limit));
         let mut last = Error::UNREACHABLE;
-        for a in addrs {
-            let sa = SocketAddr::v4(a, url.port);
+        for sa in addrs {
             match TcpStream::connect_deadline(sa, Some(d)) {
                 Ok(mut s) => {
                     s.set_deadline(self.deadline);

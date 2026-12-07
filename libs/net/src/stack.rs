@@ -78,6 +78,7 @@ pub enum Kind {
     Udp,
     /// ICMP echo ("ping socket"): send echo requests, receive the matching replies.
     Ping,
+    Ping6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -194,6 +195,10 @@ pub struct IfaceInfo {
     pub mtu: usize,
     pub addr: Option<(Ipv4Addr, u8)>,
     pub gateway: Option<Ipv4Addr>,
+    pub addr6: Option<core::net::Ipv6Addr>,
+    pub router6: Option<core::net::Ipv6Addr>,
+    pub preferred6: bool,
+    pub dns6: Option<core::net::Ipv6Addr>,
     pub dns: [Option<Ipv4Addr>; dhcp::MAX_DNS],
     pub dhcp: Option<dhcp::State>,
     pub lease: Option<Lease>,
@@ -405,10 +410,10 @@ pub struct Stack {
     free_slots: Vec<u16>,
     live: usize,
     tcp_conns: BTreeMap<(SocketAddr, SocketAddr), u16>,
-    tcp_listen: BTreeMap<u16, u16>,
-    tcp_ports: BTreeMap<u16, u32>,
-    udp_ports: BTreeMap<u16, u16>,
-    ping_ids: BTreeMap<u16, u16>,
+    tcp_listen: BTreeMap<(bool, u16), u16>,
+    tcp_ports: BTreeMap<(bool, u16), u32>,
+    udp_ports: BTreeMap<(bool, u16), u16>,
+    ping_ids: BTreeMap<(bool, u16), u16>,
     timers: BTreeSet<(u64, u16)>,
     txq: VecDeque<u16>,
     /// TCP sockets waiting for a neighbour to resolve.
@@ -420,6 +425,10 @@ pub struct Stack {
     ctlq: VecDeque<CtlPkt>,
     ctl_bytes: usize,
     arp_out: VecDeque<wire::arp::Packet>,
+    autoconf6: crate::slaac::Config6,
+    neighbor6: Vec<(core::net::Ipv6Addr, MacAddr, u64)>,
+    ipv6_out: VecDeque<Vec<u8>>,
+    resolving6: VecDeque<(core::net::Ipv6Addr, u64, Vec<u8>)>,
     loopq: VecDeque<Vec<u8>>,
     pub counters: Counters,
     scratch: Vec<Ipv4Addr>,
@@ -457,6 +466,16 @@ impl Stack {
             ctlq: VecDeque::new(),
             ctl_bytes: 0,
             arp_out: VecDeque::new(),
+            autoconf6: {
+                let mut c = crate::slaac::Config6::default();
+                if cfg.mac.is_some() {
+                    c.start(now);
+                }
+                c
+            },
+            neighbor6: Vec::new(),
+            ipv6_out: VecDeque::new(),
+            resolving6: VecDeque::new(),
             loopq: VecDeque::new(),
             counters: Counters::default(),
             scratch: Vec::new(),
@@ -514,6 +533,13 @@ impl Stack {
             return;
         }
         self.link_up = up;
+        self.autoconf6 = crate::slaac::Config6::default();
+        if up {
+            self.autoconf6.start(now);
+        }
+        self.neighbor6.clear();
+        self.ipv6_out.clear();
+        self.resolving6.clear();
         if up {
             self.arp.clear();
             if self.mode == AddrMode::Dhcp
@@ -567,6 +593,10 @@ impl Stack {
             mtu: self.cfg.mtu,
             addr: self.addr,
             gateway: self.gateway,
+            addr6: self.autoconf6.addr(),
+            router6: self.autoconf6.router(),
+            preferred6: self.autoconf6.preferred(),
+            dns6: self.autoconf6.dns(),
             dns: self.dns,
             dhcp: (self.mode == AddrMode::Dhcp)
                 .then(|| self.dhcp.as_ref().map(|d| d.state))
@@ -683,7 +713,7 @@ impl Stack {
         match &mut s.proto {
             Proto::Tcp(t) => {
                 if t.port_held {
-                    self.release_tcp_port(t.local.port);
+                    self.release_tcp_port(t.local.port_key());
                 }
                 match &mut t.mode {
                     TcpMode::Conn(tcb) => {
@@ -692,8 +722,8 @@ impl Stack {
                         }
                     }
                     TcpMode::Listen(l) => {
-                        if self.tcp_listen.get(&t.local.port) == Some(&i) {
-                            self.tcp_listen.remove(&t.local.port);
+                        if self.tcp_listen.get(&t.local.port_key()) == Some(&i) {
+                            self.tcp_listen.remove(&t.local.port_key());
                         }
                         let children: Vec<u16> =
                             l.accept_q.drain(..).chain(l.half_open.drain(..)).collect();
@@ -720,8 +750,8 @@ impl Stack {
                 } else {
                     &mut self.ping_ids
                 };
-                if map.get(&d.local.port) == Some(&i) {
-                    map.remove(&d.local.port);
+                if map.get(&d.local.port_key()) == Some(&i) {
+                    map.remove(&d.local.port_key());
                 }
             }
         }
@@ -878,18 +908,18 @@ impl Stack {
     ///   and every connection is there.
     /// * A child not yet accepted is in its listener's accept or half-open queue.
     pub fn check_consistency(&self) -> Result<(), &'static str> {
-        let mut held: BTreeMap<u16, u32> = BTreeMap::new();
+        let mut held: BTreeMap<(bool, u16), u32> = BTreeMap::new();
         let mut conns = 0;
         for (i, slot) in self.slots.iter().enumerate() {
             let Some(s) = &slot.sock else { continue };
             let Proto::Tcp(t) = &s.proto else { continue };
             if t.port_held {
-                *held.entry(t.local.port).or_insert(0) += 1;
+                *held.entry(t.local.port_key()).or_insert(0) += 1;
             }
             match &t.mode {
                 TcpMode::Idle => {}
                 TcpMode::Listen(_) => {
-                    if self.tcp_listen.get(&t.local.port) != Some(&(i as u16)) {
+                    if self.tcp_listen.get(&t.local.port_key()) != Some(&(i as u16)) {
                         return Err("listener missing from tcp_listen");
                     }
                     if !t.port_held {
@@ -926,7 +956,7 @@ impl Stack {
             return Err("tcp_conns has entries no connection owns");
         }
         if self.tcp_listen.iter().any(|(&port, &i)| {
-            !matches!(self.proto(i), Some(Proto::Tcp(TcpSock { mode: TcpMode::Listen(_), local, .. })) if local.port == port)
+            !matches!(self.proto(i), Some(Proto::Tcp(TcpSock { mode: TcpMode::Listen(_), local, .. })) if local.port_key() == port)
         }) {
             return Err("tcp_listen entry is not a listener on that port");
         }
@@ -942,9 +972,18 @@ impl Stack {
     // --------------------------------------------------------------------------------------
 
     pub fn socket(&mut self, kind: Kind) -> Result<SocketId, Error> {
+        self.socket_family(kind, false)
+    }
+
+    pub fn socket_family(&mut self, kind: Kind, ipv6: bool) -> Result<SocketId, Error> {
+        let any = if ipv6 {
+            SocketAddr::new(IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED), 0)
+        } else {
+            SocketAddr::UNSPECIFIED
+        };
         let proto = match kind {
             Kind::Tcp => Proto::Tcp(TcpSock {
-                local: SocketAddr::UNSPECIFIED,
+                local: any,
                 mode: TcpMode::Idle,
                 parent: None,
                 port_held: false,
@@ -953,7 +992,7 @@ impl Stack {
             k => Proto::Dgram(
                 k,
                 DgramSock {
-                    local: SocketAddr::UNSPECIFIED,
+                    local: any,
                     remote: None,
                     rxq: VecDeque::new(),
                     rx_bytes: 0,
@@ -967,15 +1006,25 @@ impl Stack {
     }
 
     fn local_ip_ok(&self, ip: IpAddr) -> bool {
-        let a = ip.v4();
+        let Some(a) = ip.as_v4() else {
+            return ip.is_unspecified()
+                || ip.is_loopback()
+                || Some(ip) == self.autoconf6.addr().map(IpAddr::V6)
+                || self.link_up
+                    && Some(ip)
+                        == self
+                            .cfg
+                            .mac
+                            .map(|m| IpAddr::V6(wire::icmpv6::link_local(m)));
+        };
         a.is_unspecified() || a.is_loopback() || self.addr.is_some_and(|(x, _)| x == a)
     }
 
-    fn take_tcp_port(&mut self, port: u16) {
+    fn take_tcp_port(&mut self, port: (bool, u16)) {
         *self.tcp_ports.entry(port).or_insert(0) += 1;
     }
 
-    fn release_tcp_port(&mut self, port: u16) {
+    fn release_tcp_port(&mut self, port: (bool, u16)) {
         if let Some(c) = self.tcp_ports.get_mut(&port) {
             *c -= 1;
             if *c == 0 {
@@ -990,9 +1039,9 @@ impl Stack {
     }
 
     /// A free ephemeral port for `kind` (random start, linear probe).
-    fn ephemeral(&mut self, kind: Kind) -> Result<u16, Error> {
+    fn ephemeral(&mut self, kind: Kind, v6: bool) -> Result<u16, Error> {
         let start = self.rng.below(self.ephemeral_span() as u64) as u32;
-        self.ephemeral_from(kind, start, None)
+        self.ephemeral_from(kind, v6, start, None)
     }
 
     /// Port for a connection to `remote` (RFC 6056 algorithm 3: a keyed hash of the
@@ -1011,13 +1060,13 @@ impl Stack {
     /// the listener, so `(src:port, remote)` may still be a live connection's, typically
     /// one in TIME-WAIT, while `port` is free.
     fn ephemeral_for(&mut self, src: IpAddr, remote: SocketAddr) -> Result<u16, Error> {
-        let mut k = [0u8; 6];
-        k[..4].copy_from_slice(&remote.ip.v4().0);
-        k[4..].copy_from_slice(&remote.port.to_be_bytes());
+        let mut k = [0u8; 18];
+        k[..16].copy_from_slice(&remote.ip.bytes());
+        k[16..].copy_from_slice(&remote.port.to_be_bytes());
         let span = self.ephemeral_span();
         let offset = (self.rng.hash(&k) % span as u64) as u32;
         let start = (offset + self.port_counter % span) % span;
-        let r = self.ephemeral_from(Kind::Tcp, start, Some((src, remote)));
+        let r = self.ephemeral_from(Kind::Tcp, src.is_v6(), start, Some((src, remote)));
         // `ephemeral_from` takes `start + k` after k busy ports: the next search starts
         // after the port it returned (a failed one tried the whole range).
         let tried = match r {
@@ -1033,6 +1082,7 @@ impl Stack {
     fn ephemeral_from(
         &self,
         kind: Kind,
+        v6: bool,
         start: u32,
         conn: Option<(IpAddr, SocketAddr)>,
     ) -> Result<u16, Error> {
@@ -1045,14 +1095,14 @@ impl Stack {
                 .wrapping_add(((start + k) % span) as u16);
             let used = match kind {
                 Kind::Tcp => {
-                    self.tcp_ports.contains_key(&p)
-                        || self.tcp_listen.contains_key(&p)
+                    self.tcp_ports.contains_key(&(v6, p))
+                        || self.tcp_listen.contains_key(&(v6, p))
                         || conn.is_some_and(|(ip, r)| {
                             self.tcp_conns.contains_key(&(SocketAddr::new(ip, p), r))
                         })
                 }
-                Kind::Udp => self.udp_ports.contains_key(&p),
-                Kind::Ping => self.ping_ids.contains_key(&p),
+                Kind::Udp => self.udp_ports.contains_key(&(v6, p)),
+                Kind::Ping | Kind::Ping6 => self.ping_ids.contains_key(&(v6, p)),
             };
             if !used {
                 return Ok(p);
@@ -1063,6 +1113,9 @@ impl Stack {
 
     pub fn bind(&mut self, id: SocketId, addr: SocketAddr) -> Result<(), Error> {
         let i = self.lookup(id)?;
+        if !self.same_family(i, addr.ip) {
+            return Err(Error::Invalid);
+        }
         if !self.local_ip_ok(addr.ip) {
             return Err(Error::Unreachable);
         }
@@ -1072,13 +1125,15 @@ impl Stack {
                     return Err(Error::BadState);
                 }
                 let port = match addr.port {
-                    0 => self.ephemeral(Kind::Tcp)?,
-                    p if self.tcp_ports.contains_key(&p) || self.tcp_listen.contains_key(&p) => {
+                    0 => self.ephemeral(Kind::Tcp, addr.ip.is_v6())?,
+                    p if self.tcp_ports.contains_key(&(addr.ip.is_v6(), p))
+                        || self.tcp_listen.contains_key(&(addr.ip.is_v6(), p)) =>
+                    {
                         return Err(Error::AddrInUse);
                     }
                     p => p,
                 };
-                self.take_tcp_port(port);
+                self.take_tcp_port((addr.ip.is_v6(), port));
                 if let Some(Proto::Tcp(t)) = self.proto_mut(i) {
                     t.local = SocketAddr::new(addr.ip, port);
                     t.port_held = true;
@@ -1090,7 +1145,7 @@ impl Stack {
                     return Err(Error::BadState);
                 }
                 let port = match addr.port {
-                    0 => self.ephemeral(k)?,
+                    0 => self.ephemeral(k, addr.ip.is_v6())?,
                     p => p,
                 };
                 let map = if k == Kind::Udp {
@@ -1098,10 +1153,10 @@ impl Stack {
                 } else {
                     &mut self.ping_ids
                 };
-                if map.contains_key(&port) {
+                if map.contains_key(&(addr.ip.is_v6(), port)) {
                     return Err(Error::AddrInUse);
                 }
-                map.insert(port, i);
+                map.insert((addr.ip.is_v6(), port), i);
                 if let Some(Proto::Dgram(_, d)) = self.proto_mut(i) {
                     d.local = SocketAddr::new(addr.ip, port);
                 }
@@ -1160,13 +1215,52 @@ impl Stack {
     }
 
     fn isn(&mut self, local: SocketAddr, remote: SocketAddr, now: u64) -> u32 {
-        let mut k = [0u8; 12];
-        k[0..4].copy_from_slice(&local.ip.v4().0);
-        k[4..6].copy_from_slice(&local.port.to_be_bytes());
-        k[6..10].copy_from_slice(&remote.ip.v4().0);
-        k[10..12].copy_from_slice(&remote.port.to_be_bytes());
+        let mut k = [0u8; 36];
+        k[..16].copy_from_slice(&local.ip.bytes());
+        k[16..18].copy_from_slice(&local.port.to_be_bytes());
+        k[18..34].copy_from_slice(&remote.ip.bytes());
+        k[34..].copy_from_slice(&remote.port.to_be_bytes());
         // RFC 6528: a 4 µs clock plus a keyed hash of the connection id.
         ((now / 4000) as u32).wrapping_add(self.rng.hash(&k) as u32)
+    }
+
+    fn source(&self, dst: IpAddr) -> Result<IpAddr, Error> {
+        match dst {
+            IpAddr::V4(a) => {
+                self.route(a)?;
+                Ok(IpAddr::V4(self.source_for(a)))
+            }
+            IpAddr::V6(a) if a.is_loopback() => Ok(dst),
+            IpAddr::V6(_) if !self.link_up => Err(Error::NetDown),
+            IpAddr::V6(a) if a.is_unicast_link_local() => self
+                .cfg
+                .mac
+                .map(|m| IpAddr::V6(wire::icmpv6::link_local(m)))
+                .ok_or(Error::NetDown),
+            IpAddr::V6(a) if !a.is_multicast() && !a.is_unspecified() => {
+                self.autoconf6.next_hop(a).ok_or(Error::Unreachable)?;
+                self.autoconf6
+                    .addr()
+                    .map(IpAddr::V6)
+                    .ok_or(Error::Unreachable)
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    fn mss(&self, ip: IpAddr) -> usize {
+        match ip {
+            IpAddr::V4(a) => self.mtu_to(a).saturating_sub(40),
+            IpAddr::V6(_) => self.cfg.mtu.min(1500).saturating_sub(60),
+        }
+    }
+
+    fn same_family(&self, i: u16, ip: IpAddr) -> bool {
+        match self.proto(i) {
+            Some(Proto::Tcp(t)) => t.local.ip.is_v6() == ip.is_v6(),
+            Some(Proto::Dgram(_, d)) => d.local.ip.is_v6() == ip.is_v6(),
+            _ => false,
+        }
     }
 
     fn charge(&self, bytes: usize) -> bool {
@@ -1176,16 +1270,25 @@ impl Stack {
     pub fn connect(&mut self, id: SocketId, remote: SocketAddr, now: u64) -> Result<(), Error> {
         self.clock = self.clock.max(now);
         let i = self.lookup(id)?;
-        let dst = remote.ip.v4();
+        if !self.same_family(i, remote.ip) {
+            return Err(Error::Invalid);
+        }
+        let dst = remote.ip;
+
         match self.proto(i) {
             Some(Proto::Dgram(k, d)) => {
                 let k = *k;
-                if !dst.is_unicast() && !dst.is_broadcast() {
+                if dst
+                    .as_v4()
+                    .is_some_and(|a| !a.is_unicast() && !a.is_broadcast())
+                    || dst.is_unspecified()
+                {
                     return Err(Error::Invalid);
                 }
-                self.route(dst)?;
+
+                self.source(dst)?;
                 if d.local.port == 0 {
-                    self.bind(id, SocketAddr::UNSPECIFIED)?;
+                    self.bind(id, d.local)?;
                 }
                 if let Some(Proto::Dgram(_, d)) = self.proto_mut(i) {
                     d.remote = Some(remote);
@@ -1202,16 +1305,20 @@ impl Stack {
                     _ => return Err(Error::BadState),
                 }
                 let (held, bound) = (t.port_held, t.local);
-                if !dst.is_unicast() || remote.port == 0 {
+                if dst.as_v4().is_some_and(|a| !a.is_unicast())
+                    || dst.is_unspecified()
+                    || remote.port == 0
+                {
                     return Err(Error::Invalid);
                 }
-                self.route(dst)?;
+
                 let p = self.cfg.tcp;
                 if !self.charge(p.rx_buf + p.tx_buf) {
                     return Err(Error::NoBuffers);
                 }
+                let source = self.source(dst)?;
                 let src = if bound.ip.is_unspecified() {
-                    IpAddr::V4(self.source_for(dst))
+                    source
                 } else {
                     bound.ip
                 };
@@ -1219,25 +1326,25 @@ impl Stack {
                     bound.port
                 } else {
                     let p = self.ephemeral_for(src, remote)?;
-                    self.take_tcp_port(p);
+                    self.take_tcp_port((dst.is_v6(), p));
                     p
                 };
                 let local = SocketAddr::new(src, port);
                 // Only for a port the application chose (`ephemeral_for` avoided it).
                 if self.tcp_conns.contains_key(&(local, remote)) {
                     if !held {
-                        self.release_tcp_port(port);
+                        self.release_tcp_port((dst.is_v6(), port));
                     }
                     return Err(Error::AddrInUse);
                 }
                 let iss = self.isn(local, remote, now);
-                let mss = (self.mtu_to(dst) - 40) as u32;
+                let mss = self.mss(dst) as u32;
                 let mut tcb = Tcb::connect(local, remote, iss, p, mss);
                 let tcb = match tcb.alloc_buffers().then(|| TcbBox::new(tcb)).flatten() {
                     Some(t) => t,
                     None => {
                         if !held {
-                            self.release_tcp_port(port);
+                            self.release_tcp_port((dst.is_v6(), port));
                         }
                         return Err(Error::NoMemory);
                     }
@@ -1299,7 +1406,7 @@ impl Stack {
         if !t.port_held {
             return Err(Error::BadState); // bind first (port 0 picks one)
         }
-        let port = t.local.port;
+        let port = t.local.port_key();
         if self.tcp_listen.contains_key(&port) {
             return Err(Error::AddrInUse);
         }
@@ -1390,7 +1497,43 @@ impl Stack {
             Some(Proto::Tcp(_)) => return Err(Error::Invalid),
             None => return Err(Error::BadSocket),
         };
-        let dst = to.ip.v4();
+        if !self.same_family(i, to.ip) {
+            return Err(Error::Invalid);
+        }
+        if let IpAddr::V6(dst) = to.ip {
+            if kind != Kind::Udp || to.port == 0 {
+                return Err(Error::Invalid);
+            }
+            if data.len() > self.cfg.mtu.min(1500).saturating_sub(48) {
+                return Err(Error::TooBig);
+            }
+            let IpAddr::V6(src) = self.source(to.ip)? else {
+                return Err(Error::Invalid);
+            };
+            let src = match local.ip {
+                IpAddr::V6(a) if !a.is_unspecified() => a,
+                _ => src,
+            };
+            if local.port == 0 {
+                self.bind(id, local)?;
+            }
+            let Some(Proto::Dgram(_, d)) = self.proto(i) else {
+                return Err(Error::BadSocket);
+            };
+            let mut msg = [0u8; 1460];
+            msg[8..8 + data.len()].copy_from_slice(data);
+            udp::emit(
+                &mut msg,
+                IpAddr::V6(src),
+                to.ip,
+                d.local.port,
+                to.port,
+                data.len(),
+            );
+            self.output6(src, dst, 17, &msg[..8 + data.len()], now)?;
+            return Ok(data.len());
+        }
+        let dst = to.ip.as_v4().ok_or(Error::Invalid)?;
         if dst.is_unspecified() || (kind == Kind::Udp && to.port == 0) {
             return Err(Error::Invalid);
         }
@@ -1411,7 +1554,7 @@ impl Stack {
         let src = if local.ip.is_unspecified() {
             self.source_for(dst)
         } else {
-            local.ip.v4()
+            local.ip.as_v4().ok_or(Error::Invalid)?
         };
         let pkt = match kind {
             Kind::Udp => {
@@ -1440,7 +1583,7 @@ impl Stack {
                 icmp::fix_checksum(t);
                 pkt
             }
-            Kind::Tcp => return Err(Error::Invalid),
+            Kind::Tcp | Kind::Ping6 => return Err(Error::Invalid),
         };
         let proto = if kind == Kind::Udp {
             ipv4::PROTO_UDP
@@ -1461,7 +1604,10 @@ impl Stack {
             Some(Proto::Tcp(_)) => return Err(Error::Invalid),
             None => return Err(Error::BadSocket),
         };
-        let mtu = match self.route(to.ip.v4())? {
+        if to.ip.is_v6() {
+            return Ok(self.cfg.mtu.min(1500).saturating_sub(48));
+        }
+        let mtu = match self.route(to.ip.as_v4().ok_or(Error::Invalid)?)? {
             Route::Loopback => self.cfg.loopback_mtu,
             _ => self.cfg.mtu,
         };
@@ -1719,6 +1865,208 @@ impl Stack {
     // Input
     // --------------------------------------------------------------------------------------
 
+    fn output6(
+        &mut self,
+        src: core::net::Ipv6Addr,
+        dst: core::net::Ipv6Addr,
+        proto: u8,
+        data: &[u8],
+        now: u64,
+    ) -> Result<(), Error> {
+        let mut pkt = Vec::new();
+        pkt.try_reserve_exact(40 + data.len())
+            .map_err(|_| Error::NoMemory)?;
+        pkt.resize(40, 0);
+        pkt[0] = 0x60;
+        wire::put16(&mut pkt, 4, data.len() as u16);
+        pkt[6] = proto;
+        pkt[7] = 64;
+        pkt[8..24].copy_from_slice(&src.octets());
+        pkt[24..40].copy_from_slice(&dst.octets());
+        pkt.extend_from_slice(data);
+        if self.local_ip_ok(IpAddr::V6(dst)) {
+            if self.loopq.len() >= MAX_LOOP {
+                return Err(Error::NoMemory);
+            }
+            self.loopq.try_reserve(1).map_err(|_| Error::NoMemory)?;
+            self.loopq.push_back(pkt);
+            self.counters.loopback_packets += 1;
+            return Ok(());
+        }
+        let mac = self.cfg.mac.ok_or(Error::NetDown)?;
+        let next = self.autoconf6.next_hop(dst).ok_or(Error::Unreachable)?;
+        if let Some(&(_, peer, _)) = self
+            .neighbor6
+            .iter()
+            .find(|(a, _, until)| *a == next && *until > now)
+        {
+            return self.queue6(mac, peer, &pkt);
+        }
+        if self.resolving6.len() >= 8 {
+            return Err(Error::NoBuffers);
+        }
+        self.resolving6
+            .try_reserve(1)
+            .map_err(|_| Error::NoMemory)?;
+        if !self.resolving6.iter().any(|(t, _, _)| *t == next) {
+            let (dst, ns) = wire::icmpv6::solicitation(wire::icmpv6::link_local(mac), mac, next)
+                .ok_or(Error::NoMemory)?;
+            self.queue6(mac, dst, &ns)?;
+        }
+        self.resolving6
+            .push_back((next, now.saturating_add(3_000_000_000), pkt));
+        Ok(())
+    }
+
+    fn transport6(&mut self, p: &[u8], loopback: bool, now: u64) {
+        if p.len() < 40 || p[0] >> 4 != 6 || p[7] == 0 {
+            return;
+        }
+        let Some(data) = p.get(40..40 + usize::from(wire::be16(p, 4))) else {
+            return;
+        };
+        let src = IpAddr::V6(core::net::Ipv6Addr::from(
+            <[u8; 16]>::try_from(&p[8..24]).unwrap(),
+        ));
+        let dst = IpAddr::V6(core::net::Ipv6Addr::from(
+            <[u8; 16]>::try_from(&p[24..40]).unwrap(),
+        ));
+        if !self.local_ip_ok(dst)
+            || dst.is_unspecified()
+            || src.is_unspecified()
+            || (!loopback && (src.is_loopback() || dst.is_loopback()))
+            || p[8] == 0xff
+        {
+            return;
+        }
+        match p[6] {
+            6 => {
+                if let Some(seg) = wire::tcp::parse(data, src, dst)
+                    && seg.src_port != 0
+                    && seg.dst_port != 0
+                {
+                    self.tcp_segment(
+                        SocketAddr::new(dst, seg.dst_port),
+                        SocketAddr::new(src, seg.src_port),
+                        seg,
+                        now,
+                    );
+                }
+            }
+            17 => {
+                if let Some(d) = udp::parse(data, src, dst)
+                    && let Some(&i) = self.udp_ports.get(&(true, d.dst_port))
+                    && let Some(Proto::Dgram(Kind::Udp, s)) = self.proto(i)
+                    && s.local.ip.is_v6()
+                    && (s.local.ip.is_unspecified() || s.local.ip == dst)
+                {
+                    self.deliver_dgram(i, SocketAddr::new(src, d.src_port), p[7], d.payload);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn queue6(&mut self, src: MacAddr, dst: MacAddr, packet: &[u8]) -> Result<(), Error> {
+        if self.ipv6_out.len() >= 8 {
+            return Err(Error::NoMemory);
+        }
+        self.ipv6_out.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        let mut frame = Vec::new();
+        frame
+            .try_reserve_exact(14 + packet.len())
+            .map_err(|_| Error::NoMemory)?;
+        frame.resize(14, 0);
+        eth::emit(&mut frame, dst, src, wire::icmpv6::ETHERTYPE);
+        frame.extend_from_slice(packet);
+        self.ipv6_out.push_back(frame);
+        Ok(())
+    }
+
+    pub fn send_echo6(
+        &mut self,
+        id: SocketId,
+        dst: core::net::Ipv6Addr,
+        data: &[u8],
+        now: u64,
+    ) -> Result<usize, Error> {
+        use core::net::Ipv6Addr;
+        use wire::icmpv6 as v6;
+        let i = self.lookup(id)?;
+        let Some(Proto::Dgram(Kind::Ping6, d)) = self.proto(i) else {
+            return Err(Error::Invalid);
+        };
+        let ident = d.local.port;
+        if ident == 0 || data.len() < 8 || data[..2] != [128, 0] {
+            return Err(Error::Invalid);
+        }
+        let mtu = if dst.is_loopback() {
+            self.cfg.loopback_mtu
+        } else {
+            self.cfg.mtu.min(1500)
+        };
+        if data.len() > mtu.saturating_sub(40) {
+            return Err(Error::TooBig);
+        }
+        let mac = self.cfg.mac;
+        let src = if dst.is_loopback() {
+            Ipv6Addr::LOCALHOST
+        } else {
+            if !self.link_up {
+                return Err(Error::NetDown);
+            }
+            if dst.is_multicast() || dst.is_unspecified() {
+                return Err(Error::Invalid);
+            }
+            if dst.is_unicast_link_local() {
+                v6::link_local(mac.ok_or(Error::NetDown)?)
+            } else {
+                self.autoconf6.addr().ok_or(Error::Unreachable)?
+            }
+        };
+        let mut msg = Vec::new();
+        msg.try_reserve_exact(data.len())
+            .map_err(|_| Error::NoMemory)?;
+        msg.extend_from_slice(data);
+        msg[4..6].copy_from_slice(&ident.to_be_bytes());
+        let request = v6::packet(src, dst, 64, &msg).ok_or(Error::NoMemory)?;
+        if dst == src {
+            let (_, _, _, payload) = v6::message(&request).ok_or(Error::Invalid)?;
+            msg.copy_from_slice(payload);
+            msg[0] = 129;
+            let reply = v6::packet(dst, src, 64, &msg).ok_or(Error::NoMemory)?;
+            self.echo6_input(&reply, src);
+            self.counters.loopback_packets += 2;
+        } else {
+            let mac = mac.ok_or(Error::NetDown)?;
+            self.resolving6.retain(|(_, until, _)| *until > now);
+            if self.resolving6.len() >= 8 {
+                return Err(Error::NoMemory);
+            }
+            self.resolving6
+                .try_reserve(1)
+                .map_err(|_| Error::NoMemory)?;
+            let next = self.autoconf6.next_hop(dst).ok_or(Error::Unreachable)?;
+            let (group, ns) =
+                v6::solicitation(v6::link_local(mac), mac, next).ok_or(Error::NoMemory)?;
+            self.queue6(mac, group, &ns)?;
+            self.resolving6
+                .push_back((next, now.saturating_add(3_000_000_000), request));
+        }
+        Ok(data.len())
+    }
+
+    fn echo6_input(&mut self, packet: &[u8], local: core::net::Ipv6Addr) {
+        if let Some((src, dst, hop, msg)) = wire::icmpv6::message(packet)
+            && dst == local
+            && msg[0] == 129
+            && let Some(&i) = self.ping_ids.get(&(true, wire::be16(msg, 4)))
+            && matches!(self.proto(i), Some(Proto::Dgram(Kind::Ping6, _)))
+        {
+            self.deliver_dgram(i, SocketAddr::new(IpAddr::V6(src), 0), hop, msg);
+        }
+    }
+
     /// Handles one received Ethernet frame.
     pub fn ingest(&mut self, frame: &[u8], now: u64) {
         self.clock = self.clock.max(now);
@@ -1732,6 +2080,86 @@ impl Stack {
             self.counters.rx_errors += 1;
             return;
         };
+        if f.ethertype == wire::icmpv6::ETHERTYPE {
+            if !self.link_up || !f.src.is_unicast() {
+                return;
+            }
+            if f.dst == mac && matches!(f.payload.get(6), Some(6 | 17)) {
+                self.transport6(f.payload, false, now);
+                return;
+            }
+            let local = wire::icmpv6::link_local(mac);
+            if let Some((src, dst, hop, msg)) = wire::icmpv6::message(f.payload) {
+                if msg[0] == 134
+                    && hop == 255
+                    && src.is_unicast_link_local()
+                    && ((f.dst == mac && dst == local)
+                        || (f.dst.0 == [0x33, 0x33, 0, 0, 0, 1]
+                            && dst
+                                == core::net::Ipv6Addr::from([
+                                    0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                                ])))
+                {
+                    self.autoconf6.advertisement(src, msg, mac, now);
+                    return;
+                }
+                if matches!(msg[0], 135 | 136) && hop == 255 && f.src != mac && msg.len() >= 24 {
+                    self.autoconf6.conflict(&msg[8..24]);
+                }
+            }
+            if f.dst == mac
+                && let Some((src, dst, hop, msg)) = wire::icmpv6::message(f.payload)
+                && (dst == local || Some(dst) == self.autoconf6.addr())
+                && !src.is_unspecified()
+                && !src.is_multicast()
+                && !src.is_loopback()
+            {
+                if msg[0] == 129 {
+                    self.echo6_input(f.payload, dst);
+                    return;
+                }
+                if msg[0] == 136
+                    && hop == 255
+                    && msg.len() == 32
+                    && msg[4] & 0x40 != 0
+                    && msg[8..24] == src.octets()
+                    && msg[24..26] == [2, 1]
+                    && msg[26..32] == f.src.0
+                {
+                    if self
+                        .resolving6
+                        .iter()
+                        .any(|(a, t, _)| *a == src && *t > now)
+                    {
+                        self.neighbor6.retain(|(a, _, t)| *a != src && *t > now);
+                        if self.neighbor6.len() == 16 {
+                            self.neighbor6.remove(0);
+                        }
+                        if self.neighbor6.try_reserve(1).is_ok() {
+                            self.neighbor6
+                                .push((src, f.src, now.saturating_add(30_000_000_000)));
+                        }
+                    }
+                    while let Some(i) = self.resolving6.iter().position(|(t, _, _)| *t == src) {
+                        let (_, until, pkt) = self.resolving6.remove(i).unwrap();
+                        if until > now {
+                            let _ = self.queue6(mac, f.src, &pkt);
+                        }
+                    }
+                    return;
+                }
+            }
+            if self.ipv6_out.len() < 8
+                && self.ipv6_out.try_reserve(1).is_ok()
+                && let Some(reply) =
+                    wire::icmpv6::response(&f, mac, self.cfg.mtu.min(1500), self.autoconf6.addr())
+            {
+                self.ipv6_out.push_back(reply);
+            } else {
+                self.counters.rx_dropped += 1;
+            }
+            return;
+        }
         if f.dst != mac && !f.dst.is_broadcast() {
             self.counters.rx_dropped += 1;
             return;
@@ -1882,7 +2310,9 @@ impl Stack {
             }
             icmp::ECHO_REPLY => {
                 let id = m.echo_id();
-                if let Some(&i) = self.ping_ids.get(&id) {
+                if let Some(&i) = self.ping_ids.get(&(false, id))
+                    && matches!(self.proto(i), Some(Proto::Dgram(Kind::Ping, _)))
+                {
                     self.deliver_dgram(i, SocketAddr::v4(h.src, id), h.ttl, b);
                 }
             }
@@ -1908,7 +2338,7 @@ impl Stack {
                         }
                     }
                     ipv4::PROTO_UDP => {
-                        if let Some(&i) = self.udp_ports.get(&sport)
+                        if let Some(&i) = self.udp_ports.get(&(false, sport))
                             && let Some(Proto::Dgram(_, d)) = self.proto_mut(i)
                             && d.remote.is_some_and(|r| r == SocketAddr::v4(qdst, dport))
                         {
@@ -1969,13 +2399,14 @@ impl Stack {
         if self.addr.is_none() && !h.src.is_loopback() {
             return;
         }
-        match self.udp_ports.get(&u.dst_port) {
+        match self.udp_ports.get(&(false, u.dst_port)) {
             Some(&i) => {
                 let local_ok = match self.proto(i) {
                     Some(Proto::Dgram(_, d)) => {
-                        d.local.ip.is_unspecified()
-                            || d.local.ip.v4() == h.dst
-                            || h.dst.is_broadcast()
+                        !d.local.ip.is_v6()
+                            && (d.local.ip.is_unspecified()
+                                || d.local.ip == IpAddr::V4(h.dst)
+                                || h.dst.is_broadcast())
                     }
                     _ => false,
                 };
@@ -2015,6 +2446,16 @@ impl Stack {
         }
         let local = SocketAddr::v4(h.dst, seg.dst_port);
         let remote = SocketAddr::v4(h.src, seg.src_port);
+        self.tcp_segment(local, remote, seg, now);
+    }
+
+    fn tcp_segment(
+        &mut self,
+        local: SocketAddr,
+        remote: SocketAddr,
+        seg: wire::tcp::Segment,
+        now: u64,
+    ) {
         if let Some(&i) = self.tcp_conns.get(&(local, remote)) {
             let (state, rcv_ok) = match self.tcb_mut(i) {
                 Some(t) => (t.state, true),
@@ -2033,8 +2474,8 @@ impl Stack {
                 return;
             }
         }
-        let listener = self.tcp_listen.get(&local.port).copied().filter(|&l| {
-            matches!(self.proto(l), Some(Proto::Tcp(t)) if t.local.ip.is_unspecified() || t.local.ip == local.ip)
+        let listener = self.tcp_listen.get(&local.port_key()).copied().filter(|&l| {
+            matches!(self.proto(l), Some(Proto::Tcp(t)) if t.local.ip.is_v6()==local.ip.is_v6() && (t.local.ip.is_unspecified() || t.local.ip == local.ip))
         });
         if let Some(l) = listener {
             self.tcp_listen_input(l, local, remote, &seg, now);
@@ -2147,7 +2588,7 @@ impl Stack {
             self.free_socket(o);
         }
         let iss = self.isn(local, remote, now);
-        let mss = (self.mtu_to(remote.ip.v4()).saturating_sub(40)).max(64) as u32;
+        let mss = self.mss(remote.ip).max(64) as u32;
         let Some(tcb) = TcbBox::new(Tcb::accept_syn(local, remote, iss, self.cfg.tcp, mss, seg))
         else {
             self.counters.tcp_listen_drops += 1;
@@ -2203,10 +2644,18 @@ impl Stack {
     }
 
     fn queue_rst(&mut self, local: SocketAddr, remote: SocketAddr, r: wire::tcp::Repr) {
+        if let (IpAddr::V6(src), IpAddr::V6(dst)) = (local.ip, remote.ip) {
+            let mut tcp = [0; wire::tcp::HEADER_LEN];
+            wire::tcp::emit(&mut tcp, &r, local.ip, remote.ip, 0);
+            let _ = self.output6(src, dst, 6, &tcp, self.clock);
+            return;
+        }
         let Some(mut pkt) = ctl_buf(wire::tcp::HEADER_LEN) else {
             return;
         };
-        let (src, dst) = (local.ip.v4(), remote.ip.v4());
+        let (Some(src), Some(dst)) = (local.ip.as_v4(), remote.ip.as_v4()) else {
+            return;
+        };
         wire::tcp::emit(&mut pkt[ipv4::HEADER_LEN..], &r, src, dst, 0);
         self.counters.tcp_resets_sent += 1;
         self.queue_ctl(src, dst, ipv4::PROTO_TCP, pkt);
@@ -2340,6 +2789,9 @@ impl Stack {
         if !self.flush_arp(link) {
             return;
         }
+        if !self.flush_ipv6(link) {
+            return;
+        }
         // Control packets, in order, except those waiting for ARP.
         let mut k = 0;
         while k < self.ctlq.len() {
@@ -2421,6 +2873,21 @@ impl Stack {
         }
         // Requests queued while routing the packets above.
         self.flush_arp(link);
+        self.flush_ipv6(link);
+    }
+
+    fn flush_ipv6(&mut self, link: &mut dyn Link) -> bool {
+        while let Some(frame) = self.ipv6_out.front() {
+            let Some(buf) = link.tx_buffer() else {
+                return false;
+            };
+            let n = frame.len();
+            buf[..n].copy_from_slice(frame);
+            link.commit(n);
+            self.count_tx(n);
+            self.ipv6_out.pop_front();
+        }
+        true
     }
 
     /// Sends queued ARP packets; `false` if the link filled up.
@@ -2475,7 +2942,33 @@ impl Stack {
             return Ok(());
         }
         let (local, remote) = (tcb.local, tcb.remote);
-        let (src, dst) = (local.ip.v4(), remote.ip.v4());
+        if let (IpAddr::V6(src), IpAddr::V6(dst)) = (local.ip, remote.ip) {
+            loop {
+                let Some(tcb) = self.tcb_mut(i) else {
+                    return Ok(());
+                };
+                let Some(out) = tcb.next_segment(now, 1400) else {
+                    return Ok(());
+                };
+                let mut bytes = [0u8; 1460];
+                let hl = wire::tcp::header_len(&out.repr.opts);
+                let len = hl + out.len;
+                tcb.tx.peek_at(out.data_off, &mut bytes[hl..len]);
+                wire::tcp::emit(&mut bytes[..len], &out.repr, local.ip, remote.ip, out.len);
+                if self.output6(src, dst, 6, &bytes[..len], now).is_err() {
+                    if let Some(t) = self.tcb_mut(i) {
+                        t.ensure_timer(now);
+                    }
+                    return Ok(());
+                }
+                if !self.flush_ipv6(link) {
+                    return Err(());
+                }
+            }
+        }
+        let (Some(src), Some(dst)) = (local.ip.as_v4(), remote.ip.as_v4()) else {
+            return Ok(());
+        };
         let route = match self.route(dst) {
             Ok(r) => r,
             Err(e) => {
@@ -2593,12 +3086,23 @@ impl Stack {
     /// Delivers looped-back packets and runs expired timers.
     pub fn poll(&mut self, now: u64) {
         self.clock = self.clock.max(now);
+        if self.link_up
+            && let Some(mac) = self.cfg.mac
+            && let Some((dst, pkt)) = self.autoconf6.poll(now, mac)
+        {
+            let _ = self.queue6(mac, dst, &pkt);
+        }
+        self.resolving6.retain(|(_, until, _)| *until > now);
         let mut n = 0;
         while n < MAX_LOOP {
             let Some(p) = self.loopq.pop_front() else {
                 break;
             };
-            self.ip_input(&p, true, now);
+            if p.first().is_some_and(|b| b >> 4 == 6) {
+                self.transport6(&p, true, now);
+            } else {
+                self.ip_input(&p, true, now);
+            }
             n += 1;
         }
         while let Some(&(t, i)) = self.timers.first() {
@@ -2716,6 +3220,8 @@ impl Stack {
                 d = Some(d.map_or(x, |y: u64| y.min(x)));
             }
         };
+        take(self.resolving6.front().map(|(_, until, _)| *until));
+        take(self.autoconf6.deadline());
         take(self.arp.next_deadline());
         if self.mode == AddrMode::Dhcp && self.link_up {
             take(self.dhcp.as_ref().and_then(|c| c.next_deadline()));
@@ -2728,7 +3234,10 @@ impl Stack {
 
     /// True if output is queued that a `transmit` could send.
     pub fn has_output(&self) -> bool {
-        !self.arp_out.is_empty() || !self.ctlq.is_empty() || !self.txq.is_empty()
+        !self.ipv6_out.is_empty()
+            || !self.arp_out.is_empty()
+            || !self.ctlq.is_empty()
+            || !self.txq.is_empty()
     }
 
     /// Runs timers, loopback and transmission until nothing more can be done now.

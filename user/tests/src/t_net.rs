@@ -27,6 +27,10 @@ use crate::{Test, check, check_eq, raw};
 
 pub static TESTS: &[Test] = &[
     Test {
+        name: "net::ipv6_echo_and_dns",
+        f: ipv6_echo_and_dns,
+    },
+    Test {
         name: "net::loopback_tcp_threads",
         f: loopback_tcp_threads,
     },
@@ -237,6 +241,59 @@ fn settle_new(before: &[u32], ms: u64, time_wait_ok: bool, what: &str) {
         }
         vibe_rt::time::sleep(Duration::from_millis(20));
     }
+}
+
+fn ipv6_echo_and_dns() {
+    use core::net::Ipv6Addr;
+    use vibe_http::dns;
+    let address = SocketAddr::parse("[fe80::1%1]:53").unwrap();
+    check_eq!(SocketAddr::from_abi(&address.to_abi()), Some(address));
+    let udp = UdpSocket::bind("[::1]:0").unwrap();
+    let peer = UdpSocket::bind("[::1]:0").unwrap();
+    udp.connect(peer.local_addr().unwrap()).unwrap();
+    udp.send(b"datagram").unwrap();
+    let mut buf = [0; 16];
+    let (n, sender) = peer
+        .recv_deadline(&mut buf, Instant::after(Duration::from_secs(2)).as_nanos())
+        .unwrap();
+    check_eq!(&buf[..n], b"datagram");
+    check_eq!(sender, udp.local_addr().unwrap());
+    let p = PingSocket::new_v6().unwrap();
+    p.send_echo6(Ipv6Addr::LOCALHOST, 0, 321, b"hello v6")
+        .unwrap();
+    let reply = p
+        .recv_echo6(Some(Instant::after(Duration::from_secs(2))))
+        .unwrap();
+    check_eq!(reply.from, Ipv6Addr::LOCALHOST);
+    check_eq!(reply.seq, 321);
+    check_eq!(reply.payload, b"hello v6");
+    let server = UdpSocket::bind("[::1]:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let mut buf = [0; 512];
+        let (n, peer) = server
+            .recv_deadline(&mut buf, Instant::after(Duration::from_secs(3)).as_nanos())
+            .unwrap();
+        let (_, name, ty) = dns::parse_query(&buf[..n]).unwrap();
+        check_eq!(ty, dns::TYPE_AAAA);
+        let answer = dns::build_response(
+            &buf[..n],
+            &[dns::Record::Aaaa {
+                name,
+                addr: Ipv6Addr::LOCALHOST.octets(),
+                ttl: 60,
+            }],
+            false,
+        )
+        .unwrap();
+        server.send_to(&answer, peer).unwrap();
+    })
+    .unwrap();
+    let lookup = Resolver::with_servers(vec![addr])
+        .lookup6("ipv6.test")
+        .unwrap();
+    check_eq!(lookup.addrs, vec![Ipv6Addr::LOCALHOST]);
+    worker.join().unwrap();
 }
 
 fn loopback_tcp_threads() {
@@ -636,10 +693,8 @@ fn hostile() {
         -err::BAD_HANDLE
     );
     // Bad families, kinds, reserved arguments, flags.
-    check_eq!(
-        raw(nr::SOCKET_CREATE, [6, 1, 0, 0, 0, 0]),
-        -err::UNSUPPORTED
-    );
+    let stream6 = sys::socket_create(nabi::FAMILY_IPV6, nabi::KIND_STREAM).unwrap();
+    sys::handle_close(stream6).unwrap();
     check_eq!(raw(nr::SOCKET_CREATE, [99, 1, 0, 0, 0, 0]), -err::INVALID);
     check_eq!(raw(nr::SOCKET_CREATE, [4, 9, 0, 0, 0, 0]), -err::INVALID);
     check_eq!(raw(nr::SOCKET_CREATE, [4, 1, 5, 0, 0, 0]), -err::INVALID);
@@ -654,10 +709,7 @@ fn hostile() {
         ..SockAddr::default()
     };
     let u2 = UdpSocket::bind(SocketAddr::v4(LO, 0)).unwrap();
-    check_eq!(
-        sys::socket_bind(u2.raw(), &v6).unwrap_err(),
-        Error::UNSUPPORTED
-    );
+    check_eq!(sys::socket_bind(u2.raw(), &v6).unwrap_err(), Error::INVALID);
     check_eq!(
         sys::socket_connect(u2.raw(), &junk, 0).unwrap_err(),
         Error::INVALID

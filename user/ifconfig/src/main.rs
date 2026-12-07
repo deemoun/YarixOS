@@ -77,6 +77,16 @@ fn show(io: &mut Io) -> i32 {
                 let _ = writeln!(o, "        inet (none)");
             }
         }
+        if i.link_up {
+            let addr = core::net::Ipv6Addr::from(vibe_rt::abi::net::link_local(i.mac));
+            let _ = writeln!(o, "        inet6 {addr}%eth0/64  scope link");
+        }
+        if let Some(addr) = i.addr6 {
+            let _ = writeln!(o, "        inet6 {addr}/64");
+        }
+        if let Some(router) = i.router6 {
+            let _ = writeln!(o, "        inet6 default via {router}%eth0");
+        }
         let m = i.mac;
         let _ = writeln!(
             o,
@@ -198,11 +208,25 @@ fn main() -> i32 {
     let mut io = Io::take();
     let args: Vec<&str> = process::args().skip(1).collect();
     match args.as_slice() {
+        ["--wait-ipv6", seconds] => {
+            let Ok(seconds) = seconds.parse::<u32>() else {
+                return 2;
+            };
+            let deadline =
+                vibe_rt::time::Instant::after(vibe_rt::time::Duration::from_secs(seconds.into()));
+            match net::Watch::new().and_then(|w| w.wait_ipv6(Some(deadline))) {
+                Ok(_) => 0,
+                Err(e) => {
+                    let _ = writeln!(io.err(), "ifconfig: {e}");
+                    1
+                }
+            }
+        }
         [] | ["-a"] | ["eth0"] => show(&mut io),
         ["eth0", rest @ ..] => configure(&mut io, rest),
         _ => {
             let _ = io.err().write_str(
-                "usage: ifconfig [eth0 [ADDR/PREFIX [GATEWAY [DNS]] | dhcp | up | down]]\n",
+                "usage: ifconfig [eth0 [ADDR/PREFIX [GATEWAY [DNS]] | dhcp | up | down]]\n       ifconfig --wait-ipv6 SECONDS\n",
             );
             2
         }

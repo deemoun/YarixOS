@@ -92,7 +92,7 @@ int fclose(FILE *f) {
     if (close(f->fd) < 0) rc = EOF;
     f->active = 0; return rc;
 }
-int getc(FILE *f) {
+static int prepare_read(FILE *f) {
     if (!f->readable) { errno = EBADF; return fail(f); }
     if (f->eof || (f->pending && flush_output(f)<0)) return EOF;
     if (f->pos == f->end) {
@@ -101,22 +101,70 @@ int getc(FILE *f) {
         if (!n) { f->eof = 1; return EOF; }
         f->pos = 0; f->end = (size_t)n;
     }
-    return buffer(f)[f->pos++];
+    return 0;
 }
-int putc(int c, FILE *f) {
+int getc(FILE *f) {
+    return prepare_read(f) == EOF ? EOF : buffer(f)[f->pos++];
+}
+size_t fread(void *dst, size_t size, size_t count, FILE *f) {
+    size_t total;
+    if (!size || !count) return 0;
+    if (__builtin_mul_overflow(size, count, &total)) {
+        errno = EOVERFLOW; fail(f); return 0;
+    }
+    size_t done = 0;
+    while (done < total && prepare_read(f) != EOF) {
+        size_t n = f->end - f->pos;
+        if (n > total - done) n = total - done;
+        __builtin_memcpy((unsigned char *)dst + done, buffer(f) + f->pos, n);
+        f->pos += n;
+        done += n;
+    }
+    return done / size;
+}
+static int prepare_write(FILE *f) {
     if (!f->writable) { errno = EBADF; return fail(f); }
     if (f->end > f->pos && lseek(f->fd, -(long)(f->end-f->pos), SEEK_CUR)<0) return fail(f);
     f->end = f->pos = 0;
-    if (f->pending == BUFFER_SIZE && flush_output(f)<0) return EOF;
-    buffer(f)[f->pending++] = (unsigned char)c;
     if (f == stdout && !f->tty_checked) {
         int saved = errno;
         f->line_buffered = isatty(f->fd);
         f->tty_checked = 1;
         errno = saved;
     }
+    return 0;
+}
+int putc(int c, FILE *f) {
+    if (prepare_write(f) == EOF) return EOF;
+    if (f->pending == BUFFER_SIZE && flush_output(f)<0) return EOF;
+    buffer(f)[f->pending++] = (unsigned char)c;
     if ((f == stderr || (c == '\n' && f->line_buffered)) && flush_output(f) < 0) return EOF;
     return (unsigned char)c;
+}
+size_t fwrite(const void *src, size_t size, size_t count, FILE *f) {
+    size_t total;
+    if (!size || !count) return 0;
+    if (__builtin_mul_overflow(size, count, &total)) {
+        errno = EOVERFLOW; fail(f); return 0;
+    }
+    if (prepare_write(f) == EOF) return 0;
+    const unsigned char *bytes = src;
+    size_t done = 0;
+    while (done < total) {
+        if (f->pending == BUFFER_SIZE && flush_output(f) == EOF) break;
+        size_t n = BUFFER_SIZE - f->pending;
+        if (n > total - done) n = total - done;
+        __builtin_memcpy(buffer(f) + f->pending, bytes + done, n);
+        f->pending += n;
+        int flush = f == stderr;
+        if (f->line_buffered) {
+            for (size_t i = 0; i < n; ++i)
+                if (bytes[done + i] == '\n') { flush = 1; break; }
+        }
+        if (flush && flush_output(f) == EOF) break;
+        done += n;
+    }
+    return done / size;
 }
 int fputs(const char *s, FILE *f) {
     while (*s) if (putc((unsigned char)*s++,f)==EOF) return EOF;
@@ -165,6 +213,17 @@ int fprintf(FILE *f,const char *fmt,...) {
 }
 int printf(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); int n=print(stdout,fmt,ap); va_end(ap); return n;
+}
+int vsnprintf(char *s, size_t size, const char *fmt, va_list ap) {
+    if (size > __INT_MAX__) { errno = EOVERFLOW; return -1; }
+    return npf_vsnprintf(s, size, fmt, ap);
+}
+int snprintf(char *s, size_t size, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int length = vsnprintf(s, size, fmt, ap);
+    va_end(ap);
+    return length;
 }
 int sprintf(char *s,const char *fmt,...) {
     va_list ap; va_start(ap,fmt); int n=npf_vsnprintf(s,(size_t)-1,fmt,ap); va_end(ap); return n;

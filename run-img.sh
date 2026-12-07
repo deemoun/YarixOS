@@ -60,7 +60,7 @@ if ! "$tcg"; then
     esac
 fi
 set -- -machine "virt,acpi=off,gic-version=$gic" -accel "$accel" -cpu "$cpu" -m 512 -smp 2 \
-    -nodefaults -no-reboot -serial stdio -monitor none -bios "$code" -boot menu=on,splash-time=0 \
+    -nodefaults -serial stdio -monitor none -bios "$code" -boot menu=on,splash-time=0 \
     -global virtio-mmio.force-legacy=false -drive "if=none,id=os,format=raw,file=$(escape "$image")" \
     -device virtio-blk-device,drive=os,bootindex=0 -device virtio-gpu-device \
     -device virtio-keyboard-device -device virtio-tablet-device -device virtio-rng-device \

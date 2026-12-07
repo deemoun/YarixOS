@@ -23,6 +23,8 @@ pub static TESTS: &[Test] = &[
         name: "shell::awk_port",
         f: awk_port,
     },
+    Test { name: "shell::links_browser", f: links_browser },
+    Test { name: "shell::file_workflow", f: file_workflow },
     Test {
         name: "shell::unix_utilities",
         f: unix_utilities,
@@ -690,7 +692,41 @@ fn awk_port() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+fn links_browser() {
+    let c = sh("links -dump /share/links/keys.html");
+    check!(c.code == 0 && text(&c).contains("Open selected link"), "Links output: {:?}", text(&c));
+    expect("links -dump /missing-links-document 2>/dev/null", "", 1);
+}
+
+fn file_workflow() {
+    let d = scratch("file-workflow");
+    let path = format!("{d}/odd name");
+    fs::write(&path, b"ready\n#!/bin/sh\n").unwrap();
+    expect(&format!("file --run -- '{path}'"), "ready\n#!/bin/sh\n", 0);
+    expect(&format!("file --run {d}"), "odd name\n", 0);
+    fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+    expect(&format!("file --run '{path}'"), "89504e470d0a1a0a\n", 0);
+    fs::write(&path, &[]).unwrap();
+    expect(&format!("file --run '{path}'"), "", 0);
+    fs::write(&path, &alloc::vec![b'x'; 65537]).unwrap();
+    expect(&format!("file --run '{path}' 2>/dev/null"), "", 1);
+    fs::remove_dir_all(&d).unwrap();
+    expect(&format!("file --run {d} 2>/dev/null"), "", 1);
+}
+
 fn unix_utilities() {
+    expect(
+        "file -b --mime-type /bin /bin/sh",
+        "inode/directory\napplication/x-elf\n",
+        0,
+    );
+    expect(
+        "file -b /missing-file-test /bin 2>/dev/null",
+        "directory\n",
+        1,
+    );
+    expect("shutdown later", "shutdown: unexpected arguments\n", 1);
+    expect("reboot extra", "reboot: unexpected arguments\n", 1);
     expect("yes 'a b' | head -n 2", "a b\na b\n", 0);
     expect("X=hello printenv X MISSING_X", "hello\n", 1);
     expect(

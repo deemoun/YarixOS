@@ -3,6 +3,7 @@
 #![cfg(target_os = "none")]
 extern crate alloc;
 mod children;
+mod allocation;
 mod paths;
 mod terminal;
 use alloc::{ffi::CString, sync::Arc, vec::Vec};

@@ -23,7 +23,7 @@ use vibe_rt::{Error, process};
 
 vibe_rt::entry!(main);
 
-const USAGE: &str = "usage: ping HOST [-c COUNT] [-i INTERVAL] [-s SIZE] [-W TIMEOUT]\n";
+const USAGE: &str = "usage: ping [-6] HOST [-c COUNT] [-i INTERVAL] [-s SIZE] [-W TIMEOUT]\n";
 
 fn parse_secs(s: &str) -> Option<Duration> {
     let v: f64 = s.parse().ok()?;
@@ -43,6 +43,7 @@ impl core::fmt::Display for Ms {
 fn main() -> i32 {
     let mut io = Io::take();
     let args: Vec<&str> = process::args().skip(1).collect();
+    let mut ipv6 = false;
     let mut host = None;
     let mut count: Option<u32> = None;
     let mut interval = Duration::from_secs(1);
@@ -56,6 +57,10 @@ fn main() -> i32 {
             args.get(i).copied()
         };
         let ok = match a {
+            "-6" => {
+                ipv6 = true;
+                true
+            }
             "-c" => val()
                 .and_then(|v| v.parse().ok())
                 .map(|v| count = Some(v))
@@ -90,14 +95,39 @@ fn main() -> i32 {
         let _ = io.err().write_str(USAGE);
         return 2;
     };
-    let dst: Ipv4Addr = match net::resolve(host) {
-        Ok(a) if !a.is_empty() => a[0],
-        Ok(_) | Err(_) => {
-            let _ = writeln!(io.err(), "ping: {host}: Name or service not known");
-            return 2;
+    let (name, scope) = if ipv6 {
+        match host.rsplit_once('%') {
+            Some((n, "eth0" | "1")) => (n, 1),
+            Some(_) => {
+                let _ = writeln!(io.err(), "ping: unknown interface");
+                return 2;
+            }
+            None => (host, 0),
         }
+    } else {
+        (host, 0)
     };
-    let sock = match PingSocket::new() {
+    let dst = if ipv6 {
+        net::Resolver::system()
+            .lookup6(name)
+            .ok()
+            .and_then(|l| l.addrs.first().copied())
+            .map(core::net::IpAddr::V6)
+    } else {
+        net::resolve(name)
+            .ok()
+            .and_then(|a| a.first().copied())
+            .map(|a| core::net::IpAddr::V4(a.0.into()))
+    };
+    let Some(dst) = dst else {
+        let _ = writeln!(io.err(), "ping: {host}: Name or service not known");
+        return 2;
+    };
+    let sock = match if ipv6 {
+        PingSocket::new_v6()
+    } else {
+        PingSocket::new()
+    } {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(io.err(), "ping: socket: {}", net::error_text(e));
@@ -118,7 +148,11 @@ fn main() -> i32 {
         let done_sending = count.is_some_and(|c| sent >= c);
         if !done_sending && now >= next_send {
             let seq = (sent + 1) as u16;
-            match sock.send_echo(dst, seq, &payload) {
+            let sent_echo = match dst {
+                core::net::IpAddr::V6(a) => sock.send_echo6(a, scope, seq, &payload),
+                core::net::IpAddr::V4(a) => sock.send_echo(Ipv4Addr(a.octets()), seq, &payload),
+            };
+            match sent_echo {
                 Ok(()) => {}
                 Err(e) => {
                     errors += 1;
@@ -155,8 +189,18 @@ fn main() -> i32 {
         }
         if items[0].observed & vibe_rt::abi::signals::READABLE != 0 {
             // Drain every reply that is there.
-            while let Ok(r) = sock.recv_echo(Some(Instant::from_nanos(0))) {
-                let idx = r.seq as usize;
+            let read_reply = || {
+                let deadline = Some(Instant::from_nanos(0));
+                if ipv6 {
+                    sock.recv_echo6(deadline)
+                        .map(|r| (core::net::IpAddr::V6(r.from), r.len, r.seq, r.ttl))
+                } else {
+                    sock.recv_echo(deadline)
+                        .map(|r| (core::net::IpAddr::V4(r.from.0.into()), r.len, r.seq, r.ttl))
+                }
+            };
+            while let Ok((from, len, seq, ttl)) = read_reply() {
+                let idx = seq as usize;
                 let Some(Some(t)) = sent_at.get(idx.wrapping_sub(1)).copied() else {
                     continue; // not ours, or a duplicate
                 };
@@ -167,10 +211,10 @@ fn main() -> i32 {
                 let _ = writeln!(
                     io.out,
                     "{} bytes from {}: icmp_seq={} ttl={} time={} ms",
-                    r.len,
-                    r.from,
-                    r.seq,
-                    r.ttl,
+                    len,
+                    from,
+                    seq,
+                    ttl,
                     Ms(rtt)
                 );
             }

@@ -435,7 +435,17 @@ pub fn capture(
     max_output: usize,
     deadline: Option<Instant>,
 ) -> Result<Capture> {
-    let mut s = Session::spawn(cmd, None)?;
+    capture_session(Session::spawn(cmd, None)?, input, max_output, deadline)
+}
+
+/// Feed input to an existing headless session and collect its bounded output.
+/// The caller may perform a startup handshake before handing over the session.
+pub fn capture_session(
+    mut s: Session,
+    input: &[u8],
+    max_output: usize,
+    deadline: Option<Instant>,
+) -> Result<Capture> {
     let mut cap = Capture::default();
     let mut rest = input;
     let keep = |b: &[u8], cap: &mut Capture| {

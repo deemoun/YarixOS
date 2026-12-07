@@ -247,14 +247,7 @@ impl QemuConfig {
         };
         c.arg("-smp").arg(self.smp.to_string());
         c.arg("-m").arg(format!("{}M", self.mem_mb));
-        c.args([
-            "-nodefaults",
-            "-no-reboot",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-        ]);
+        c.args(["-nodefaults", "-serial", "stdio", "-monitor", "none"]);
         if self.display == Display::Window {
             let driver = std::env::var("YARIX_AUDIO_DRIVER").unwrap_or_else(|_| {
                 if cfg!(target_os = "macos") { "coreaudio" } else { "pa" }.into()

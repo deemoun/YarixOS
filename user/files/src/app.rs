@@ -940,6 +940,11 @@ impl Files {
                 Ok(p) => println!("files: launched {} (pid {})", path, p.pid()),
                 Err(e) => self.info(ui, &errors::failed("open", name, e), true),
             },
+            Opener::Html => {
+                if let Err(e) = vibe_rt::desktop::Kind::Html.open(&path) {
+                    self.info(ui, &errors::failed("open in Links", name, e), true);
+                }
+            }
             Opener::Text => {
                 if !fs::exists(EDITOR) {
                     self.info(
@@ -1180,6 +1185,7 @@ impl Files {
                         Opener::Folder if s.name.ends_with(".app") => Kind::Bundle,
                         Opener::Folder => Kind::Folder,
                         Opener::Text => Kind::Text,
+                        Opener::Html => Kind::Html,
                         Opener::Run => Kind::Program,
                         Opener::Sniff => match sniff(&target) {
                             Some(Sniffed::Elf) => Kind::Program,

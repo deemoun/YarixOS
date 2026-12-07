@@ -1,2 +1,3 @@
 # Static host names, looked up before DNS (vibe_rt::net::resolve).
 127.0.0.1 localhost localhost.localdomain
+::1 localhost localhost.localdomain

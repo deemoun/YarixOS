@@ -334,10 +334,10 @@ impl TlsStream {
     /// for `host`, a DNS name or dotted IPv4 address), all before `deadline`. ALPN
     /// `http/1.1` is not offered: use [`TlsStream::handshake`] with [`config`] for that.
     pub fn connect(host: &str, port: u16, deadline: Option<Instant>) -> Result<TlsStream> {
-        let addrs = Resolver::system().resolve(host)?;
+        let addrs = Resolver::system().endpoints(host, port)?;
         let mut last = Error::UNREACHABLE;
         for a in addrs {
-            match TcpStream::connect_deadline(SocketAddr::v4(a, port), deadline) {
+            match TcpStream::connect_deadline(a, deadline) {
                 Ok(mut tcp) => {
                     tcp.set_deadline(deadline);
                     return TlsStream::handshake(tcp, host, config(&[]));
@@ -717,13 +717,12 @@ impl vibe_http::http::Connector for HttpsConnector {
         }
         let addrs = self
             .resolver
-            .resolve(&url.host)
+            .endpoints(&url.host, url.port)
             .map_err(HttpNetError::Resolve)?;
         let limit = Instant::after(self.connect_timeout);
         let d = self.deadline.map_or(limit, |d| d.min(limit));
         let mut last = Error::UNREACHABLE;
-        for a in addrs {
-            let sa = SocketAddr::v4(a, url.port);
+        for sa in addrs {
             match TcpStream::connect_deadline(sa, Some(d)) {
                 Ok(mut s) => {
                     self.last_peer = Some(sa);

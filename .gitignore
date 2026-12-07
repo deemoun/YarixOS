@@ -8,3 +8,5 @@
 !/docs/screenshots/*.png
 
 /Shared/
+
+__pycache__/

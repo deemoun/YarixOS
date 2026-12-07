@@ -59,7 +59,7 @@ echo $? > /shared/stdio-status
 cat /shared/input.bin | /bin/xxd -p > /shared/plain.hex
 NO_COLOR=1 /bin/xxd /shared/input.bin /shared/full.hex
 /bin/xxd -r /shared/full.hex /shared/from-file.bin
-poweroff
+reboot
 """
     with subprocess.Popen(
         [root / "run.sh", "--tcg", "--headless", "--no-net", "--disk", work / "disk.img",
@@ -69,15 +69,23 @@ poweroff
         log = bytearray()
         deadline = time.monotonic() + 180
         try:
-            while b"compositor: ready" not in log:
-                if time.monotonic() > deadline:
-                    raise TimeoutError("guest boot timed out")
-                if select.select([guest.stdout], [], [], 1)[0]:
-                    chunk = os.read(guest.stdout.fileno(), 8192)
-                    if not chunk:
-                        raise RuntimeError("guest exited during boot")
-                    log.extend(chunk)
-            log.extend(guest.communicate(commands, timeout=60)[0])
+            def wait_for_boot(start):
+                while b"compositor: ready" not in log[start:]:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("guest boot timed out")
+                    if select.select([guest.stdout], [], [], 1)[0]:
+                        chunk = os.read(guest.stdout.fileno(), 8192)
+                        if not chunk:
+                            raise RuntimeError("guest exited during boot")
+                        log.extend(chunk)
+            wait_for_boot(0)
+            start = len(log)
+            guest.stdin.write(commands)
+            guest.stdin.flush()
+            wait_for_boot(start)
+            assert b"reboot requested by pid" in log[start:]
+            log.extend(guest.communicate(b"shutdown now\n", timeout=60)[0])
+            assert b"power off requested by pid" in log[start:]
             assert (share / "stdio-status").read_text().strip() == "0"
             assert (share / "stdio-output").read_bytes() == b"flushed on return"
             for flags, name in [(["-l","64"],"header.hex"), (["-p"],"plain.hex"), ([],"full.hex")]:

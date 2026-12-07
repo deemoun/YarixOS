@@ -12,6 +12,8 @@ pub enum Opener {
     Run,
     /// `/bin/editor <path>`.
     Text,
+    /// Open an HTML document in the terminal browser.
+    Html,
     /// Decide by looking at the first bytes (ELF -> run, UTF-8 text -> editor).
     Sniff,
     /// Nothing on vibeOS opens it.
@@ -85,7 +87,7 @@ pub static TYPES: &[FileType] = &[
     },
     FileType {
         exts: &[
-            "rs", "c", "h", "cpp", "hpp", "py", "js", "ts", "go", "sh", "s", "asm", "ld", "html",
+            "rs", "c", "h", "cpp", "hpp", "py", "js", "ts", "go", "sh", "s", "asm", "ld",
             "css", "lua",
         ],
         kind: "Source code",
@@ -99,6 +101,12 @@ pub static TYPES: &[FileType] = &[
         kind: "Image",
         icon: Icon::Image,
         open: Opener::Nothing,
+    },
+    FileType {
+        exts: &["htm", "html"],
+        kind: "HTML document",
+        icon: Icon::FileText,
+        open: Opener::Html,
     },
     FileType {
         exts: &["ttf", "otf", "woff", "woff2"],
@@ -188,6 +196,8 @@ mod tests {
     fn table() {
         assert_eq!(get(of_file("notes.TXT", false)).kind, "Text document");
         assert_eq!(get(of_file("main.rs", false)).open, Opener::Text);
+        assert_eq!(get(of_file("index.HTML", false)).open, Opener::Html);
+        assert_eq!(get(of_file("index.htm", false)).open, Opener::Html);
         assert_eq!(of_file("compositor", true), PROGRAM);
         assert_eq!(of_file("README", false), FILE);
         assert_eq!(get(of_file("photo.jpeg", false)).icon, Icon::Image);
