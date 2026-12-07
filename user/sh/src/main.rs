@@ -26,7 +26,7 @@
 //! `{ }`, `((...))`, `[[ ]]`, functions, `$(...)`, `$((...))`, `${...}` forms, here-documents.
 //! Expansion is [`sh::expand`] with one splitting rule: variables are never split nor
 //! patterns, an unquoted `$(...)` is split at blanks. The reference is the **Shell**
-//! paragraph of CLAUDE.md; the bash constructs left out are refused with a message naming
+//! paragraph of AGENTS.md; the bash constructs left out are refused with a message naming
 //! them. Statuses: a program's exit code; `127` command not found, `126` cannot execute,
 //! `130` Ctrl-C, `128+n` for a program killed (`n` = 9) or crashed (11), `2` syntax or usage;
 //! builtins give 0, or 1 after an error. **Streams**: output, and an error stream for messages

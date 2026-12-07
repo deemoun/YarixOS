@@ -1,23 +1,31 @@
-# vibeOS
+# YarixOS
 
-An operating system for arm64, written from scratch in Rust — by language models.
+YarixOS is Dmitry Yarygin’s personal fork of vibeOS, an ARM64 operating system written in Rust.
+It boots to a graphical desktop on QEMU’s `virt` machine. The kernel, compositor, file manager,
+terminal and shell are all part of this workspace.
 
-![The vibeOS desktop: terminal, system monitor and calculator](docs/screenshots/desktop.png)
+![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
-vibeOS is an experiment: can today's LLMs build a complete operating system, with a graphical
-desktop, and keep it small and fast? The code here was written by **Claude Opus 5.5** agents,
-organised and checked by **Claude Fable 5.2** acting as coordinator (briefs, code review,
-verification in QEMU, merges and a few small integration fixes). No code was written by hand:
-the human part was direction — what to build next, and the decisions the models asked for.
-It took four days (30 November – 3 December 2026).
+## Build and run
 
-It boots in QEMU (`virt` machine) and uses no third-party code at all: the kernel, the
-libraries, the programs and the build tool depend only on Rust's `core`, `alloc` and, on the
-host, `std`.
+Install Rust via rustup and install QEMU (on macOS, `brew install qemu`). From the checkout,
+run `./run.sh` to compile the kernel and userspace, assemble the system image and open the desktop.
+Rustup fetches the pinned toolchain and cross-compilation targets on first use.
+
+```sh
+./run.sh                   # boot to the desktop in a QEMU window
+./run.sh --theme dark      # ... with the dark theme
+./run.sh --headless        # serial console only: a shell in your terminal
+./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 vibe@127.0.0.1
+cargo xtask screenshot out.png    # boot headless and save the screen
+```
+
+Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
+`--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.
 
 ## How light it is
 
-Measured on the release build, QEMU with HVF on Apple Silicon, 1 CPU, 512 MiB of RAM:
+Upstream vibeOS measurements on the release build, QEMU with HVF on Apple Silicon, 1 CPU, 512 MiB of RAM:
 
 | | |
 |---|---|
@@ -80,23 +88,6 @@ protected secret store that no path-taking system call can reach.
 | ![Settings and About](docs/screenshots/settings.png) | ![Desktop](docs/screenshots/desktop.png) |
 | Settings and About | Terminal, System Monitor, Calculator |
 
-## Build and run
-
-You need the Rust toolchain (the version is pinned in `rust-toolchain.toml`; `rustup` installs
-it on first use) and `qemu-system-aarch64`. Development and testing happened on macOS on Apple
-Silicon, where QEMU uses HVF; elsewhere add `--tcg` for software emulation.
-
-```sh
-cargo xtask run                   # boot to the desktop in a QEMU window
-cargo xtask run --theme dark      # ... with the dark theme
-cargo xtask run --headless        # serial console only: a shell in your terminal
-cargo xtask run --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 vibe@127.0.0.1
-cargo xtask screenshot out.png    # boot headless and save the screen
-```
-
-Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
-`--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.
-
 ## Tests
 
 ```sh
@@ -111,19 +102,11 @@ the guest and end-to-end tests that drive the desktop with injected mouse and ke
 and compare pixels. All of it is hermetic: the network tests talk to small servers that the
 build tool starts on the host's loopback address, and nothing reaches the Internet.
 
-## How it was made
+## Working on YarixOS
 
-The coordinator model never wrote features itself. For each piece of work it wrote a brief,
-started one or more Opus agents in their own git worktree, read their diff, and ran the full
-matrix in QEMU before merging: HVF and software emulation, debug and release builds, 1 to 8
-CPUs, both boot paths, both virtio buses. Security-sensitive and core changes (scheduler,
-memory, cryptography, TLS, SSH, the secret store) went to a second, independent agent whose
-job was to break them with tests, and its findings went back to the author.
-
-[`CLAUDE.md`](CLAUDE.md) is the contract every agent worked from: the hard rules (no
-third-party crates, stable Rust, no busy-waiting, `unsafe` confined and justified), the
-architecture, and what each part guarantees and does not guarantee. It is the best place to
-start reading.
+Start in `user/files/` for the file manager, `libs/wm/` for desktop behaviour, or `kernel/`
+for the kernel. The [contributor guide](AGENTS.md) maps the rest of the workspace and documents
+the ABI, build commands and tests.
 
 ## Limits
 

@@ -1,4 +1,4 @@
-# vibeOS
+# YarixOS
 
 A from-scratch operating system for **arm64**, written in **Rust**, booted with **QEMU** (`virt` machine).
 It has a graphical UI. It must stay **light and fast**: today it is a fun project, tomorrow it may be the
@@ -18,8 +18,6 @@ fix one of them in the same change.
    hardware/pointer access behind small safe APIs; the rest of the code stays safe.
 5. **SMP-ready from day one.** All shared kernel state is behind locks or per-CPU. No `static mut`.
 6. **Everything is verified in QEMU.** A change is not done until `cargo xtask test` passes.
-7. **Stay inside the directories you were assigned.** Shared files (root `Cargo.toml`, this file,
-   `libs/abi`) change only when your brief says so.
 
 ## Layout
 
@@ -592,12 +590,10 @@ network with curl or web.
 - Comments explain *why* (hardware quirks, invariants), not what the next line does.
 - Keep binaries small: no formatting machinery in hot paths, no generic bloat, check sizes when in doubt.
 
-## Working here as an agent
+## Working on changes
 
-- Read this file and the code you depend on before writing. Do not re-architect outside your brief;
-  if the brief conflicts with reality, say so in your report instead of improvising a redesign.
-- Test in QEMU yourself (always with a timeout so a hung guest cannot hang you) under **both HVF and TCG**,
-  in the dev and the release profile (`cargo xtask test` and `cargo xtask test --release`): optimized code
-  is laid out differently (spills, inlining, timing), and some tests see only that build's behaviour.
-- Finish with a short report: what works (and how you verified it), what does not, public APIs others
-  will build on, and anything surprising you learned about QEMU/the platform.
+Use `./run.sh` for the desktop or `./run.sh --headless` for a serial shell. The script
+delegates to `cargo xtask run`. Existing crate names, disk formats and test markers use
+the upstream vibeOS identifiers. Run the relevant host tests while iterating. For kernel
+and boot changes, also exercise release builds and both hardware acceleration and TCG
+where available. Report the commands you ran and any verification gaps.

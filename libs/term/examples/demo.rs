@@ -62,7 +62,7 @@ fn shell_session() -> String {
     let rows = [
         ("drwxr-xr-x", "4096", "\x1b[1;34massets\x1b[0m"),
         ("-rw-r--r--", "1834", "Cargo.toml"),
-        ("-rw-r--r--", "6203", "CLAUDE.md"),
+        ("-rw-r--r--", "6203", "AGENTS.md"),
         ("drwxr-xr-x", "4096", "\x1b[1;34mkernel\x1b[0m"),
         ("drwxr-xr-x", "4096", "\x1b[1;34mlibs\x1b[0m"),
         (
@@ -315,7 +315,7 @@ fn htop() -> String {
             0.2,
             "rustc --crate-name vibe_gfx --edition=2024",
         ),
-        (401, "df0", "S", 0.0, 0.1, "less CLAUDE.md"),
+        (401, "df0", "S", 0.0, 0.1, "less AGENTS.md"),
         (402, "df0", "S", 0.7, 0.3, "vim libs/term/src/render.rs"),
         (433, "root", "S", 0.0, 0.0, "[virtio-blk]"),
         (434, "root", "S", 0.0, 0.0, "[virtio-input]"),
