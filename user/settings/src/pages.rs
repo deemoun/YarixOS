@@ -18,6 +18,8 @@ pub struct Ids {
     pub pages: Vec<WidgetId>,
     pub tiles: [WidgetId; 2],
     pub theme_caption: WidgetId,
+    pub files_dual: WidgetId,
+    pub files_note: WidgetId,
     pub motion: WidgetId,
     pub layout: WidgetId,
     pub layout_hint: WidgetId,
@@ -146,6 +148,28 @@ pub fn build(ui: &mut Ui<Msg>, s: &Settings) -> Ids {
                     let p = storage(b, &mut ids);
                     ids.pages.push(p);
                     let p = about(b);
+                    ids.pages.push(p);
+                    let p = page(
+                        b,
+                        "Files",
+                        "Choose the starting layout for the file manager.",
+                        |b| {
+                            b.card().spacing(8).children(|b| {
+                                setting_row(
+                                    b,
+                                    "Open in dual-pane mode",
+                                    "Show two folders side by side.",
+                                    |b| {
+                                        b.switch(vibe_app::files_dual_default())
+                                            .on_toggle(Msg::FilesDual)
+                                            .bind(&mut ids.files_dual);
+                                    },
+                                );
+                                b.caption("Applies to new Files windows.")
+                                    .bind(&mut ids.files_note);
+                            });
+                        },
+                    );
                     ids.pages.push(p);
                 });
             });

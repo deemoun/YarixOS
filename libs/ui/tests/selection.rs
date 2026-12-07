@@ -15,6 +15,7 @@ enum Msg {
     Activate(usize),
     Context(usize),
     Header(usize),
+    Drop(Point),
     Key(Key, Modifiers),
     Focus(bool),
     Resized(Size),
@@ -169,6 +170,31 @@ fn multi_select_with_mouse() {
     });
     assert_eq!(e.msgs.last(), Some(&Msg::Activate(2)));
     assert_eq!(e.ui.selection(list), vec![2]);
+}
+
+#[test]
+fn dragging_selected_rows_preserves_the_group_and_reports_the_destination() {
+    let mut list = WidgetId::NONE;
+    let mut e = Env::new(400, 300, |b| {
+        b.row().fill().children(|b| {
+            b.list(names(5)).width(150).fill().row_height(30).header(true)
+                .multi_select().on_row_drop(Msg::Drop).bind(&mut list);
+            b.spacer();
+        });
+    });
+    let rect = e.ui.rect(list);
+    let first = row_point(rect, 0);
+    e.click(first);
+    e.click_mods(row_point(rect, 1), MouseButton::Left, Modifiers::CTRL);
+    let target = Point::new(rect.right() + 20, first.y);
+    e.ev(Event::PointerDown { pos: first, button: MouseButton::Left, mods: Modifiers::NONE });
+    e.ev(Event::PointerMove(target));
+    e.ev(Event::PointerUp { pos: target, button: MouseButton::Left });
+    assert_eq!(e.msgs.last(), Some(&Msg::Drop(target)));
+    assert_eq!(e.ui.selection(list), vec![0, 1]);
+    e.now += 500;
+    e.click(first);
+    assert_eq!(e.ui.selection(list), vec![0]);
 }
 
 #[test]

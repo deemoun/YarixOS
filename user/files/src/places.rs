@@ -65,6 +65,15 @@ impl Places {
                 available: home && fs::exists(&join(HOME, name)),
             });
         }
+        v.push(Place {
+            name: "Applications",
+            icon: Icon::Grid,
+            path: String::from(vibe_rt::bundle::SYSTEM),
+            available: true,
+        });
+        if fs::exists(vibe_rt::bundle::INSTALLED) {
+            v.push(Place { name: "Installed Apps", icon: Icon::Grid, path: String::from(vibe_rt::bundle::INSTALLED), available: true });
+        }
         Places(v)
     }
 

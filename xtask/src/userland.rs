@@ -96,17 +96,23 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut entries = Vec::new();
     let mut names = Vec::new();
     let mut placed = Vec::new();
+    // Compatibility paths can point at the same immutable image pages.
+    let mut offsets = std::collections::HashMap::new();
     for (path, data) in files {
+        let offset = *offsets.entry(data.as_slice()).or_insert_with(|| {
+            let offset = data_off;
+            placed.push((offset, data));
+            data_off = (data_off + data.len()).next_multiple_of(align);
+            offset
+        });
         entries.push(Entry {
             name_off: names.len() as u32,
             name_len: path.len() as u32,
-            data_off: data_off as u64,
+            data_off: offset as u64,
             size: data.len() as u64,
             _reserved: 0,
         });
         names.extend_from_slice(path.as_bytes());
-        placed.push(data_off);
-        data_off = (data_off + data.len()).next_multiple_of(align);
     }
     let total = data_off.max(align);
     let mut out = vec![0u8; total];
@@ -125,7 +131,7 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         out[o..o + ENTRY_SIZE].copy_from_slice(as_bytes(e));
     }
     out[names_off..names_off + names_len].copy_from_slice(&names);
-    for ((_, data), off) in files.iter().zip(placed) {
+    for (off, data) in placed {
         out[off..off + data.len()].copy_from_slice(data);
     }
     out
@@ -186,6 +192,9 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
             let elf = std::fs::read(bin_dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
             let stripped = strip_elf(&elf).map_err(|e| format!("{p}: {e}"))?;
             sizes.push(format!("{p} {} KiB", stripped.len().div_ceil(1024)));
+            if p == "calc" {
+                files.push(("Applications/Calculator.app/bin/calc".into(), stripped.clone()));
+            }
             files.push((format!("bin/{p}"), stripped));
         }
         eprintln!("xtask: user programs: {}", sizes.join(", "));

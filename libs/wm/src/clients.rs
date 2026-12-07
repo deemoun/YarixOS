@@ -231,6 +231,7 @@ impl Engine {
                 let settings = self.settings();
                 self.send_settings(client, settings);
             }
+            Request::RefreshDesktop => self.actions.push_back(HostAction::RefreshDesktop),
             Request::SetSetting { setting } => {
                 // Any greeted client may change the desktop settings (there is no per-app
                 // permission model yet); values are validated here.

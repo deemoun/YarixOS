@@ -283,6 +283,12 @@ pub enum HostAction {
     SetVolume(u8),
     /// Play the desktop audio preview.
     TestSound,
+    /// Reload persisted shortcuts.
+    RefreshDesktop,
+    /// Open Home (None) or a desktop link record.
+    OpenDesktop(Option<String>),
+    /// Remove a link record, leaving its target intact.
+    RemoveShortcut(String),
     /// Start an app (the launcher's [`AppEntry::command`]).
     Launch {
         /// The command.

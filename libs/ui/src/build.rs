@@ -770,6 +770,12 @@ impl<'a, M: Clone + 'static> WidgetRef<'a, M, marker::List> {
         self
     }
 
+    /// Reports a left-button row drag released outside this list, in window coordinates.
+    pub fn on_row_drop(mut self, f: fn(vibe_gfx::Point) -> M) -> Self {
+        self.list().row_drag = true;
+        self.on(Trigger::RowDrop, Handler::RowDrop(f))
+    }
+
     /// Makes the header titles clickable: sends `f(column)` (sort by it; show the arrow
     /// with [`Ui::set_list_sort`]).
     pub fn on_header_click(mut self, f: fn(usize) -> M) -> Self {

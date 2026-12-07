@@ -64,6 +64,25 @@ fn baseline(st: &TextStyle<'_>, y: i32, h: i32) -> i32 {
     y + ((h as f32 + lm.ascent - lm.descent) / 2.0) as i32
 }
 
+pub(crate) fn desktop_rect(i: usize, screen: Size, look: &Look) -> Rect {
+    let px = |v| look.px(v);
+    let rows = ((screen.h - px(96)) / px(80)).max(1) as usize;
+    Rect::new(px(10) + (i / rows) as i32 * px(100), px(10) + (i % rows) as i32 * px(80), px(96), px(74))
+}
+
+pub(crate) fn desktop_tile(item: &AppEntry, look: &Look, g: &mut GlyphCache, icons: &mut IconCache) -> Surface<'static> {
+    let px = |v| look.px(v);
+    let mut tile = Surface::new(px(96), px(74));
+    let mut c = tile.canvas();
+    let palette = look.ui.colors;
+    let badge = Rect::new(px(26),px(3),px(44),px(44));
+    c.fill_rounded_rect(badge, look.pxf(11.0), palette.surface);
+    icons.draw_centered(&mut c, item.icon, badge, px(29), palette.accent);
+    let label = Rect::new(0,px(49),px(96),px(21));
+    text_centered(&mut c, g, &style(look, 13.0, palette.text), label, &item.name);
+    tile
+}
+
 fn text_centered(c: &mut Canvas<'_>, g: &mut GlyphCache, st: &TextStyle<'_>, r: Rect, s: &str) {
     let e = vibe_gfx::elide(st, s, r.w as f32);
     let x = r.x + ((r.w as f32 - e.width) / 2.0) as i32;
@@ -675,6 +694,8 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    RemoveShortcut,
+    DisplaySettings,
     TestSound,
     Terminal,
     Dark,
@@ -704,6 +725,7 @@ pub(crate) enum MenuAnchor {
     Sound(Rect),
     Power(Rect),
     Desktop(Point),
+    Shortcut(Point, usize),
 }
 
 impl MenuAnchor {
@@ -711,7 +733,8 @@ impl MenuAnchor {
         match self {
             Self::Sound(_) => &[Some(MenuItem::TestSound)],
             Self::Power(_) => &MENU,
-            Self::Desktop(_) => &[Some(MenuItem::Terminal)],
+            Self::Shortcut(..) => &[Some(MenuItem::RemoveShortcut)],
+            Self::Desktop(_) => &[Some(MenuItem::Terminal), Some(MenuItem::Settings), Some(MenuItem::DisplaySettings)],
         }
     }
 }
@@ -764,7 +787,7 @@ impl Menu {
         let m = scale.px(4);
         let (x, y) = match anchor {
             MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
-            MenuAnchor::Desktop(p) => (p.x, p.y),
+            MenuAnchor::Desktop(p) | MenuAnchor::Shortcut(p, _) => (p.x, p.y),
         };
         self.rect = Rect::new(
             x.clamp(m, (screen.w - s.w - m).max(m)),
@@ -826,12 +849,14 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         }
         let danger = item == MenuItem::PowerOff;
         let (icon, label) = match item {
+            MenuItem::RemoveShortcut => (Icon::Close, "Remove Shortcut"),
             MenuItem::TestSound => (Icon::Volume, "Test Sound"),
             MenuItem::Terminal => (Icon::Terminal, "Terminal"),
             MenuItem::Dark => (if st.dark { Icon::Moon } else { Icon::Sun }, "Dark appearance"),
             MenuItem::Layout => (Icon::More, "Keyboard layout"),
             MenuItem::Motion => (Icon::Eye, "Reduce motion"),
-            MenuItem::Settings => (Icon::Settings, "All settings\u{2026}"),
+            MenuItem::Settings => (Icon::Settings, if matches!(m.anchor, MenuAnchor::Desktop(_)) { "Settings" } else { "All settings\u{2026}" }),
+            MenuItem::DisplaySettings => (Icon::Grid, "Display Settings"),
             MenuItem::Restart => (Icon::Refresh, "Restart"),
             MenuItem::PowerOff => (Icon::Power, "Shut down"),
         };

@@ -885,6 +885,8 @@ pub enum Request {
     /// Like [`Request::GetSettings`] for every field (UI scale, resolution, ...): answered by
     /// [`Event::FullSettings`], and every later change is sent as another `FullSettings`.
     GetFullSettings,
+    /// Re-read desktop shortcut records after Files changes them.
+    RefreshDesktop,
     /// Asks for a new content size (pixels; clamped to the window's limits and the screen),
     /// e.g. a terminal keeping its grid across a UI scale change. Only windows in the normal
     /// (not maximized, tiled or fullscreen) state are resized; a `Configure` answers.
@@ -1437,6 +1439,7 @@ impl Request {
                 w.u8(17);
                 setting.encode(&mut w)?;
             }
+            Request::RefreshDesktop => w.u8(20),
             Request::GetFullSettings => w.u8(18),
             Request::SetSize { window, width, height } => {
                 w.u8(19);
@@ -1533,6 +1536,7 @@ impl Request {
             16 => Request::GetSettings,
             17 => Request::SetSetting { setting: Setting::decode(&mut r)? },
             18 => Request::GetFullSettings,
+            20 => Request::RefreshDesktop,
             19 => Request::SetSize { window: r.u32()?, width: r.u32()?, height: r.u32()? },
             op => return Err(DecodeError::UnknownOpcode(op)),
         };

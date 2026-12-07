@@ -251,6 +251,7 @@ pub(crate) enum Action {
     Context(usize),
     /// A clickable list header title was clicked (column index).
     HeaderClick(usize),
+    RowDrop(Point),
     Canvas(CanvasEvent),
     /// An entry of an app-opened popup menu was picked.
     MenuPick(usize),

@@ -603,3 +603,27 @@ delegates to `cargo xtask run`. Existing crate names, disk formats and test mark
 the upstream vibeOS identifiers. Run the relevant host tests while iterating. For kernel
 and boot changes, also exercise release builds and both hardware acceleration and TCG
 where available. Report the commands you ran and any verification gaps.
+
+## Application bundles
+
+Calculator is the first directory bundle. Image packing exposes its executable at both
+`/Applications/Calculator.app/bin/calc` and `/bin/calc`, sharing the same image pages.
+The runtime's `bundle` module reads `app.json` (up to 4 KiB) with an ID, display name,
+bundle-relative executable, icon name and GUI or terminal kind. DN, Files and the desktop
+use its launch method. Bundles receive no extra capability handles. Init creates
+`/data/Applications` on a writable disk. The launcher discovers bundles there and under
+`/Applications`. The runtime sets `YARIX_APP_ROOT` and `YARIX_APP_SETTINGS` on launch.
+Settings live inside writable bundles and under `/data/AppSettings/<id>` for read-only ones.
+Calculator stores its Scientific mode as a presence flag and allows multiple windows.
+
+Files keeps independent navigation, listing, selection and asynchronous loading state per pane.
+The optional second pane shares the existing transfer planner, conflict dialogs and workers.
+Cross-pane drops copy into the receiving pane's displayed directory. F3 changes the current
+window's layout. Settings → Files chooses the default for new windows (`/data/etc/files-layout`,
+single when absent).
+
+The compositor draws Home and desktop shortcuts below windows. Files creates individual
+`.ylink` records in `/data/home/Desktop` through `vibe_rt::desktop` and notifies the compositor
+with `RefreshDesktop` (request 20). The host reads the records, and the pure window manager
+caches visible icon tiles. Shortcut targets are passed as paths, with no shell expansion or
+launcher capability grants. Home uses Files' normal startup behavior, including its diskless fallback.

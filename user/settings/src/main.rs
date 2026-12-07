@@ -37,7 +37,7 @@ use pages::Ids;
 vibe_rt::entry!(main);
 
 /// Sidebar sections, in order.
-pub const SECTIONS: [(&str, Icon); 8] = [
+pub const SECTIONS: [(&str, Icon); 9] = [
     ("Appearance", Icon::Sun),
     ("Display", Icon::Grid),
     ("Network", Icon::Network),
@@ -46,6 +46,7 @@ pub const SECTIONS: [(&str, Icon); 8] = [
     ("Date & time", Icon::Clock),
     ("Storage", Icon::Folder),
     ("About", Icon::Info),
+    ("Files", Icon::Folder),
 ];
 const NETWORK: usize = 2;
 const REMOTE: usize = 3;
@@ -67,6 +68,7 @@ pub enum Msg {
     Clock24(bool),
     Refresh,
     OpenAbout,
+    FilesDual(bool),
     Resolution(usize),
     Scale(usize),
     Net(network::NetMsg),
@@ -137,11 +139,13 @@ impl SettingsApp {
         };
         a.net.init(ui);
         a.remote.init(ui);
-        // `settings --page N` opens a section directly (tests, shortcuts).
+        // Accept a stable section name for shortcuts and a numeric index for existing callers.
         let mut args = vibe_rt::process::args().skip(1);
         while let Some(a0) = args.next() {
             if a0 == "--page"
-                && let Some(n) = args.next().and_then(|v| v.parse::<usize>().ok())
+                && let Some(page) = args.next()
+                && let Some(n) = SECTIONS.iter().position(|(name, _)| name.eq_ignore_ascii_case(page))
+                    .or_else(|| page.parse::<usize>().ok())
             {
                 a.section = n.min(SECTIONS.len() - 1);
             }
@@ -521,6 +525,19 @@ impl App for SettingsApp {
             }
             Msg::Remote(m) => self.remote.update(ui, &mut self.dialogs, m),
             Msg::Dialog(m) => self.dialogs.update(ui, m),
+            Msg::FilesDual(on) => {
+                let value = if on { "dual" } else { "single" };
+                match fs::write_atomic(vibe_app::FILES_LAYOUT_PATH, value) {
+                    Ok(()) => ui.set_text(self.ids.files_note, "Applies to new Files windows."),
+                    Err(e) => {
+                        ui.set_checked(self.ids.files_dual, vibe_app::files_dual_default());
+                        ui.set_text(
+                            self.ids.files_note,
+                            &format!("Could not save layout: {e:?}"),
+                        );
+                    }
+                }
+            }
             Msg::OpenAbout => match Command::new("/bin/about").spawn() {
                 Ok(_) => {}
                 Err(e) => vibe_rt::println!("settings: cannot start /bin/about: {:?}", e),

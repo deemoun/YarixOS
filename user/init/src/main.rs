@@ -358,6 +358,11 @@ fn main() {
     if let Some(filter) = value(&args, "utest") {
         run_tests(root, &dev, filter, sshd_manager(&args));
     }
+    if vibe_rt::fs::metadata("/data").is_ok_and(|m| !m.read_only())
+        && let Err(e) = vibe_rt::fs::create_dir_all(vibe_rt::bundle::INSTALLED)
+    {
+        println!("init: cannot create Applications folder: {:?}", e);
+    }
     apply_net_conf(&args, root);
     if let Some(prog) = value(&args, "run").filter(|p| !p.is_empty()) {
         match dev.lend(Command::new(prog)).spawn().and_then(|p| p.wait()) {

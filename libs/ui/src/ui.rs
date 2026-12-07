@@ -30,6 +30,7 @@ pub(crate) enum Trigger {
     Activate,
     Context,
     HeaderClick,
+    RowDrop,
     Canvas,
 }
 
@@ -40,6 +41,7 @@ pub(crate) enum Handler<M> {
     Bool(fn(bool) -> M),
     Num(fn(f32) -> M),
     Index(fn(usize) -> M),
+    RowDrop(fn(Point) -> M),
     Canvas(fn(CanvasEvent) -> M),
 }
 
@@ -264,6 +266,7 @@ impl<M: Clone + 'static> Ui<M> {
             Action::Select(_) => Trigger::Select,
             Action::Activate(_) => Trigger::Activate,
             Action::Context(_) => Trigger::Context,
+            Action::RowDrop(_) => Trigger::RowDrop,
             Action::HeaderClick(_) => Trigger::HeaderClick,
             Action::Canvas(_) => Trigger::Canvas,
             Action::MenuPick(_) | Action::MenuDismiss | Action::Key(..) => return None,
@@ -277,6 +280,7 @@ impl<M: Clone + 'static> Ui<M> {
                 Handler::Index(f),
                 Action::Select(i) | Action::Activate(i) | Action::Context(i) | Action::HeaderClick(i),
             ) => f(*i),
+            (Handler::RowDrop(f), Action::RowDrop(pos)) => f(*pos),
             (Handler::Canvas(f), Action::Canvas(e)) => f(e.clone()),
             _ => return None,
         })
@@ -774,6 +778,16 @@ impl<M: Clone + 'static> Ui<M> {
                 s.disabled = mask;
                 self.core.repaint(i);
             }
+        }
+    }
+
+    /// Updates a widget's share of the available space along its parent's layout axis.
+    pub fn set_flex(&mut self, id: WidgetId, weight: u16) {
+        if let Some(i) = self.core.index(id)
+            && self.core.nodes[i].lp.flex != weight
+        {
+            self.core.nodes[i].lp.flex = weight;
+            self.core.mark_dirty_up(i);
         }
     }
 

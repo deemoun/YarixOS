@@ -520,6 +520,9 @@ impl Core {
     }
 
     fn apply_out(&mut self, i: usize) {
+        if let Some(cursor) = self.out.cursor.take() {
+            self.set_cursor(cursor);
+        }
         if self.out.repaint {
             self.repaint(i);
         }
@@ -551,6 +554,10 @@ impl Core {
     fn update_cursor(&mut self) {
         let k = if self.capture != NIL { self.capture } else { self.hovered };
         let c = if k == NIL { CursorShape::Default } else { self.nodes[k as usize].kind.cursor() };
+        self.set_cursor(c);
+    }
+
+    fn set_cursor(&mut self, c: CursorShape) {
         if c != self.cursor {
             self.cursor = c;
             self.out.requests.push(Request::SetCursor(c));

@@ -31,6 +31,7 @@ struct Scene<'a> {
     wins: &'a [Window],
     wallpaper: &'a Surface<'static>,
     panel: &'a Panel,
+    desktop_tiles: &'a [Surface<'static>],
     panel_hidden: bool,
     launcher: &'a Launcher,
     menu: &'a Menu,
@@ -143,6 +144,12 @@ fn paint(c: &mut Canvas<'_>, ctx: &mut Ctx<'_>, s: &Scene<'_>, r: Rect, start: O
     c.set_clip(r);
     if start.is_none() {
         c.blit(&s.wallpaper.view(), r, r.origin(), BlitMode::Copy);
+        for (i, tile) in s.desktop_tiles.iter().enumerate() {
+            let cell = crate::shell::desktop_rect(i, s.wallpaper.size(), ctx.look);
+            if cell.intersects(&r) {
+                c.blit(&tile.view(), tile.bounds(), cell.origin(), BlitMode::Over);
+            }
+        }
     }
     for w in &s.wins[start.unwrap_or(0)..] {
         if !w.drawn() {
@@ -298,6 +305,7 @@ impl Engine {
             wallpaper: &self.wallpaper,
             panel: &self.panel,
             panel_hidden,
+            desktop_tiles: &self.desktop_tiles,
             launcher: &self.launcher,
             menu: &self.menu,
             switcher: &self.switcher,

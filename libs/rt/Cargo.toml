@@ -7,6 +7,7 @@ edition.workspace = true
 bench = false
 
 [dependencies]
+vibe-json.workspace = true
 vibe-abi = { workspace = true }
 vibe-http = { workspace = true }
 vibe-crypto = { workspace = true }

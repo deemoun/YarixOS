@@ -13,6 +13,9 @@ use vibe_ui::Icon;
 
 use crate::AppEntry;
 
+/// Built-in Settings launch command for the desktop display shortcut.
+pub const DISPLAY_SETTINGS: &str = "/bin/settings --page display";
+
 /// Capability flags (`apps.conf`'s optional fourth field).
 pub mod caps {
     /// `process`: may open any process by pid (end processes): a duplicate of the root

@@ -209,6 +209,11 @@ impl<M: Clone + 'static> Context<M> {
         self.inner.borrow().dark
     }
 
+    /// Notify the desktop that shortcut records have changed.
+    pub fn refresh_desktop(&self) {
+        self.inner.borrow_mut().outbox.push(Request::RefreshDesktop);
+    }
+
     /// Subscribes to the desktop settings (theme, keyboard layout, time zone, reduce motion,
     /// clock format): `f(&settings)` is sent to `update` as soon as the compositor answers,
     /// then after every change, whoever made it. Calling it again replaces `f`.

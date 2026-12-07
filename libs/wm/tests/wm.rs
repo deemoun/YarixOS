@@ -583,3 +583,17 @@ fn speaker_drag_changes_volume_and_context_item_plays_preview() {
     assert!(matches!(r.actions.as_slice(), [HostAction::TestSound]));
     assert!(!r.eng.menu_open());
 }
+
+#[test]
+fn desktop_double_click_opens_home_or_the_selected_link() {
+    let mut r = Raw::new();
+    let link = "/data/home/Desktop/Project notes.ylink";
+    r.eng.set_desktop_links(vec![AppEntry::new("Project notes", Icon::FileText, link)]);
+    r.click(55, 40);
+    assert!(r.actions.is_empty());
+    r.click(55, 40);
+    assert_eq!(r.actions.pop(), Some(HostAction::OpenDesktop(None)));
+    r.click(55, 120);
+    r.click(55, 120);
+    assert_eq!(r.actions.pop(), Some(HostAction::OpenDesktop(Some(link.into()))));
+}

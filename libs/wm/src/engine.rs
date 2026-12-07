@@ -75,6 +75,9 @@ pub struct Engine {
     pub(crate) glyphs: GlyphCache,
     pub(crate) icons: IconCache,
     pub(crate) shadows: ShadowCache,
+    pub(crate) desktop_items: Vec<AppEntry>,
+    pub(crate) desktop_tiles: Vec<Surface<'static>>,
+    pub(crate) last_desktop_click: Option<(usize, u64)>,
     pub(crate) wallpaper: Surface<'static>,
     /// Coverage of a bottom-left content corner (`corner_r²`).
     pub(crate) corner: Vec<u8>,
@@ -214,6 +217,9 @@ impl Engine {
             glyphs: GlyphCache::new(glyph_budget(scale)),
             icons: IconCache::new(),
             shadows: ShadowCache::new(6),
+            desktop_items: Vec::new(),
+            desktop_tiles: Vec::new(),
+            last_desktop_click: None,
             wallpaper: wallpaper(screen, cfg.dark),
             corner: corner_mask(corner_r),
             corner_r,
@@ -260,6 +266,7 @@ impl Engine {
         let apps = core::mem::take(&mut e.apps);
         e.launcher.filter(&apps);
         e.apps = apps;
+        e.set_desktop_links(Vec::new());
         e.damage_all();
         e
     }
@@ -297,6 +304,7 @@ impl Engine {
         self.corner = corner_mask(self.corner_r);
         self.glyphs = GlyphCache::new(glyph_budget(scale));
         self.icons = IconCache::new();
+        self.rebuild_desktop_tiles();
         self.shadows = ShadowCache::new(6);
         self.cursors = CursorSet::new(cursor_px(self.cursor_base, scale));
         self.cursor_changed = true;
@@ -385,6 +393,7 @@ impl Engine {
         }
         self.screen = size;
         self.wallpaper = wallpaper(size, self.look.dark);
+        self.rebuild_desktop_tiles();
         let s = Scale::new(vibe_proto::clamp_scale(res_of(size), self.look.s.percent())).unwrap_or(Scale::ONE);
         if s != self.look.s {
             // The new screen is too small for the scale: lower it first (it re-lays out).
@@ -427,6 +436,7 @@ impl Engine {
         }
         self.look = Look::new(self.fonts, dark, self.look.s);
         self.wallpaper = wallpaper(self.screen, dark);
+        self.rebuild_desktop_tiles();
         for w in &mut self.wins {
             w.title_dirty = true;
             w.snap_dirty = true;
@@ -621,6 +631,28 @@ impl Engine {
             Event::Settings { settings: vibe_proto::Settings { scale: d.scale, resolution: d.resolution, boot_resolution: d.boot_resolution, ..settings } }
         };
         self.send(client, ev);
+    }
+
+    /// Replace user-created links. Home occupies the first cell on every desktop.
+    pub fn set_desktop_links(&mut self, mut links: Vec<AppEntry>) {
+        links.insert(0, AppEntry::new("Home", vibe_ui::Icon::Home, ""));
+        if links == self.desktop_items { return; }
+        if matches!(self.menu.anchor, crate::shell::MenuAnchor::Shortcut(..)) && self.menu.open {
+            self.close_menu();
+        }
+        self.desktop_items = links;
+        self.rebuild_desktop_tiles();
+        self.last_desktop_click = None;
+        self.damage_all();
+    }
+
+    fn rebuild_desktop_tiles(&mut self) {
+        let count = (0..self.desktop_items.len())
+            .take_while(|&i| crate::shell::desktop_rect(i, self.screen, &self.look).x < self.screen.w)
+            .count();
+        self.desktop_tiles = self.desktop_items[..count].iter().map(|item|
+            crate::shell::desktop_tile(item, &self.look, &mut self.glyphs, &mut self.icons)
+        ).collect();
     }
 
     /// Replaces the launcher's app list.

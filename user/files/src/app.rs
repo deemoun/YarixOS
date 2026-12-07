@@ -38,6 +38,8 @@ const EDITOR: &str = "/bin/editor";
 pub enum Cmd {
     Open,
     OpenText,
+    PackageContents,
+    DesktopShortcut,
     NewFolder,
     NewFile,
     Rename,
@@ -63,10 +65,14 @@ pub enum Msg {
     Filter,
     Place(usize),
     Location(usize),
-    Select,
-    Activate(usize),
-    Context(usize),
-    Header(usize),
+    PaneFocus(bool),
+    PaneSelect(bool),
+    PaneActivate(bool, usize),
+    PaneContext(bool, usize),
+    PaneHeader(bool, usize),
+    Drop(bool, Point),
+    ToggleDual,
+    Divider(CanvasEvent),
     Key(Key, Modifiers),
     Focus(bool),
     Resized(Size),
@@ -169,17 +175,47 @@ struct Sel {
     ty: u8,
 }
 
-pub struct Files {
-    cx: Context<Msg>,
-    w: W,
-    rx: Channel,
-    waker: Waker,
+struct Pane {
+    view: view::PaneWidgets,
     cwd: String,
     /// The current folder is on a read-only filesystem.
     ro: bool,
     history: History,
     load: Option<Load>,
     load_error: Option<Error>,
+    /// (mtime, entry count) of the folder when it was loaded: skip refreshes on focus
+    /// when it did not change.
+    stamp: (u64, u64),
+    /// When the last load finished (ms): focus changes right after it need no refresh.
+    loaded_at: u64,
+}
+
+impl Pane {
+    fn new(view: view::PaneWidgets) -> Self {
+        Self {
+            view,
+            cwd: String::new(),
+            ro: false,
+            history: History::new(),
+            load: None,
+            load_error: None,
+            stamp: (0, 0),
+            loaded_at: 0,
+        }
+    }
+}
+
+pub struct Files {
+    cx: Context<Msg>,
+    w: W,
+    rx: Channel,
+    waker: Waker,
+    pane: Pane,
+    other: Pane,
+    right: bool,
+    dual: bool,
+    left_share: u16, // thousandths of the space shared by both panes
+    divider_grab: Option<i32>,
     op: Option<Op>,
     op_gen: u32,
     clip: Option<Clip>,
@@ -187,14 +223,9 @@ pub struct Files {
     dialogs: Dialogs<Msg>,
     typeahead: String,
     typeahead_at: u64,
-    /// (mtime, entry count) of the folder when it was loaded: skip refreshes on focus
-    /// when it did not change.
-    stamp: (u64, u64),
     sidebar: bool,
     clock: Clock,
     quit_after_op: bool,
-    /// When the last load finished (ms): focus changes right after it need no refresh.
-    loaded_at: u64,
 }
 
 fn now_ms() -> u64 {
@@ -244,18 +275,20 @@ impl Files {
             &mut w,
             Places::favourites(home),
             Places::locations(data),
-            Listing::new(clock),
+            clock,
         );
+        let panes = w.panes;
         let mut f = Files {
             cx: cx.clone(),
             w,
             rx,
             waker,
-            cwd: String::new(),
-            ro: false,
-            history: History::new(),
-            load: None,
-            load_error: None,
+            pane: Pane::new(panes[0]),
+            other: Pane::new(panes[1]),
+            right: false,
+            dual: false,
+            left_share: 500,
+            divider_grab: None,
             op: None,
             op_gen: 0,
             clip: None,
@@ -263,11 +296,9 @@ impl Files {
             dialogs: Dialogs::new(),
             typeahead: String::new(),
             typeahead_at: 0,
-            stamp: (0, 0),
             sidebar: true,
             clock,
             quit_after_op: false,
-            loaded_at: 0,
         };
         if cx
             .watch(&f.rx, vibe_rt::abi::signals::READABLE, |_| Msg::Wake)
@@ -282,8 +313,11 @@ impl Files {
         ui.on_close_requested(Msg::CloseRequested);
         f.adapt(ui, ui.size());
         let arrow = f.model(ui).sort_arrow();
-        ui.set_list_sort(f.w.list, arrow);
+        ui.set_list_sort(f.pane.view.list, arrow);
         let mut note = None;
+        if vibe_app::files_dual_default() {
+            f.toggle_dual(ui, if home { HOME } else { "/" });
+        }
         let target = match start {
             Some(p) => {
                 // A relative path is taken from the working directory, like every
@@ -295,7 +329,7 @@ impl Files {
                         // A file: show it selected in its folder.
                         let dir = String::from(parent(&p).unwrap_or("/"));
                         f.go(ui, dir, false, vec![String::from(file_name(&p))]);
-                        ui.focus(f.w.list);
+                        ui.focus(f.pane.view.list);
                         return f;
                     }
                     Err(e) => {
@@ -325,25 +359,91 @@ impl Files {
                 false,
             );
         }
-        ui.focus(f.w.list);
+        ui.focus(f.pane.view.list);
         f
+    }
+
+    fn swap(&mut self) {
+        core::mem::swap(&mut self.pane, &mut self.other);
+        self.right = !self.right;
+    }
+
+    fn focus_pane(&mut self, ui: &mut Ui<Msg>, right: bool) {
+        if self.dual && self.right != right {
+            self.swap();
+            self.typeahead.clear();
+            let filter = String::from(self.model(ui).filter());
+            ui.set_text(self.w.search, &filter);
+            self.chrome(ui);
+            self.status(ui);
+        }
+    }
+
+    fn toggle_dual(&mut self, ui: &mut Ui<Msg>, initial: &str) {
+        self.focus_pane(ui, false);
+        self.dual = !self.dual;
+        self.divider_grab = None;
+        ui.set_visible(self.w.divider, self.dual);
+        ui.set_visible(self.other.view.container, self.dual);
+        ui.set_visible(self.other.view.heading, self.dual);
+        ui.set_visible(self.pane.view.heading, self.dual);
+        if self.dual {
+            self.swap();
+            let path = if self.pane.cwd.is_empty() {
+                String::from(initial)
+            } else {
+                self.pane.cwd.clone()
+            };
+            self.go(ui, path, false, Vec::new());
+            self.swap();
+        }
+        self.adapt(ui, ui.size());
+        self.chrome(ui);
+        self.status(ui);
+        ui.focus(self.pane.view.list);
+    }
+
+    fn drop_selection(&mut self, ui: &mut Ui<Msg>, right: bool, pos: Point) {
+        if !self.dual || !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        self.focus_pane(ui, right);
+        if !ui.rect(self.other.view.container).contains(pos) || self.pane.cwd == self.other.cwd {
+            return;
+        }
+        let items = self
+            .selection(ui)
+            .into_iter()
+            .map(|s| Source {
+                path: join(&self.pane.cwd, &s.name),
+                is_dir: s.is_dir,
+            })
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            return;
+        }
+        self.focus_pane(ui, !right);
+        ui.focus(self.pane.view.list);
+        if !self.read_only(ui) && !self.busy(ui) {
+            self.start_paste(ui, items, Mode::Copy, false);
+        }
     }
 
     // ---- model access ------------------------------------------------------------------------
 
     fn model<'u>(&self, ui: &'u Ui<Msg>) -> &'u Listing {
-        ui.list_model::<Listing>(self.w.list)
+        ui.list_model::<Listing>(self.pane.view.list)
             .expect("the file list holds a Listing")
     }
 
     fn model_mut<'u>(&self, ui: &'u mut Ui<Msg>) -> &'u mut Listing {
-        ui.list_model_mut::<Listing>(self.w.list)
+        ui.list_model_mut::<Listing>(self.pane.view.list)
             .expect("the file list holds a Listing")
     }
 
     fn selection(&self, ui: &Ui<Msg>) -> Vec<Sel> {
         let m = self.model(ui);
-        ui.selection(self.w.list)
+        ui.selection(self.pane.view.list)
             .into_iter()
             .filter_map(|r| m.get(r))
             .map(|e| Sel {
@@ -373,7 +473,7 @@ impl Files {
                 rows.push(r);
             }
         }
-        ui.set_selection(self.w.list, &rows);
+        ui.set_selection(self.pane.view.list, &rows);
     }
 
     // ---- navigation ----------------------------------------------------------------------------
@@ -383,11 +483,11 @@ impl Files {
         // A prefix typed in the previous folder must not leak into this one ("Doc", Enter,
         // "notes" typed quickly would otherwise search for "docnotes").
         self.typeahead.clear();
-        if push && path != self.cwd && !self.cwd.is_empty() {
-            self.history.visit(&self.cwd);
+        if push && path != self.pane.cwd && !self.pane.cwd.is_empty() {
+            self.pane.history.visit(&self.pane.cwd);
         }
-        let same = path == self.cwd;
-        self.cwd = path;
+        let same = path == self.pane.cwd;
+        self.pane.cwd = path;
         self.hide_info(ui);
         if !same {
             ui.set_text(self.w.search, "");
@@ -398,15 +498,22 @@ impl Files {
 
     /// Path field, title, buttons, sidebar highlight, volume info.
     fn chrome(&mut self, ui: &mut Ui<Msg>) {
-        ui.set_text(self.w.path, &self.cwd);
-        ui.set_title(&format!("Files \u{2014} {}", display_name(&self.cwd)));
-        ui.set_enabled(self.w.back, self.history.can_back());
-        ui.set_enabled(self.w.forward, self.history.can_forward());
-        ui.set_enabled(self.w.up, parent(&self.cwd).is_some());
+        ui.set_text(self.w.path, &self.pane.cwd);
+        if self.dual {
+            ui.set_text(
+                self.pane.view.heading,
+                &format!("Active · {}", self.pane.cwd),
+            );
+            ui.set_text(self.other.view.heading, &self.other.cwd);
+        }
+        ui.set_title(&format!("Files \u{2014} {}", display_name(&self.pane.cwd)));
+        ui.set_enabled(self.w.back, self.pane.history.can_back());
+        ui.set_enabled(self.w.forward, self.pane.history.can_forward());
+        ui.set_enabled(self.w.up, parent(&self.pane.cwd).is_some());
         for (list, places) in [(self.w.favourites, true), (self.w.locations, false)] {
             let k = ui
                 .list_model::<Places>(list)
-                .and_then(|p| p.index_of(&self.cwd));
+                .and_then(|p| p.index_of(&self.pane.cwd));
             let _ = places;
             ui.set_selected(list, k);
         }
@@ -415,13 +522,13 @@ impl Files {
 
     /// Free space, read-only state.
     fn volume(&mut self, ui: &mut Ui<Msg>) {
-        match fs::statfs(&self.cwd) {
+        match fs::statfs(&self.pane.cwd) {
             Ok(s) => {
-                self.ro = s.read_only();
+                self.pane.ro = s.read_only();
                 let total = s.total_bytes();
-                let text = if self.ro && s.has_errors() {
+                let text = if self.pane.ro && s.has_errors() {
                     String::from("Read-only (disk error)")
-                } else if self.ro {
+                } else if self.pane.ro {
                     format!("Read-only \u{b7} {}", fmt::size(total))
                 } else {
                     format!(
@@ -437,35 +544,35 @@ impl Files {
                     0.0
                 };
                 ui.set_value(self.w.usage, used);
-                ui.set_visible(self.w.usage, !self.ro);
+                ui.set_visible(self.w.usage, !self.pane.ro);
             }
             Err(_) => {
-                self.ro = true;
+                self.pane.ro = true;
                 ui.set_text(self.w.free, "");
                 ui.set_visible(self.w.usage, false);
             }
         }
-        ui.set_visible(self.w.lock, self.ro);
-        ui.set_enabled(self.w.new_folder, !self.ro);
+        ui.set_visible(self.w.lock, self.pane.ro);
+        ui.set_enabled(self.w.new_folder, !self.pane.ro);
     }
 
     fn start_load(&mut self, ui: &mut Ui<Msg>, refresh: bool, select: Vec<String>) {
-        if let Some(l) = self.load.take() {
+        if let Some(l) = self.pane.load.take() {
             l.job.cancel();
         }
-        self.load_error = None;
+        self.pane.load_error = None;
         if !refresh {
             let old = self.model(ui);
             let mut l = Listing::new(self.clock);
             l.cols = old.cols.clone();
             l.sort = old.sort;
             l.show_hidden = old.show_hidden;
-            ui.set_list_model(self.w.list, l);
+            ui.set_list_model(self.pane.view.list, l);
         }
-        self.stamp = dir_stamp(&self.cwd);
-        match jobs::load_dir(self.cwd.clone(), &self.waker) {
+        self.pane.stamp = dir_stamp(&self.pane.cwd);
+        match jobs::load_dir(self.pane.cwd.clone(), &self.waker) {
             Ok(job) => {
-                self.load = Some(Load {
+                self.pane.load = Some(Load {
                     job,
                     refresh,
                     acc: Vec::new(),
@@ -484,12 +591,12 @@ impl Files {
     }
 
     fn refresh(&mut self, ui: &mut Ui<Msg>, select: Vec<String>) {
-        let cwd = self.cwd.clone();
+        let cwd = self.pane.cwd.clone();
         self.go(ui, cwd, false, select);
     }
 
     fn poll_load(&mut self, ui: &mut Ui<Msg>) {
-        let Some(l) = &mut self.load else { return };
+        let Some(l) = &mut self.pane.load else { return };
         let (batch, done, error, count) = {
             let mut st = l.job.state.lock();
             (core::mem::take(&mut st.batch), st.done, st.error, st.count)
@@ -498,7 +605,7 @@ impl Files {
             l.acc.extend(batch);
         } else if !batch.is_empty() {
             l.first_ms.get_or_insert(now_ms() - l.t0);
-            let keep = if ui.selection(self.w.list).is_empty() {
+            let keep = if ui.selection(self.pane.view.list).is_empty() {
                 Vec::new()
             } else {
                 self.selected_names(ui)
@@ -512,18 +619,20 @@ impl Files {
             ui.set_text(self.w.status, &format!("Loading\u{2026} {count} items"));
             return;
         }
-        let Some(l) = self.load.take() else { return };
-        self.loaded_at = now_ms();
-        let ms = self.loaded_at - l.t0;
+        let Some(l) = self.pane.load.take() else {
+            return;
+        };
+        self.pane.loaded_at = now_ms();
+        let ms = self.pane.loaded_at - l.t0;
         if let Some(e) = error {
             if l.refresh && e == Error::NOT_FOUND {
                 // The folder went away under us: show the nearest one that still exists.
-                let mut p = String::from(parent(&self.cwd).unwrap_or("/"));
+                let mut p = String::from(parent(&self.pane.cwd).unwrap_or("/"));
                 while !fs::exists(&p) {
                     p = String::from(parent(&p).unwrap_or("/"));
                 }
-                let gone = self.cwd.clone();
-                self.history.prune(|h| is_within(h, &gone));
+                let gone = self.pane.cwd.clone();
+                self.pane.history.prune(|h| is_within(h, &gone));
                 self.go(ui, p, false, Vec::new());
                 self.info(
                     ui,
@@ -535,7 +644,7 @@ impl Files {
                 );
                 return;
             }
-            self.load_error = Some(e);
+            self.pane.load_error = Some(e);
         }
         if l.refresh {
             let keep = if l.select.is_empty() {
@@ -548,10 +657,11 @@ impl Files {
         } else if !l.select.is_empty() {
             self.select_names(ui, &l.select);
         }
+        if self.pane.cwd == vibe_rt::desktop::DIRECTORY { self.cx.refresh_desktop(); }
         let n = self.model(ui).total();
         println!(
             "files: listed {} ({} entries): first rows {} ms, complete {} ms{}",
-            self.cwd,
+            self.pane.cwd,
             n,
             l.first_ms.unwrap_or(ms),
             ms,
@@ -562,16 +672,16 @@ impl Files {
 
     /// Re-reads the folder if it may have changed while the window was in the background.
     fn refresh_if_changed(&mut self, ui: &mut Ui<Msg>) {
-        if self.load.is_some()
+        if self.pane.load.is_some()
             || !matches!(self.dialog, Dialog::None)
-            || self.ro
-            || now_ms() < self.loaded_at + 1000
+            || self.pane.ro
+            || now_ms() < self.pane.loaded_at + 1000
         {
             return;
         }
         // Folder times catch entries added, removed and renamed; small folders are reloaded
         // anyway so that size changes of files written in place show up too.
-        if dir_stamp(&self.cwd) != self.stamp || self.model(ui).total() < 2000 {
+        if dir_stamp(&self.pane.cwd) != self.pane.stamp || self.model(ui).total() < 2000 {
             let keep = self.selected_names(ui);
             self.start_load(ui, true, keep);
             self.volume(ui);
@@ -586,7 +696,7 @@ impl Files {
         let (rows, total) = (m.rows(), m.total());
         let filtered = !m.filter().is_empty();
         let hidden = m.hidden_count();
-        let mut s = if self.load.is_some() && rows == 0 {
+        let mut s = if self.pane.load.is_some() && rows == 0 {
             String::from("Loading\u{2026}")
         } else if filtered {
             format!(
@@ -640,9 +750,9 @@ impl Files {
     fn placeholder(&mut self, ui: &mut Ui<Msg>) {
         let m = self.model(ui);
         let (rows, total, filter) = (m.rows(), m.total(), m.filter().is_empty());
-        let show = rows == 0 && (self.load.is_none() || self.load_error.is_some());
+        let show = rows == 0 && (self.pane.load.is_none() || self.pane.load_error.is_some());
         if show {
-            let (icon_dim, title, detail) = if let Some(e) = self.load_error {
+            let (icon_dim, title, detail) = if let Some(e) = self.pane.load_error {
                 (
                     false,
                     String::from("Can\u{2019}t open this folder"),
@@ -661,7 +771,7 @@ impl Files {
                     String::from("Only hidden items"),
                     String::from("Show them with Ctrl+H."),
                 )
-            } else if self.ro {
+            } else if self.pane.ro {
                 (true, String::from("This folder is empty"), String::new())
             } else {
                 (
@@ -671,10 +781,10 @@ impl Files {
                 )
             };
             let _ = icon_dim;
-            ui.set_text(self.w.empty_title, &title);
-            ui.set_text(self.w.empty_detail, &detail);
+            ui.set_text(self.pane.view.empty_title, &title);
+            ui.set_text(self.pane.view.empty_detail, &detail);
         }
-        ui.set_visible(self.w.empty, show);
+        ui.set_visible(self.pane.view.empty, show);
     }
 
     fn info(&mut self, ui: &mut Ui<Msg>, text: &str, error: bool) {
@@ -697,18 +807,87 @@ impl Files {
         // Thresholds and column widths are logical, like every builder size.
         let k = ui.scale();
         let size = Size::new(k.logical(size.w), k.logical(size.h));
-        self.sidebar = size.w >= 640;
+        self.sidebar = size.w >= if self.dual { 840 } else { 640 };
         ui.set_visible(self.w.sidebar, self.sidebar);
         let small = size.w < 600;
         ui.set_visible(self.w.refresh, !small);
         ui.set_visible(self.w.new_folder, !small);
         let list_w = size.w - if self.sidebar { SIDEBAR_W } else { 0 };
+        if self.dual {
+            let available = (list_w - view::DIVIDER_W).max(2);
+            let minimum = 140.min(available / 2);
+            let left =
+                (available * i32::from(self.left_share) / 1000).clamp(minimum, available - minimum);
+            let right = available - left;
+            ui.set_flex(self.w.panes[0].container, left as u16);
+            ui.set_flex(self.w.panes[1].container, right as u16);
+            self.swap();
+            self.adapt_columns(ui, if self.right { right } else { left });
+            self.swap();
+            self.adapt_columns(ui, if self.right { right } else { left });
+        } else {
+            self.adapt_columns(ui, list_w);
+        }
+    }
+
+    fn divider_event(&mut self, ui: &mut Ui<Msg>, event: CanvasEvent) {
+        match event {
+            CanvasEvent::Resized(_) => {
+                ui.draw_canvas(self.w.divider, |d| {
+                    let size = d.size();
+                    let colors = d.theme.colors;
+                    d.canvas.clear(colors.chrome);
+                    let line = d.px(1);
+                    let grip = d.px(3);
+                    let height = d.px(32).min(size.h);
+                    d.canvas.fill_rect(
+                        Rect::new((size.w - line) / 2, 0, line, size.h),
+                        colors.border,
+                    );
+                    d.canvas.fill_rect(
+                        Rect::new((size.w - grip) / 2, (size.h - height) / 2, grip, height),
+                        colors.border_strong,
+                    );
+                });
+            }
+            CanvasEvent::PointerDown {
+                pos,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.divider_grab = Some(pos.x);
+            }
+            CanvasEvent::PointerMove {
+                pos,
+                dragging: true,
+            }
+            | CanvasEvent::PointerUp {
+                pos,
+                button: MouseButton::Left,
+            } => {
+                if let Some(grab) = self.divider_grab {
+                    let left = ui.rect(self.w.panes[0].container);
+                    let right = ui.rect(self.w.panes[1].container);
+                    let width = (left.w + right.w).max(1);
+                    let desired = (left.w + pos.x - grab).clamp(0, width);
+                    self.left_share = ((desired * 1000 + width / 2) / width) as u16;
+                    self.adapt(ui, ui.size());
+                }
+                if matches!(event, CanvasEvent::PointerUp { .. }) {
+                    self.divider_grab = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn adapt_columns(&mut self, ui: &mut Ui<Msg>, list_w: i32) {
         let cols = Col::for_width(list_w);
         if cols != self.model(ui).cols {
             self.model_mut(ui).cols = cols;
             let (c, arrow) = (self.model(ui).columns(), self.model(ui).sort_arrow());
-            ui.set_columns(self.w.list, c);
-            ui.set_list_sort(self.w.list, arrow);
+            ui.set_columns(self.pane.view.list, c);
+            ui.set_list_sort(self.pane.view.list, arrow);
         }
     }
 
@@ -726,7 +905,19 @@ impl Files {
     }
 
     fn open(&mut self, ui: &mut Ui<Msg>, name: &str, ty: u8, force_text: bool) {
-        let path = join(&self.cwd, name);
+        let path = join(&self.pane.cwd, name);
+        if !force_text && ty != FOLDER && name.ends_with(vibe_rt::desktop::SUFFIX) {
+            if let Err(e) = vibe_rt::desktop::read(&path).and_then(|(k,t)| k.open(&t)) {
+                self.info(ui, &errors::failed("open shortcut", name, e), true);
+            }
+            return;
+        }
+        if ty == FOLDER && name.ends_with(".app") {
+            if let Err(e) = vibe_rt::bundle::Bundle::load(&path).and_then(|b| b.launch()) {
+                self.info(ui, &errors::failed("launch", name, e), true);
+            }
+            return;
+        }
         if ty == FOLDER {
             self.go(ui, path, true, Vec::new());
             return;
@@ -790,13 +981,22 @@ impl Files {
         }
         let one = sel.len() == 1;
         let dir = one && sel[0].is_dir;
-        let rw = !self.ro;
+        let rw = !self.pane.ro;
         let mut items = vec![
             MenuItem::new("Open", Msg::Cmd(Cmd::Open))
                 .icon(Icon::Folder)
                 .shortcut("Enter")
                 .enabled(one),
         ];
+        if one && !sel[0].name.ends_with(vibe_rt::desktop::SUFFIX) {
+            items.push(MenuItem::new("Add to Desktop", Msg::Cmd(Cmd::DesktopShortcut)).icon(Icon::Plus));
+        }
+        if dir && sel[0].name.ends_with(".app") {
+            items.push(MenuItem::new(
+                "Show Package Contents",
+                Msg::Cmd(Cmd::PackageContents),
+            ));
+        }
         if one && !dir {
             items.push(
                 MenuItem::new("Open with Text Editor", Msg::Cmd(Cmd::OpenText))
@@ -835,7 +1035,7 @@ impl Files {
     }
 
     fn folder_menu(&mut self, ui: &mut Ui<Msg>, at: Point) {
-        let rw = !self.ro;
+        let rw = !self.pane.ro;
         let hidden = self.model(ui).show_hidden;
         let items = vec![
             MenuItem::new("New Folder\u{2026}", Msg::Cmd(Cmd::NewFolder))
@@ -861,6 +1061,15 @@ impl Files {
             )
             .icon(Icon::Eye)
             .shortcut("Ctrl+H"),
+            MenuItem::new(
+                if self.dual {
+                    "Single pane"
+                } else {
+                    "Dual pane"
+                },
+                Msg::ToggleDual,
+            )
+            .shortcut("F3"),
             MenuItem::new("Refresh", Msg::Refresh)
                 .icon(Icon::Refresh)
                 .shortcut("F5"),
@@ -878,12 +1087,21 @@ impl Files {
             self.folder_menu(ui, at);
             return;
         }
-        let rw = !self.ro;
+        let rw = !self.pane.ro;
         let mut items = vec![
             MenuItem::new("New Folder\u{2026}", Msg::Cmd(Cmd::NewFolder))
                 .icon(Icon::Folder)
                 .enabled(rw),
             MenuItem::new("Paste", Msg::Cmd(Cmd::Paste)).enabled(rw && self.clip.is_some()),
+            MenuItem::new(
+                if self.dual {
+                    "Single pane"
+                } else {
+                    "Dual pane"
+                },
+                Msg::ToggleDual,
+            )
+            .shortcut("F3"),
             MenuItem::new("Refresh", Msg::Refresh)
                 .icon(Icon::Refresh)
                 .shortcut("F5"),
@@ -925,8 +1143,8 @@ impl Files {
     }
 
     fn read_only(&mut self, ui: &mut Ui<Msg>) -> bool {
-        if self.ro {
-            let what = if self.cwd == "/" || !is_within(&self.cwd, "/data") {
+        if self.pane.ro {
+            let what = if self.pane.cwd == "/" || !is_within(&self.pane.cwd, "/data") {
                 "the read-only system image"
             } else {
                 "a read-only disk"
@@ -935,7 +1153,7 @@ impl Files {
                 ui,
                 &format!(
                     "{} is on {what}: it can\u{2019}t be changed.",
-                    quoted(display_name(&self.cwd))
+                    quoted(display_name(&self.pane.cwd))
                 ),
                 true,
             );
@@ -948,10 +1166,41 @@ impl Files {
         match c {
             Cmd::Open => {
                 if let Some(r) = ui
-                    .selected(self.w.list)
-                    .filter(|r| ui.selection(self.w.list).contains(r))
+                    .selected(self.pane.view.list)
+                    .filter(|r| ui.selection(self.pane.view.list).contains(r))
                 {
                     self.activate(ui, r);
+                }
+            }
+            Cmd::DesktopShortcut => {
+                if let [s] = &self.selection(ui)[..] {
+                    use vibe_rt::desktop::{self, Kind};
+                    let target = join(&self.pane.cwd, &s.name);
+                    let kind = match kinds::get(s.ty).open {
+                        Opener::Folder if s.name.ends_with(".app") => Kind::Bundle,
+                        Opener::Folder => Kind::Folder,
+                        Opener::Text => Kind::Text,
+                        Opener::Run => Kind::Program,
+                        Opener::Sniff => match sniff(&target) {
+                            Some(Sniffed::Elf) => Kind::Program,
+                            Some(Sniffed::Text) => Kind::Text,
+                            _ => Kind::Reveal,
+                        },
+                        Opener::Nothing => Kind::Reveal,
+                    };
+                    let name = if kind == Kind::Bundle { s.name.trim_end_matches(".app") } else { &s.name };
+                    match desktop::create(name, kind, &target) {
+                        Ok(()) => {
+                            self.cx.refresh_desktop();
+                            self.info(ui, &format!("Added {} to the desktop.", quoted(name)), false);
+                        }
+                        Err(e) => self.info(ui, &errors::failed("create desktop shortcut", name, e), true),
+                    }
+                }
+            }
+            Cmd::PackageContents => {
+                if let [s] = &self.selection(ui)[..] {
+                    self.go(ui, join(&self.pane.cwd, &s.name), true, Vec::new());
                 }
             }
             Cmd::OpenText => {
@@ -966,7 +1215,7 @@ impl Files {
                 }
                 let dir = c == Cmd::NewFolder;
                 let base = if dir { "New folder" } else { "Untitled.txt" };
-                let cwd = self.cwd.clone();
+                let cwd = self.pane.cwd.clone();
                 let name = names::unique_name(base, dir, |n| fs::exists(&join(&cwd, n)));
                 let what = if dir {
                     NameFor::NewFolder
@@ -1007,7 +1256,7 @@ impl Files {
                 let items: Vec<Source> = sel
                     .iter()
                     .map(|s| Source {
-                        path: join(&self.cwd, &s.name),
+                        path: join(&self.pane.cwd, &s.name),
                         is_dir: s.is_dir,
                     })
                     .collect();
@@ -1046,7 +1295,7 @@ impl Files {
                 let items: Vec<Source> = sel
                     .iter()
                     .map(|s| Source {
-                        path: join(&self.cwd, &s.name),
+                        path: join(&self.pane.cwd, &s.name),
                         is_dir: s.is_dir,
                     })
                     .collect();
@@ -1055,17 +1304,17 @@ impl Files {
             Cmd::SelectAll => {
                 let n = self.model(ui).rows();
                 let all: Vec<usize> = (0..n).collect();
-                ui.set_selection(self.w.list, &all);
-                ui.focus(self.w.list);
+                ui.set_selection(self.pane.view.list, &all);
+                ui.focus(self.pane.view.list);
                 self.status(ui);
             }
             Cmd::CopyPath => {
                 let sel = self.selection(ui);
                 let text = if sel.is_empty() {
-                    self.cwd.clone()
+                    self.pane.cwd.clone()
                 } else {
                     sel.iter()
-                        .map(|s| join(&self.cwd, &s.name))
+                        .map(|s| join(&self.pane.cwd, &s.name))
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
@@ -1113,7 +1362,7 @@ impl Files {
     }
 
     fn start_paste(&mut self, ui: &mut Ui<Msg>, items: Vec<Source>, mode: Mode, clear_clip: bool) {
-        let steps = match plan::plan(&items, &self.cwd, mode, fs::exists) {
+        let steps = match plan::plan(&items, &self.pane.cwd, mode, fs::exists) {
             Ok(s) => s,
             Err(PlanError::IntoItself(n)) => {
                 let verb = if mode == Mode::Copy { "copy" } else { "move" };
@@ -1215,6 +1464,7 @@ impl Files {
         let ms = (st.ended_ns - st.started_ns) / 1_000_000;
         drop(st);
         let clear = op.clear_clip;
+        self.cx.refresh_desktop();
         self.op = None;
         ui.set_visible(self.w.opbar, false);
         let rate = (bytes * 1000).checked_div(ms).unwrap_or(0);
@@ -1257,15 +1507,17 @@ impl Files {
         } else {
             finished
                 .iter()
-                .filter(|d| parent(d) == Some(self.cwd.as_str()))
+                .filter(|d| parent(d) == Some(self.pane.cwd.as_str()))
                 .map(|d| String::from(file_name(d)))
                 .collect()
         };
         if kind != OpKind::Copy {
             let gone: Vec<String> = finished.clone();
-            self.history.prune(|h| gone.iter().any(|g| is_within(h, g)));
+            self.pane
+                .history
+                .prune(|h| gone.iter().any(|g| is_within(h, g)));
         }
-        if fs::exists(&self.cwd) {
+        if fs::exists(&self.pane.cwd) {
             let info_shown = ui.is_visible(self.w.info);
             self.start_load(ui, true, select);
             self.volume(ui);
@@ -1274,6 +1526,12 @@ impl Files {
             }
         } else {
             self.refresh(ui, Vec::new());
+        }
+        if self.dual {
+            self.swap();
+            self.start_load(ui, true, Vec::new());
+            self.swap();
+            self.status(ui);
         }
         if self.quit_after_op {
             self.cx.quit(0);
@@ -1293,7 +1551,7 @@ impl Files {
         }
         self.dialog = Dialog::None;
         ui.close_modal();
-        ui.focus(self.w.list);
+        ui.focus(self.pane.view.list);
     }
 
     fn name_dialog(&mut self, ui: &mut Ui<Msg>, what: NameFor, initial: &str, is_dir: bool) {
@@ -1303,7 +1561,7 @@ impl Files {
             NameFor::Rename { is_dir: true, .. } => (String::from("Rename Folder"), "Rename"),
             NameFor::Rename { .. } => (String::from("Rename File"), "Rename"),
         };
-        let place = format!("In {}", quoted(display_name(&self.cwd)));
+        let place = format!("In {}", quoted(display_name(&self.pane.cwd)));
         let (mut field, mut error, mut ok) = (WidgetId::NONE, WidgetId::NONE, WidgetId::NONE);
         modal_card(ui, |b| {
             b.column().spacing(2).children(|b| {
@@ -1366,7 +1624,7 @@ impl Files {
             Err(names::NameError::Empty) => Err(String::new()),
             Err(e) => Err(e.message()),
             Ok(()) if Some(name.as_str()) == old => Ok(name),
-            Ok(()) => match fs::metadata(&join(&self.cwd, &name)) {
+            Ok(()) => match fs::metadata(&join(&self.pane.cwd, &name)) {
                 Ok(m) => Err(format!(
                     "A {} with this name already exists here.",
                     if m.is_dir() { "folder" } else { "file" }
@@ -1391,7 +1649,7 @@ impl Files {
             return;
         };
         let error = *error;
-        let path = join(&self.cwd, &name);
+        let path = join(&self.pane.cwd, &name);
         let (r, verb) = match what {
             NameFor::NewFolder => (fs::create_dir(&path), "create"),
             NameFor::NewFile => (File::create_new(&path).map(drop), "create"),
@@ -1400,7 +1658,7 @@ impl Files {
                 return;
             }
             NameFor::Rename { old, .. } => {
-                let from = join(&self.cwd, old);
+                let from = join(&self.pane.cwd, old);
                 // `rename` replaces silently: make sure nothing appeared meanwhile.
                 let r = if fs::exists(&path) {
                     Err(Error::ALREADY_EXISTS)
@@ -1408,7 +1666,7 @@ impl Files {
                     fs::rename(&from, &path)
                 };
                 if r.is_ok() {
-                    self.history.prune(|h| is_within(h, &from));
+                    self.pane.history.prune(|h| is_within(h, &from));
                     if let Some(c) = &mut self.clip {
                         c.items.retain(|s| !is_within(&s.path, &from));
                     }
@@ -1469,7 +1727,7 @@ impl Files {
         );
         let items = sel
             .into_iter()
-            .map(|s| (join(&self.cwd, &s.name), s.is_dir))
+            .map(|s| (join(&self.pane.cwd, &s.name), s.is_dir))
             .collect();
         self.show_dialog(ui, Dialog::Delete { items });
     }
@@ -1479,7 +1737,7 @@ impl Files {
         let Dialog::Delete { items } = core::mem::replace(&mut self.dialog, Dialog::None) else {
             return;
         };
-        ui.focus(self.w.list);
+        ui.focus(self.pane.view.list);
         if k != Some(0) {
             return;
         }
@@ -1505,7 +1763,7 @@ impl Files {
             return;
         }
         self.clock = clock;
-        if !self.cwd.is_empty() && self.load.is_none() {
+        if !self.pane.cwd.is_empty() && self.pane.load.is_none() {
             self.start_load(ui, true, Vec::new());
         }
     }
@@ -1535,7 +1793,7 @@ impl Files {
                 "A file named"
             },
             quoted(&name),
-            quoted(display_name(&self.cwd)),
+            quoted(display_name(&self.pane.cwd)),
         );
         let hint = format!("Keep Both saves the new one as {}.", quoted(&both));
         let replace_note =
@@ -1655,8 +1913,8 @@ impl Files {
         match &sel[..] {
             [] | [_] => {
                 let (path, is_dir, ty) = match &sel[..] {
-                    [s] => (join(&self.cwd, &s.name), s.is_dir, s.ty),
-                    _ => (self.cwd.clone(), true, FOLDER),
+                    [s] => (join(&self.pane.cwd, &s.name), s.is_dir, s.ty),
+                    _ => (self.pane.cwd.clone(), true, FOLDER),
                 };
                 let m = fs::metadata(&path);
                 let t = kinds::get(ty);
@@ -1701,12 +1959,12 @@ impl Files {
                     fmt::count(dirs as u64, "folder", "folders"),
                     fmt::count((many.len() - dirs) as u64, "file", "files")
                 );
-                rows.push(("Location", self.cwd.clone()));
+                rows.push(("Location", self.pane.cwd.clone()));
                 size_text = String::from("Calculating\u{2026}");
                 contains_text = Some(String::new());
                 roots = many
                     .iter()
-                    .map(|s| (join(&self.cwd, &s.name), s.is_dir))
+                    .map(|s| (join(&self.pane.cwd, &s.name), s.is_dir))
                     .collect();
             }
         }
@@ -1809,7 +2067,10 @@ impl Files {
 
     fn key(&mut self, ui: &mut Ui<Msg>, k: Key, m: Modifiers) {
         let focus = ui.focused();
-        let in_list = focus.is_none() || focus == Some(self.w.list);
+        if self.dual && focus == Some(self.other.view.list) {
+            self.focus_pane(ui, !self.right);
+        }
+        let in_list = focus.is_none() || focus == Some(self.pane.view.list);
         let plain = !m.ctrl && !m.alt && !m.logo;
         match k {
             Key::Char(c) if m.ctrl && !m.alt => match (c, m.shift) {
@@ -1834,6 +2095,7 @@ impl Files {
             },
             Key::Delete if plain => self.command(ui, Cmd::Delete),
             Key::F(2) => self.command(ui, Cmd::Rename),
+            Key::F(3) => self.update(ui, Msg::ToggleDual),
             Key::F(5) => self.update(ui, Msg::Refresh),
             Key::Backspace if plain && in_list => self.update(ui, Msg::Up),
             Key::Up if m.alt => self.update(ui, Msg::Up),
@@ -1844,12 +2106,19 @@ impl Files {
                 if !ui.text(self.w.search).is_empty() {
                     ui.set_text(self.w.search, "");
                     self.filter(ui);
-                    ui.focus(self.w.list);
+                    ui.focus(self.pane.view.list);
                 } else if focus == Some(self.w.path) || focus == Some(self.w.search) {
-                    ui.set_text(self.w.path, &self.cwd);
-                    ui.focus(self.w.list);
+                    ui.set_text(self.w.path, &self.pane.cwd);
+                    if self.dual {
+                        ui.set_text(
+                            self.pane.view.heading,
+                            &format!("Active · {}", self.pane.cwd),
+                        );
+                        ui.set_text(self.other.view.heading, &self.other.cwd);
+                    }
+                    ui.focus(self.pane.view.list);
                 } else {
-                    ui.set_selection(self.w.list, &[]);
+                    ui.set_selection(self.pane.view.list, &[]);
                     self.status(ui);
                 }
             }
@@ -1866,7 +2135,7 @@ impl Files {
         }
         self.typeahead_at = now;
         self.typeahead.extend(c.to_lowercase());
-        let cur = ui.selected(self.w.list).unwrap_or(0);
+        let cur = ui.selected(self.pane.view.list).unwrap_or(0);
         // A fresh single letter moves on to the next match; a longer prefix stays put if
         // the current row still matches.
         let from = if self.typeahead.chars().count() == 1 {
@@ -1875,8 +2144,8 @@ impl Files {
             cur
         };
         if let Some(r) = self.model(ui).find_prefix(&self.typeahead, from) {
-            ui.set_selection(self.w.list, &[r]);
-            ui.focus(self.w.list);
+            ui.set_selection(self.pane.view.list, &[r]);
+            ui.focus(self.pane.view.list);
             self.status(ui);
         }
     }
@@ -1891,17 +2160,17 @@ impl Files {
 
     fn path_submit(&mut self, ui: &mut Ui<Msg>) {
         let input = String::from(ui.text(self.w.path));
-        let p = resolve(&self.cwd, HOME, &input);
+        let p = resolve(&self.pane.cwd, HOME, &input);
         match fs::metadata(&p) {
             Ok(m) if m.is_dir() => {
                 self.go(ui, p, true, Vec::new());
-                ui.focus(self.w.list);
+                ui.focus(self.pane.view.list);
             }
             Ok(_) => {
                 // A file: open its folder with it selected.
                 let dir = String::from(parent(&p).unwrap_or("/"));
                 self.go(ui, dir, true, vec![String::from(file_name(&p))]);
-                ui.focus(self.w.list);
+                ui.focus(self.pane.view.list);
             }
             Err(e) => {
                 let msg = if e == Error::NOT_FOUND {
@@ -1934,7 +2203,7 @@ impl Files {
         let keep = self.selected_names(ui);
         self.model_mut(ui).set_sort(sort);
         let arrow = self.model(ui).sort_arrow();
-        ui.set_list_sort(self.w.list, arrow);
+        ui.set_list_sort(self.pane.view.list, arrow);
         self.select_names(ui, &keep);
     }
 
@@ -1955,10 +2224,10 @@ impl Files {
             );
             return;
         }
-        if path != self.cwd {
+        if path != self.pane.cwd {
             self.go(ui, path, true, Vec::new());
         }
-        ui.focus(self.w.list);
+        ui.focus(self.pane.view.list);
     }
 }
 
@@ -1976,19 +2245,19 @@ impl App for Files {
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
             Msg::Back => {
-                if let Some(p) = self.history.back(&self.cwd) {
-                    let from = String::from(file_name(&self.cwd));
+                if let Some(p) = self.pane.history.back(&self.pane.cwd) {
+                    let from = String::from(file_name(&self.pane.cwd));
                     self.go(ui, p, false, vec![from]);
                 }
             }
             Msg::Forward => {
-                if let Some(p) = self.history.forward(&self.cwd) {
+                if let Some(p) = self.pane.history.forward(&self.pane.cwd) {
                     self.go(ui, p, false, Vec::new());
                 }
             }
             Msg::Up => {
-                if let Some(p) = parent(&self.cwd).map(String::from) {
-                    let from = String::from(file_name(&self.cwd));
+                if let Some(p) = parent(&self.pane.cwd).map(String::from) {
+                    let from = String::from(file_name(&self.pane.cwd));
                     self.go(ui, p, true, vec![from]);
                 }
             }
@@ -2001,9 +2270,26 @@ impl App for Files {
             Msg::Filter => self.filter(ui),
             Msg::Place(k) => self.place(ui, self.w.favourites, k),
             Msg::Location(k) => self.place(ui, self.w.locations, k),
-            Msg::Select => self.status(ui),
-            Msg::Activate(r) => self.activate(ui, r),
-            Msg::Context(r) => {
+            Msg::Divider(event) => self.divider_event(ui, event),
+            Msg::ToggleDual => {
+                let path = self.pane.cwd.clone();
+                self.toggle_dual(ui, &path);
+            }
+            Msg::PaneFocus(side) => {
+                self.focus_pane(ui, side);
+                ui.focus(self.pane.view.list);
+            }
+            Msg::PaneSelect(side) => {
+                self.focus_pane(ui, side);
+                self.status(ui);
+            }
+            Msg::Drop(side, pos) => self.drop_selection(ui, side, pos),
+            Msg::PaneActivate(side, r) => {
+                self.focus_pane(ui, side);
+                self.activate(ui, r);
+            }
+            Msg::PaneContext(side, r) => {
+                self.focus_pane(ui, side);
                 self.status(ui);
                 if r == usize::MAX {
                     let at = ui.pointer().unwrap_or_default();
@@ -2012,13 +2298,31 @@ impl App for Files {
                     self.item_menu(ui);
                 }
             }
-            Msg::Header(c) => self.sort_by(ui, c),
+            Msg::PaneHeader(side, c) => {
+                self.focus_pane(ui, side);
+                self.sort_by(ui, c);
+            }
             Msg::Key(k, m) => self.key(ui, k, m),
-            Msg::Focus(true) => self.refresh_if_changed(ui),
+            Msg::Focus(true) => {
+                if self.dual {
+                    self.swap();
+                    self.refresh_if_changed(ui);
+                    self.swap();
+                }
+                self.refresh_if_changed(ui);
+                self.status(ui);
+            }
             Msg::Focus(false) => {}
             Msg::Resized(s) => self.adapt(ui, s),
             Msg::Wake => {
                 jobs::drain(&self.rx);
+                if self.other.load.is_some() {
+                    self.swap();
+                    self.poll_load(ui);
+                    self.swap();
+                    self.chrome(ui);
+                    self.status(ui);
+                }
                 self.poll_load(ui);
                 self.poll_op(ui);
                 self.poll_props(ui);

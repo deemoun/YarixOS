@@ -318,9 +318,33 @@ fn value_text(v: &Decimal) -> String {
     v.to_text(DISPLAY_DIGITS).replace('-', "\u{2212}")
 }
 
+fn mode_path() -> String {
+    let settings = vibe_rt::env::var(vibe_rt::bundle::SETTINGS_ENV)
+        .unwrap_or_else(|| String::from("/data/AppSettings/com.yarixos.calculator"));
+    vibe_rt::fs::path::join(&settings, "scientific")
+}
+
+// A presence flag gives each mode change one atomic directory operation,
+// including when two Calculator windows share the same preferences.
+fn save_mode(scientific: bool) -> vibe_rt::Result<()> {
+    use vibe_rt::{Error, fs};
+    let path = mode_path();
+    if scientific {
+        fs::create_dir_all(fs::path::parent(&path).ok_or(Error::INVALID)?)?;
+        fs::File::create(&path)?;
+    } else {
+        match fs::remove_file(&path) {
+            Ok(()) | Err(Error::NOT_FOUND) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    fs::sync()
+}
+
 impl Calc {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Calc {
         let _ = cx;
+        let sci = vibe_rt::fs::exists(&mode_path());
         let mut c = Calc {
             display: WidgetId::NONE,
             keypad: WidgetId::NONE,
@@ -332,7 +356,7 @@ impl Calc {
             shown: Shown::Editing,
             preview: None,
             ans: Decimal::ZERO,
-            sci: false,
+            sci,
             angle: Angle::Degrees,
             history_wanted: true,
             recall: None,
@@ -349,7 +373,7 @@ impl Calc {
                     .spacing(6)
                     .style(PanelStyle::Toolbar)
                     .children(|b| {
-                        b.segmented(&["Standard", "Scientific"], 0)
+                        b.segmented(&["Standard", "Scientific"], usize::from(sci))
                             .on_select(Msg::Mode);
                         b.spacer();
                         b.icon_button(Icon::Copy)
@@ -1052,6 +1076,10 @@ impl App for Calc {
             Msg::Keypad(e) => self.keypad_event(ui, e),
             Msg::Mode(i) => {
                 self.sci = i == 1;
+                if let Err(e) = save_mode(self.sci) {
+                    self.toast = Some("Could not save mode");
+                    println!("calc: cannot save mode: {:?}", e);
+                }
                 self.fit_history(ui);
                 self.redraw_keypad(ui);
                 self.redraw_display(ui);

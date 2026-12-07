@@ -144,3 +144,17 @@ Code Pro, are under the SIL Open Font License 1.1 (see `assets/fonts`).
 Open **Directory Navigator** from the launcher or type `dn` in Terminal. The guest uses DN’s classic palette and three-column Brief view. Tab switches panes, Up/Down selects a neighboring entry, Left/Right moves by one column, and Enter opens the selected folder or launches a native executable. Desktop apps open their own windows, and command-line programs open in a separate terminal. Press T for the built-in Tetris game, then Q to return to the same panels. Q in the browser exits.
 
 Cargo compiles the guest ports of [Directory Navigator](https://github.com/deemoun/Directory-Navigator) 1.1.21 (panel layout and game) and Turbo Vision 4.2.0 (list state and Unicode cell renderer) into the native ARM64 executable. The adapter for terminal I/O and file access lives in `user/dn`. See the [port sources and build details](ports/README.md). The game is based on work by RIT Research Labs. Based on TinyWeb Server by RIT Research Labs. [Distribution notices](assets/licenses/dn.txt).
+
+### Calculator application bundle
+
+Open **Applications** in the Files sidebar and double-click **Calculator.app**. In Directory Navigator, Enter opens the app and O browses its contents. Files also offers **Show Package Contents** in the app's context menu.
+
+Calculator remembers Standard or Scientific mode. The built-in bundle is read-only and uses `/data/AppSettings/com.yarixos.calculator/`. Copy the bundle into **Installed Apps** (`/data/Applications/`) or another writable folder for a portable copy with its own `Settings/`. Copies start with the settings present inside the folder you copy. The launcher discovers installed bundles when opened. The existing `/bin/calc` command opens the built-in Calculator.
+
+### Dual-pane Files
+
+Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.
+
+### Desktop shortcuts
+
+Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click the icon and choose **Remove Shortcut** to remove just the link. Custom shortcuts are saved in `/data/home/Desktop/` and survive reboot.

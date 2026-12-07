@@ -8,6 +8,7 @@ use crate::places::Places;
 
 /// Sidebar width.
 pub const SIDEBAR_W: i32 = 188;
+pub const DIVIDER_W: i32 = 9;
 
 #[derive(Default)]
 pub struct W {
@@ -26,11 +27,8 @@ pub struct W {
     pub sidebar: WidgetId,
     pub favourites: WidgetId,
     pub locations: WidgetId,
-    pub list: WidgetId,
-    pub empty: WidgetId,
-    pub empty_icon: WidgetId,
-    pub empty_title: WidgetId,
-    pub empty_detail: WidgetId,
+    pub divider: WidgetId,
+    pub panes: [PaneWidgets; 2],
     pub opbar: WidgetId,
     pub op_text: WidgetId,
     pub op_progress: WidgetId,
@@ -40,15 +38,32 @@ pub struct W {
     pub usage: WidgetId,
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct PaneWidgets {
+    pub container: WidgetId,
+    pub heading: WidgetId,
+    pub list: WidgetId,
+    pub empty: WidgetId,
+    pub empty_icon: WidgetId,
+    pub empty_title: WidgetId,
+    pub empty_detail: WidgetId,
+}
+
 fn section(b: &mut Builder<'_, Msg>, title: &str) {
     b.row().insets(Insets::new(12, 10, 0, 4)).children(|b| {
         b.label(title).small().dim();
     });
 }
 
-pub fn build(ui: &mut Ui<Msg>, w: &mut W, favourites: Places, locations: Places, listing: Listing) {
+pub fn build(
+    ui: &mut Ui<Msg>,
+    w: &mut W,
+    favourites: Places,
+    locations: Places,
+    clock: files_core::fmt::Clock,
+) {
     let (nf, nl) = (favourites.0.len() as i32, locations.0.len() as i32);
-    let cols = listing.columns();
+
     ui.build(|b| {
         b.stack().fill().children(|b| {
             b.column().fill().children(|b| {
@@ -135,38 +150,86 @@ pub fn build(ui: &mut Ui<Msg>, w: &mut W, favourites: Places, locations: Places,
                                 .bind(&mut w.locations);
                             b.spacer();
                         });
-                    b.stack().fill().children(|b| {
-                        b.list(listing)
-                            .columns(cols)
-                            .header(true)
-                            .fill()
-                            .multi_select()
-                            .on_select(|_| Msg::Select)
-                            .on_activate(Msg::Activate)
-                            .on_context_menu(Msg::Context)
-                            .on_header_click(Msg::Header)
-                            .bind(&mut w.list);
-                        // Empty / error state, over the list (labels let clicks through).
+                    for (side, pane) in w.panes.iter_mut().enumerate() {
+                        let right = side == 1;
+                        if right {
+                            b.canvas(Color::TRANSPARENT)
+                                .width(DIVIDER_W)
+                                .align(Align::Stretch)
+                                .cursor(CursorShape::ResizeH)
+                                .tooltip("Drag to resize panes")
+                                .visible(false)
+                                .on_event(Msg::Divider)
+                                .bind(&mut w.divider);
+                        }
                         b.column()
                             .fill()
-                            .insets(Insets::new(24, 30, 24, 24))
-                            .spacing(8)
-                            .justify(Justify::Center)
-                            .align_items(Align::Center)
-                            .visible(false)
-                            .bind(&mut w.empty)
+                            .visible(!right)
+                            .bind(&mut pane.container)
                             .children(|b| {
-                                b.icon(Icon::Folder, 44)
-                                    .tone(Tone::Dim)
-                                    .bind(&mut w.empty_icon);
-                                b.heading("This folder is empty").bind(&mut w.empty_title);
-                                b.label("")
-                                    .dim()
-                                    .text_align(TextAlign::Center)
-                                    .max_lines(3)
-                                    .bind(&mut w.empty_detail);
+                                b.button("/")
+                                    .flat()
+                                    .visible(false)
+                                    .on_click(Msg::PaneFocus(right))
+                                    .bind(&mut pane.heading);
+                                let listing = Listing::new(clock);
+                                let cols = listing.columns();
+                                b.stack().fill().children(|b| {
+                                    b.list(listing)
+                                        .columns(cols)
+                                        .header(true)
+                                        .fill()
+                                        .multi_select()
+                                        .on_select(if right {
+                                            |_| Msg::PaneSelect(true)
+                                        } else {
+                                            |_| Msg::PaneSelect(false)
+                                        })
+                                        .on_activate(if right {
+                                            |r| Msg::PaneActivate(true, r)
+                                        } else {
+                                            |r| Msg::PaneActivate(false, r)
+                                        })
+                                        .on_context_menu(if right {
+                                            |r| Msg::PaneContext(true, r)
+                                        } else {
+                                            |r| Msg::PaneContext(false, r)
+                                        })
+                                        .on_header_click(if right {
+                                            |r| Msg::PaneHeader(true, r)
+                                        } else {
+                                            |r| Msg::PaneHeader(false, r)
+                                        })
+                                        .on_row_drop(if right {
+                                            |p| Msg::Drop(true, p)
+                                        } else {
+                                            |p| Msg::Drop(false, p)
+                                        })
+                                        .bind(&mut pane.list);
+                                    // Empty / error state, over the list (labels let clicks through).
+                                    b.column()
+                                        .fill()
+                                        .insets(Insets::new(24, 30, 24, 24))
+                                        .spacing(8)
+                                        .justify(Justify::Center)
+                                        .align_items(Align::Center)
+                                        .visible(false)
+                                        .bind(&mut pane.empty)
+                                        .children(|b| {
+                                            b.icon(Icon::Folder, 44)
+                                                .tone(Tone::Dim)
+                                                .bind(&mut pane.empty_icon);
+                                            b.heading("This folder is empty")
+                                                .bind(&mut pane.empty_title);
+                                            b.label("")
+                                                .dim()
+                                                .text_align(TextAlign::Center)
+                                                .max_lines(3)
+                                                .bind(&mut pane.empty_detail);
+                                        });
+                                });
                             });
-                    });
+                    }
                 });
                 // A long operation in progress.
                 b.row()

@@ -161,6 +161,10 @@ impl Pane {
         } else {
             let entry = &self.entries[cursor - self.parent_row()];
             let path = fs::path::join(&self.path, &entry.name);
+            if entry.is_dir() && entry.name.ends_with(".app") {
+                vibe_rt::bundle::Bundle::load(&path)?.launch()?;
+                return Ok(Some(format!("Opened {}", entry.name)));
+            }
             if !entry.is_dir() {
                 let file = fs::File::open(&path)?;
                 let mut magic = [0; 4];
@@ -172,6 +176,10 @@ impl Pane {
                 }
                 // Desktop apps create their own windows. Other programs get a terminal
                 // session of their own so DN keeps its input stream and pane selection.
+                if path == "/bin/calc" {
+                    vibe_rt::bundle::Bundle::load("/Applications/Calculator.app")?.launch()?;
+                    return Ok(Some(format!("Opened {}", entry.name)));
+                }
                 let apps = vibe_wm::apps::parse(&fs::read_to_string("/etc/apps.conf")?);
                 let desktop = apps
                     .entries
@@ -346,6 +354,15 @@ impl Navigator {
                         Ok(message) => message.unwrap_or_default(),
                         Err(e) => format!("Cannot open selection: {e:?}"),
                     };
+                }
+                Key::Byte(b'o') => {
+                    if let Some(entry) = p.list.focused.and_then(|i| i.checked_sub(p.parent_row())).and_then(|i| p.entries.get(i))
+                        && entry.is_dir() && entry.name.ends_with(".app") {
+                        match Pane::open(fs::path::join(&p.path, &entry.name)) {
+                            Ok(contents) => *p = contents,
+                            Err(e) => self.notice = format!("Cannot browse package: {e:?}"),
+                        }
+                    }
                 }
                 Key::Byte(b't') => self.game = Some(Game::with_seed(now.as_nanos() as u64, now)),
                 Key::Byte(b'q') => return false,

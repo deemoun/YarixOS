@@ -30,6 +30,7 @@
 extern crate alloc;
 
 mod audio;
+mod desktop;
 mod clients;
 mod input;
 mod options;
@@ -142,6 +143,7 @@ struct Compositor {
     /// init's service control, as a launcher holds it (handed on to `services` apps).
     services: Option<Handle>,
     /// Capabilities `apps.conf` grants to launched commands.
+    launcher_was_open: bool,
     grants: Vec<options::Grant>,
     clients: Vec<Client>,
     decoder: input::Decoder,
@@ -261,6 +263,7 @@ fn main() -> i32 {
     };
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
+    eng.set_desktop_links(desktop::links());
     eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
     let t_engine = Instant::now().as_nanos();
     println!(
@@ -298,6 +301,7 @@ fn main() -> i32 {
         timer,
         root,
         services,
+        launcher_was_open: false,
         grants,
         clients: Vec::new(),
         decoder: input::Decoder::default(),
@@ -685,6 +689,12 @@ impl Compositor {
 
     /// Client events, host actions, cursor.
     fn flush_outputs(&mut self, now: u64) {
+        let open = self.eng.launcher_open();
+        if open && !self.launcher_was_open {
+            let (apps, _) = options::load_apps();
+            self.eng.set_apps(apps);
+        }
+        self.launcher_was_open = open;
         while let Some((id, ev)) = self.eng.next_event() {
             if ev.encode(&mut self.enc, &mut self.enc_h).is_err() {
                 continue;
@@ -693,6 +703,7 @@ impl Compositor {
                 c.send(&self.enc);
             }
         }
+        let mut reload_desktop = false;
         while let Some(a) = self.eng.next_action() {
             match a {
                 HostAction::ReleaseBuffer { client, buffer } => {
@@ -709,6 +720,20 @@ impl Compositor {
                         c.dead = true;
                     }
                 }
+                HostAction::RefreshDesktop => reload_desktop = true,
+                HostAction::RemoveShortcut(path) => {
+                    if let Err(e) = vibe_rt::fs::remove_file(&path).and_then(|_| vibe_rt::fs::sync()) {
+                        println!("compositor: cannot remove shortcut: {:?}", e);
+                    }
+                    reload_desktop = true;
+                }
+                HostAction::OpenDesktop(link) => {
+                    let result = match link {
+                        Some(path) => vibe_rt::desktop::read(&path).and_then(|(kind, target)| kind.open(&target)),
+                        None => Command::new("/bin/files").spawn(),
+                    };
+                    if let Err(e) = result { println!("compositor: cannot open desktop shortcut: {:?}", e); }
+                }
                 HostAction::TestSound => audio::preview(),
                 HostAction::SetVolume(value) => {
                     if let Some(root) = &self.root {
@@ -718,7 +743,8 @@ impl Compositor {
                     }
                 }
                 HostAction::Launch { command } => {
-                    let hs = self.grant(&command);
+                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else { &command };
+                    let hs = self.grant(grant);
                     launch(&command, hs)
                 }
                 HostAction::SettingChanged { setting } => {
@@ -750,6 +776,7 @@ impl Compositor {
         if self.clients.iter().any(|c| c.dead) {
             self.reap(now);
         }
+        if reload_desktop { self.eng.set_desktop_links(desktop::links()); }
         if let Some(c) = self.eng.take_cursor() {
             self.upload_cursor(c);
         }
@@ -982,6 +1009,12 @@ impl Compositor {
 /// Starts an app: `command` is a path followed by whitespace-separated arguments; `caps` are
 /// passed as startup handles.
 fn launch(command: &str, caps: Vec<Handle>) {
+    if command.ends_with(".app") {
+        if let Err(e) = vibe_rt::bundle::Bundle::load(command).and_then(|b| b.launch()) {
+            println!("compositor: cannot launch {}: {:?}", command, e);
+        }
+        return;
+    }
     let mut it = command.split_whitespace();
     let Some(path) = it.next() else { return };
     let t = Instant::now().as_nanos();

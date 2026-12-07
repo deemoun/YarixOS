@@ -504,6 +504,7 @@ dependencies = [
  "vibe-abi",
  "vibe-crypto",
  "vibe-http",
+ "vibe-json",
  "vibe-tls",
 ]
 

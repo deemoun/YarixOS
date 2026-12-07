@@ -61,7 +61,19 @@ pub fn load_apps() -> (Vec<AppEntry>, Vec<Grant>) {
             for p in &a.problems {
                 println!("compositor: {}:{}", APPS_CONF, p);
             }
-            (a.entries, a.grants)
+            let mut entries = a.entries;
+            for dir in [vibe_rt::bundle::SYSTEM, vibe_rt::bundle::INSTALLED] {
+                let Ok(items) = vibe_rt::fs::read_dir(dir) else { continue };
+                for item in items.flatten().filter(|item| item.is_dir() && item.name.ends_with(".app")) {
+                    let path = vibe_rt::fs::path::join(dir, &item.name);
+                    if entries.iter().any(|e| e.command == path) { continue; }
+                    if let Ok(bundle) = vibe_rt::bundle::Bundle::load(&path) {
+                        let icon = vibe_ui::Icon::from_name(&bundle.icon).unwrap_or(vibe_ui::Icon::Grid);
+                        entries.push(AppEntry::new(&bundle.name, icon, &path));
+                    }
+                }
+            }
+            (entries, a.grants)
         }
         Err(e) => {
             println!("compositor: no {}: {:?}", APPS_CONF, e);

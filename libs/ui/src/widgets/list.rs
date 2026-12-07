@@ -162,6 +162,8 @@ pub(crate) struct ListView {
     pub sort: Option<(usize, bool)>,
     /// Header titles are clickable (`on_header_click`).
     pub header_clicks: bool,
+    pub row_drag: bool,
+    drag: Option<(Point, usize, bool)>,
     hovered: Option<usize>,
     hovered_header: Option<usize>,
     len: usize,
@@ -187,6 +189,8 @@ impl ListView {
             anchor: None,
             sort: None,
             header_clicks: false,
+            row_drag: false,
+            drag: None,
             hovered: None,
             hovered_header: None,
             len,
@@ -421,6 +425,19 @@ impl ListView {
 
     pub fn event(&mut self, e: &WEvent<'_>, cx: &mut WCx<'_>) -> bool {
         let body = self.body();
+        if matches!(e, WEvent::Down { .. } | WEvent::Focus(false)) {
+            self.drag = None;
+        }
+        if let WEvent::Up { pos, button: MouseButton::Left } = *e
+            && let Some((start, row, deferred)) = self.drag.take() {
+            let moved = (start.x - pos.x).abs().max((start.y - pos.y).abs()) >= cx.t.px(4);
+            if moved && !self.rect.contains(pos) {
+                cx.action(Action::RowDrop(pos));
+            } else if !moved && deferred && row < self.len {
+                self.select_only_notify(row, cx);
+            }
+            return true;
+        }
         if let Some(changed) = self.bar.event(e, body, cx) {
             if changed {
                 self.hovered = None;
@@ -429,7 +446,12 @@ impl ListView {
             return true;
         }
         match *e {
-            WEvent::Move { pos, .. } => {
+            WEvent::Move { pos, captured } => {
+                if captured && self.drag.is_some_and(|(start, _, _)| {
+                    (start.x - pos.x).abs().max((start.y - pos.y).abs()) >= cx.t.px(4)
+                }) {
+                    cx.out.cursor = Some(crate::event::CursorShape::Pointer);
+                }
                 let hh = self.header_at(pos);
                 if hh != self.hovered_header {
                     self.hovered_header = hh;
@@ -452,6 +474,15 @@ impl ListView {
                 true
             }
             WEvent::Down { pos, button, mods, clicks } => {
+                if self.row_drag && button == MouseButton::Left && clicks == 1
+                    && !mods.ctrl && !mods.shift && let Some(row) = self.row_at(cx.t, pos) {
+                    let deferred = self.multi && self.is_selected(row);
+                    self.drag = Some((pos, row, deferred));
+                    if deferred {
+                        cx.action(Action::Select(row));
+                        return true;
+                    }
+                }
                 if button == MouseButton::Left
                     && let Some(k) = self.header_at(pos)
                 {
@@ -646,6 +677,8 @@ impl ListView {
                 self.selected = None;
                 self.anchor = None;
                 self.notify(cx, None);
+            } else if self.row_drag && button == MouseButton::Left {
+                cx.action(Action::Select(usize::MAX));
             }
             if button == MouseButton::Right {
                 cx.action(Action::Context(usize::MAX));

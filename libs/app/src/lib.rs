@@ -241,3 +241,9 @@ pub fn theme(fonts: Fonts, dark: bool) -> Theme {
         Theme::light(fonts)
     }
 }
+
+/// Default layout for newly opened Files windows.
+pub const FILES_LAYOUT_PATH: &str = "/data/etc/files-layout";
+pub fn files_dual_default() -> bool {
+    vibe_rt::fs::read_to_string(FILES_LAYOUT_PATH).is_ok_and(|s| s.trim() == "dual")
+}

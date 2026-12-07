@@ -75,8 +75,10 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod bundle;
 pub mod channel;
 pub mod cli;
+pub mod desktop;
 pub mod display;
 pub mod env;
 pub mod error;

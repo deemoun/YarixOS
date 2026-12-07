@@ -320,6 +320,7 @@ impl Engine {
         let p = self.pointer;
         let hit = self.hit(p);
         let left = button == Button::Left;
+        let previous = self.last_desktop_click.take();
         if self.switcher.open {
             if let Hit::Switcher(Some(k)) = hit {
                 self.switcher.sel = k;
@@ -340,8 +341,27 @@ impl Engine {
             self.close_launcher();
             return;
         }
+        let desktop_item = if hit == Hit::Desktop {
+            (0..self.desktop_tiles.len()).find(|&i| crate::shell::desktop_rect(i, self.screen, &self.look).contains(p))
+        } else { None };
         match hit {
-            Hit::Desktop if button == Button::Right => self.open_menu(MenuAnchor::Desktop(p)),
+            Hit::Desktop if left => {
+                if let Some(i) = desktop_item {
+                    if previous.is_some_and(|(old, t)| old == i && self.now.saturating_sub(t) <= DOUBLE_CLICK_MS) {
+                        let link = (i != 0).then(|| self.desktop_items[i].command.clone());
+                        self.actions.push_back(HostAction::OpenDesktop(link));
+                    } else {
+                        self.last_desktop_click = Some((i, self.now));
+                    }
+                }
+            }
+            Hit::Desktop if button == Button::Right => {
+                let anchor = match desktop_item {
+                    Some(i) if i > 0 => MenuAnchor::Shortcut(p, i),
+                    _ => MenuAnchor::Desktop(p),
+                };
+                self.open_menu(anchor);
+            }
             Hit::Switcher(_) | Hit::Menu(None) | Hit::Launcher(LauncherHit::Inside) | Hit::Desktop => {}
             Hit::Menu(Some(i)) => {
                 if left { self.grab = Grab::Shell(ShellTarget::Menu(i)); }
@@ -655,6 +675,13 @@ impl Engine {
 
     fn menu_activate(&mut self, i: usize) {
         match self.menu.item(i) {
+            Some(MenuItem::RemoveShortcut) => {
+                if let MenuAnchor::Shortcut(_, i) = self.menu.anchor
+                    && let Some(item) = self.desktop_items.get(i) {
+                    self.actions.push_back(HostAction::RemoveShortcut(item.command.clone()));
+                }
+                self.close_menu();
+            }
             Some(MenuItem::TestSound) => { self.close_menu(); self.actions.push_back(HostAction::TestSound); }
             Some(MenuItem::Terminal) => {
                 self.close_menu();
@@ -673,6 +700,10 @@ impl Engine {
             Some(MenuItem::Motion) => {
                 let m = !self.reduce_motion;
                 self.change_setting(vibe_proto::Setting::ReduceMotion(m));
+            }
+            Some(MenuItem::DisplaySettings) => {
+                self.close_menu();
+                self.actions.push_back(HostAction::Launch { command: crate::apps::DISPLAY_SETTINGS.into() });
             }
             Some(MenuItem::Settings) => {
                 self.close_menu();
