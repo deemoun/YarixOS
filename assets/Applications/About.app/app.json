@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.about",
+  "name": "About YarixOS",
+  "entry": "bin/about",
+  "kind": "gui",
+  "icon": "info",
+  "version": "1.0",
+  "functions": "closed"
+}

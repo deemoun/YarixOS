@@ -37,6 +37,7 @@ fn main() -> i32 {
     let home = places::ensure_home();
     vibe_app::run(
         WindowOptions::new("Files", 900, 580)
+            .open_functions()
             .app("Files", Icon::Folder)
             .min_size(480, 320),
         move |ui, cx| app::Files::new(ui, cx, start, home),

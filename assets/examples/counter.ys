@@ -1,0 +1,5 @@
+let counter = launch("Counter").window()
+expect counter.value() == "0"
+counter.click("Add one")
+expect counter.value() == "1"
+expect counter.increment() == "2"

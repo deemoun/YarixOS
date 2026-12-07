@@ -205,6 +205,7 @@ pub(crate) struct Node {
     pub cache: MeasureCache,
     pub hover: Anim,
     pub tooltip: Option<String>,
+    pub script_id: Option<&'static str>,
 }
 
 impl Node {
@@ -223,6 +224,7 @@ impl Node {
             cache: MeasureCache::default(),
             hover: Anim::new(0),
             tooltip: None,
+            script_id: None,
         }
     }
 

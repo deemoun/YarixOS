@@ -59,6 +59,21 @@ pub fn register(name: &[u8]) -> KResult<Arc<Channel>> {
         stale
     };
     drop(stale);
+    if name.starts_with(b"ys.") {
+        // Registering a window wakes clients that subscribed before their window snapshot.
+        let watchers: Vec<_> = REGISTRY
+            .lock()
+            .iter()
+            .filter(|(n, _)| n.starts_with(b"ys-watch."))
+            .map(|(_, ch)| ch.clone())
+            .collect();
+        for ch in watchers {
+            // A full queue already holds a wakeup. Clients rescan after draining it.
+            if let Ok(msg) = Message::new(Vec::new(), Vec::new(), None) {
+                let _ = ch.write(msg);
+            }
+        }
+    }
     Ok(listener)
 }
 

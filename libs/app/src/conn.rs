@@ -45,6 +45,8 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Everything needed to create a window (and, for [`crate::run`], to introduce the app).
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
+    /// Opt this app into desktop scripting. The bundle may further restrict it.
+    pub open_functions: bool,
     /// Window title.
     pub title: String,
     /// Initial content size (decorations are added by the compositor). Window sizes are
@@ -76,6 +78,7 @@ impl WindowOptions {
     /// A resizable normal window of `width × height` content pixels (min 160×100).
     pub fn new(title: &str, width: u32, height: u32) -> WindowOptions {
         WindowOptions {
+            open_functions: false,
             title: String::from(title),
             width,
             height,
@@ -90,6 +93,12 @@ impl WindowOptions {
             app_name: String::from(title),
             icon: None,
         }
+    }
+
+    /// Exposes toolkit and app operations to authorized script clients.
+    pub fn open_functions(mut self) -> Self {
+        self.open_functions = true;
+        self
     }
 
     /// The app's name and icon (taskbar, switcher).

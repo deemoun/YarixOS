@@ -16,6 +16,7 @@ pub struct Bundle {
     root: String,
     settings: String,
     terminal: bool,
+    pub open_functions: bool,
 }
 
 impl Bundle {
@@ -57,7 +58,13 @@ impl Bundle {
         } else {
             fs::path::join(root, "Settings")
         };
+        let open_functions = match json.get("functions").map(|v| v.as_str()) {
+            None | Some(Some("closed")) => false,
+            Some(Some("open")) if !terminal => true,
+            _ => return Err(Error::INVALID),
+        };
         Ok(Self {
+            open_functions,
             name: get("name")?.into(),
             icon: get("icon")?.into(),
             entry: fs::path::join(root, entry),
@@ -76,6 +83,14 @@ impl Bundle {
         command
             .env(SETTINGS_ENV, &self.settings)
             .env("YARIX_APP_ROOT", &self.root)
+            .env(
+                "YARIX_FUNCTIONS",
+                if self.open_functions {
+                    "open"
+                } else {
+                    "closed"
+                },
+            )
             .spawn()
     }
 }

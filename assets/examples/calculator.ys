@@ -1,0 +1,3 @@
+let calc = launch("Calculator")
+expect calc.evaluate("6*7") == "42"
+calc.result()

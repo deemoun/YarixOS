@@ -1,0 +1,9 @@
+# Create /data/notes.txt before running this example.
+let files = launch("Files").window()
+files.go("/data")
+files.item("notes.txt").open()
+let editor = wait window(app: "Editor", title: "notes.txt", timeout: 5s)
+editor.press("Ctrl+End")
+editor.type("\nEdited by YarixScript")
+editor.press("Ctrl+S")
+expect read_text("/data/notes.txt").ends_with("Edited by YarixScript")

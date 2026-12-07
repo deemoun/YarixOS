@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.files",
+  "name": "Files",
+  "entry": "bin/files",
+  "kind": "gui",
+  "icon": "folder",
+  "version": "1.0",
+  "functions": "open"
+}

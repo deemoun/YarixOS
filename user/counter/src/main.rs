@@ -24,7 +24,10 @@ impl Counter {
         ui.build(|b| {
             b.column().fill().padding(16).spacing(12).children(|b| {
                 b.label("0").bind(&mut label);
-                b.button("Add one").default_button().on_click(Msg::Increment);
+                b.button("Add one")
+                    .script_id("increment")
+                    .default_button()
+                    .on_click(Msg::Increment);
             });
         });
         Self { value: 0, label }
@@ -32,6 +35,22 @@ impl Counter {
 }
 
 impl App for Counter {
+    fn script_functions(&self) -> &'static str {
+        "value() -> number\nincrement() -> number"
+    }
+    fn script_call(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        name: &str,
+        arg: &str,
+    ) -> Result<alloc::string::String, &'static str> {
+        match (name, arg) {
+            ("increment", "") => self.update(ui, Msg::Increment),
+            ("value", "") => {}
+            _ => return Err("unknown function or arguments"),
+        }
+        Ok(self.value.to_string())
+    }
     type Msg = Msg;
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
@@ -45,5 +64,10 @@ impl App for Counter {
 }
 
 fn main() -> i32 {
-    run(WindowOptions::new("Counter", 280, 150).app("Counter", Icon::Info), Counter::new)
+    run(
+        WindowOptions::new("Counter", 280, 150)
+            .open_functions()
+            .app("Counter", Icon::Info),
+        Counter::new,
+    )
 }

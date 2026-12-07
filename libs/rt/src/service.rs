@@ -36,7 +36,32 @@ pub fn connect(name: &str) -> Result<Channel> {
     Ok(Channel::from_handle(unsafe { Handle::from_raw(h) }))
 }
 
+/// Subscribes to open-window creation before taking a window snapshot.
+pub fn watch_windows(authority: &Handle) -> Result<Listener> {
+    let h = sys::service_register_with(
+        &alloc::format!("ys-watch.{}", crate::process::pid()),
+        authority.raw(),
+    )?;
+    // SAFETY: registration returned a fresh listener handle.
+    Ok(Listener(Channel::from_handle(unsafe {
+        Handle::from_raw(h)
+    })))
+}
+
+/// Connects to an open app instance with desktop automation authority.
+pub fn script(pid: u64, authority: &Handle) -> Result<Channel> {
+    let h = sys::service_connect_with(&alloc::format!("ys.{pid}"), authority.raw())?;
+    // SAFETY: service_connect_with returned a fresh channel handle.
+    Ok(Channel::from_handle(unsafe { Handle::from_raw(h) }))
+}
+
 impl Listener {
+    /// Waits for a new open window after subscribing with ys-watch.<own pid>.
+    pub fn window_change(&self, deadline: Instant) -> Result<()> {
+        self.0
+            .recv(&mut Vec::new(), &mut Vec::new(), Some(deadline))
+    }
+
     /// Next pending connection without blocking: `(channel, client pid)`.
     pub fn try_accept(&self) -> Result<(Channel, u64)> {
         let mut buf = Vec::new();

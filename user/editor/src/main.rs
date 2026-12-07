@@ -1165,6 +1165,24 @@ fn write_atomic(path: &str, bytes: &[u8]) -> vibe_rt::Result<()> {
 }
 
 impl App for Editor {
+    fn script_functions(&self) -> &'static str {
+        "open(path) -> path\nsave() -> path\ntext() -> text"
+    }
+    fn script_call(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        name: &str,
+        arg: &str,
+    ) -> Result<alloc::string::String, &'static str> {
+        match (name, arg) {
+            ("open", path)
+                if path.starts_with('/') && !self.modified(ui) && self.load(ui, path) => {}
+            ("save", "") if self.save(ui) => {}
+            ("text", "") => return Ok(ui.text(self.area).into()),
+            _ => return Err("operation unavailable or document requires attention"),
+        }
+        Ok(self.doc.path.clone().unwrap_or_default())
+    }
     type Msg = Msg;
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
@@ -1415,6 +1433,7 @@ impl Editor {
 fn main() -> i32 {
     vibe_app::run(
         WindowOptions::new("Editor", 760, 540)
+            .open_functions()
             .min_size(360, 240)
             .app("Editor", Icon::Edit),
         Editor::new,

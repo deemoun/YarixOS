@@ -16,7 +16,8 @@ use vibe_rt::{Error, Result};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SourceId(u32);
 
-/// Handles one loop iteration can wait on besides the compositor channel and the timer.
+/// Upper bound on app watches after reserving the compositor and timer slots. Open
+/// windows additionally reserve slots for their scripting listener and clients.
 pub const MAX_WATCHES: usize = limits::WAIT_MANY_MAX - 2;
 
 struct Watch<M> {
@@ -40,6 +41,7 @@ type SettingsFn<M> = Box<dyn FnMut(&Settings) -> M>;
 
 pub(crate) struct Inner<M> {
     next_id: u32,
+    max_watches: usize,
     watches: Vec<Watch<M>>,
     timers: Vec<Every<M>>,
     pub(crate) now: u64,
@@ -89,10 +91,11 @@ impl<M> Clone for Context<M> {
 }
 
 impl<M: Clone + 'static> Context<M> {
-    pub(crate) fn new(dark: bool, screen: Size, now: u64) -> Context<M> {
+    pub(crate) fn new(dark: bool, screen: Size, now: u64, max_watches: usize) -> Context<M> {
         Context {
             inner: Rc::new(RefCell::new(Inner {
                 next_id: 1,
+                max_watches,
                 watches: Vec::new(),
                 timers: Vec::new(),
                 now,
@@ -121,7 +124,7 @@ impl<M: Clone + 'static> Context<M> {
         f: Box<dyn FnMut(u32) -> M>,
     ) -> Result<SourceId> {
         let mut i = self.inner.borrow_mut();
-        if i.watches.len() >= MAX_WATCHES {
+        if i.watches.len() >= i.max_watches {
             return Err(Error::LIMIT);
         }
         let id = SourceId(i.next_id);

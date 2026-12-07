@@ -288,6 +288,7 @@ impl App for Widgets {
 fn main() -> i32 {
     vibe_app::run(
         WindowOptions::new("Widgets", 720, 520)
+            .open_functions()
             .app("Widgets", Icon::Grid)
             .min_size(420, 320),
         Widgets::new,

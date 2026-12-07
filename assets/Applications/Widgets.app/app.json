@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.widgets",
+  "name": "Widgets",
+  "entry": "bin/widgets",
+  "kind": "gui",
+  "icon": "grid",
+  "version": "1.0",
+  "functions": "open"
+}

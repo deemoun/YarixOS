@@ -187,13 +187,44 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
             return Err("userland build failed".into());
         }
         let bin_dir = root.join("target").join(USER_TARGET).join(profile);
+        let mut bundle_bins = Vec::new();
+        for item in
+            std::fs::read_dir(root.join("assets/Applications")).map_err(|e| e.to_string())?
+        {
+            let dir = item.map_err(|e| e.to_string())?.path();
+            if dir.extension().is_none_or(|ext| ext != "app") {
+                continue;
+            }
+            let bytes = std::fs::read(dir.join("app.json")).map_err(|e| e.to_string())?;
+            let manifest = vibe_json::parse(&bytes)
+                .map_err(|_| format!("invalid manifest in {}", dir.display()))?;
+            let entry = manifest
+                .get("entry")
+                .and_then(|e| e.as_str())
+                .ok_or("missing bundle entry")?;
+            if let Some(binary) = entry
+                .strip_prefix("bin/")
+                .filter(|b| progs.iter().any(|p| p == b))
+            {
+                let name = dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or("invalid bundle path")?;
+                bundle_bins.push((binary.to_owned(), format!("Applications/{name}/{entry}")));
+            }
+        }
         let mut sizes = Vec::new();
         for p in &progs {
             let elf = std::fs::read(bin_dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
             let stripped = strip_elf(&elf).map_err(|e| format!("{p}: {e}"))?;
             sizes.push(format!("{p} {} KiB", stripped.len().div_ceil(1024)));
-            if p == "calc" {
-                files.push(("Applications/Calculator.app/bin/calc".into(), stripped.clone()));
+            if p == "ys" {
+                files.push(("bin/yarixscript".into(), stripped.clone()));
+            }
+            for (binary, dest) in &bundle_bins {
+                if binary == p {
+                    files.push((dest.clone(), stripped.clone()));
+                }
             }
             files.push((format!("bin/{p}"), stripped));
         }

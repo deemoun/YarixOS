@@ -244,11 +244,15 @@ pub fn channel_read(
 }
 
 pub fn service_register(name: &str) -> Result<u32> {
+    service_register_with(name, 0)
+}
+
+pub fn service_register_with(name: &str, resource: u32) -> Result<u32> {
     ret(raw(
         sys::SERVICE_REGISTER,
         name.as_ptr() as u64,
         name.len() as u64,
-        0,
+        resource as u64,
         0,
         0,
         0,
@@ -257,11 +261,15 @@ pub fn service_register(name: &str) -> Result<u32> {
 }
 
 pub fn service_connect(name: &str) -> Result<u32> {
+    service_connect_with(name, 0)
+}
+
+pub fn service_connect_with(name: &str, resource: u32) -> Result<u32> {
     ret(raw(
         sys::SERVICE_CONNECT,
         name.as_ptr() as u64,
         name.len() as u64,
-        0,
+        resource as u64,
         0,
         0,
         0,

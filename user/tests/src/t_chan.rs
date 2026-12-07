@@ -408,6 +408,14 @@ fn echo() {
 }
 
 fn services() {
+    let pid = vibe_rt::process::pid();
+    check_eq!(service::register("ys.0").err(), Some(Error::ACCESS));
+    let listener = service::register(&alloc::format!("ys.{pid}")).unwrap();
+    if let Some(reduced) = crate::t_polish::resource() {
+        check_eq!(service::script(pid, reduced).err(), Some(Error::ACCESS));
+        check_eq!(service::watch_windows(reduced).err(), Some(Error::ACCESS));
+    }
+    drop(listener);
     let (ready, theirs) = Channel::create().unwrap();
     let p = crate::child("server", &["test.echo"], vec![theirs.into_handle()], None);
     let mut buf = Vec::new();

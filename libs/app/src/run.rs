@@ -83,6 +83,7 @@ struct Looper<M> {
     conn: Connection,
     win: Window,
     cx: Context<M>,
+    automation: Option<crate::automation::Server>,
     timer: Timer,
     items: Vec<WaitItem>,
     msgs: Vec<M>,
@@ -166,7 +167,18 @@ where
     let _ = conn.fetch_settings()?;
     let k = conn.scale;
     let win = conn.create_window(&physical(opts, k))?;
-    let cx = Context::new(conn.dark, conn.screen, start_ms);
+    let automation = crate::automation::Server::open(opts);
+    let reserved = if automation.is_some() {
+        1 + crate::automation::MAX_CLIENTS
+    } else {
+        0
+    };
+    let cx = Context::new(
+        conn.dark,
+        conn.screen,
+        start_ms,
+        crate::MAX_WATCHES - reserved,
+    );
     {
         let mut i = cx.inner.borrow_mut();
         i.settings = conn.settings.clone();
@@ -182,6 +194,7 @@ where
         conn,
         win,
         cx,
+        automation,
         timer: Timer::create()?,
         items: Vec::with_capacity(8),
         msgs: Vec::new(),
@@ -238,6 +251,12 @@ where
         if !ui.needs_paint() {
             // That input changed nothing on screen: it has no latency to measure.
             l.input_at = None;
+        }
+        if l.automation
+            .as_mut()
+            .is_some_and(|s| s.service(&mut ui, &mut app, now, l.cx.focused()))
+        {
+            continue; // Apply dispatched actions (including title and close) before waiting.
         }
         l.wait(&ui, now)?;
         // Watched handles.
@@ -357,7 +376,12 @@ impl<M: Clone + 'static> Looper<M> {
         }
         for r in ui.take_requests() {
             match r {
-                UReq::SetTitle(t) => self.win.set_title(&mut self.conn, &t)?,
+                UReq::SetTitle(t) => {
+                    self.win.set_title(&mut self.conn, &t)?;
+                    if let Some(s) = &mut self.automation {
+                        s.title = t;
+                    }
+                }
                 UReq::SetCursor(s) => self.conn.send(&PReq::SetCursor {
                     window: id,
                     shape: proto_cursor(s),
@@ -406,6 +430,9 @@ impl<M: Clone + 'static> Looper<M> {
         ));
         self.items.push(wait_item(&self.timer, signals::SIGNALED));
         self.cx.wait_items(&mut self.items);
+        if let Some(s) = &self.automation {
+            s.watch(&mut self.items);
+        }
         match wait_many(&mut self.items, None) {
             Ok(_) => Ok(()),
             Err(Error::BAD_HANDLE) | Err(Error::WRONG_TYPE) | Err(Error::ACCESS) => {

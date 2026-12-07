@@ -76,8 +76,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::CHANNEL_CREATE => channel_create(a[0], a[1]),
         sys::CHANNEL_WRITE => channel_write(hv(a[0])?, a[1], a[2], a[3], a[4]),
         sys::CHANNEL_READ => channel_read(hv(a[0])?, a[1], a[2], a[3], a[4], a[5]),
-        sys::SERVICE_REGISTER => service_register(a[0], a[1]),
-        sys::SERVICE_CONNECT => service_connect(a[0], a[1]),
+        sys::SERVICE_REGISTER => service_register(a[0], a[1], a[2]),
+        sys::SERVICE_CONNECT => service_connect(a[0], a[1], a[2]),
         sys::FUTEX_WAIT => futex_wait(a[0], a[1], a[2]),
         sys::FUTEX_WAKE => futex_wake(a[0], a[1]),
         sys::TIMER_CREATE => timer_create(),
@@ -597,21 +597,36 @@ fn service_name(ptr: u64, len: u64) -> KResult<Vec<u8>> {
     copy_vec_from_user(usize_arg(ptr), len, limits::SERVICE_NAME_MAX)
 }
 
-fn service_register(ptr: u64, len: u64) -> SysResult {
+fn service_register(ptr: u64, len: u64, authority: u64) -> SysResult {
     let name = service_name(ptr, len)?;
     let p = proc::current();
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
     }
+    if name.starts_with(b"ys-watch.") {
+        p.get::<Resource>(hv(authority)?, rights::AUTOMATE)?;
+    }
+    if name.starts_with(b"ys-watch.") && name != alloc::format!("ys-watch.{}", p.pid()).as_bytes() {
+        return Err(Error::ACCESS);
+    }
+    if name.starts_with(b"ys.") && name != alloc::format!("ys.{}", p.pid()).as_bytes() {
+        return Err(Error::ACCESS);
+    }
     let l = service::register(&name)?;
     add(&p, l, service::LISTENER_RIGHTS)
 }
 
-fn service_connect(ptr: u64, len: u64) -> SysResult {
+fn service_connect(ptr: u64, len: u64, authority: u64) -> SysResult {
     let name = service_name(ptr, len)?;
     let p = proc::current();
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
+    }
+    if name.starts_with(b"ys-watch.") {
+        return Err(Error::ACCESS);
+    }
+    if name.starts_with(b"ys.") {
+        p.get::<Resource>(hv(authority)?, rights::AUTOMATE)?;
     }
     let c = service::connect(&name, p.pid())?;
     add(&p, c, service::CHANNEL_RIGHTS)

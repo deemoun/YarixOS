@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.editor",
+  "name": "Editor",
+  "entry": "bin/editor",
+  "kind": "gui",
+  "icon": "edit",
+  "version": "1.0",
+  "functions": "open"
+}

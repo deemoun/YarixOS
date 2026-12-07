@@ -157,7 +157,8 @@ userspace).
   one (init) powers off (`MANAGE`), opens any process by pid (`OPEN_PROCESS`, `PROCESS_OPEN`),
   reconfigures the network (`NET_ADMIN`, `NET_CONFIGURE`) and uses the secret store (`SECRETS`, never implied
   by `MANAGE`); duplicates carry a subset of those rights. init gives the session the root, the serial
-  console shell the root minus `SECRETS`, `/bin/tests` everything but `MANAGE` and `POWER`.
+  console shell a resource with `MANAGE`, `OPEN_PROCESS`, `NET_ADMIN` and `AUTOMATE`,
+  and `/bin/tests` a resource without `MANAGE`, `POWER` or `AUTOMATE`.
 - **Syscalls**: `svc #0`, number in `x8`, arguments in `x0..x5`, result in `x0` (negative = `-errno`).
   Numbers and structs live in `libs/abi` and nowhere else.
 - **Filesystem**: read-only system image at `/` (loaded by QEMU `-initrd`, files mapped zero-copy) and the
@@ -251,6 +252,25 @@ userspace).
   integer pixels and text/icons are rasterized at the scaled size. The wire protocol and the compositor are
   physical; custom canvases scale their own lengths with `CanvasDraw::px`. At 100 % output is unchanged.
 
+## YarixScript
+
+`ys` and `yarixscript` run line-oriented `.ys` scripts. The shell passes a reduced
+`AUTOMATE` resource when launching either system interpreter. The kernel reserves
+`ys.<pid>` for registration by that process and checks the capability on connect.
+A `ys-watch.<pid>` listener requires the same authority and reports new endpoints.
+Subscribe before taking the process snapshot. Window and widget waits use handle
+signals and monotonic deadlines. A script launched from the desktop Terminal or
+serial console can target any open instance in the guest by PID.
+
+App bundles declare `"functions": "open"` or `"closed"` in `app.json`. Omission means
+closed. Native apps opt in with `WindowOptions::open_functions()`. The toolkit serves
+requests on its UI thread, provides generational widget selectors, and routes input
+through `Ui::dispatch`. Declare durable selectors with `WidgetRef::script_id` and
+app-specific operations with `App::script_functions` and `App::script_call`.
+Calculator, Counter, Editor, Files and Widgets are open. About is closed. The interpreter
+discovers the application's main toolkit window and its in-window dialogs.
+Run `python3 xtask/tests/yarixscript.py` for the multi-window QEMU regression.
+
 ## Command line
 
 - **Streams**: a command-line program gets startup handles 0 = input and 1 = output (byte streams: a
@@ -286,7 +306,7 @@ userspace).
   It inspects up to 4 KiB of content. A failed operand writes a diagnostic to stderr,
   sets exit status 1 and leaves later operands to run. Power controls are shell builtins:
   `shutdown`, `shutdown now` and `poweroff` power off the guest, and `reboot` resets it.
-  The desktop Terminal launcher grants its default shell a power-only resource (`POWER`).
+  The desktop Terminal launcher grants its default shell `POWER` and `AUTOMATE`.
   The serial console retains power control through `MANAGE`.
 - `file --run [--] PATH` identifies an open file and transfers that same handle to a
   headless handler process. Text is copied verbatim, directories produce one entry name

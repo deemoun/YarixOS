@@ -201,6 +201,7 @@ pub mod convert;
 pub mod dialogs;
 pub mod format;
 mod run;
+mod automation;
 
 pub use conn::{Connection, Window, WindowOptions};
 pub use context::{Context, MAX_WATCHES, SourceId};

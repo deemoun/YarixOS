@@ -359,6 +359,12 @@ impl<'a, M: Clone + 'static, K> WidgetRef<'a, M, K> {
         self.ui.core.nodes[self.node as usize].tooltip = Some(String::from(text));
         self
     }
+
+    /// A stable YarixScript selector, addressed as @name across widget rebuilds.
+    pub fn script_id(self, name: &'static str) -> Self {
+        self.ui.core.nodes[self.node as usize].script_id = Some(name);
+        self
+    }
 }
 
 // --- containers -------------------------------------------------------------------------------

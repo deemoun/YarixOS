@@ -4,5 +4,6 @@
   "entry": "bin/calc",
   "kind": "gui",
   "icon": "calculator",
-  "version": "1.0"
+  "version": "1.0",
+  "functions": "open"
 }

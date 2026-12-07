@@ -1118,6 +1118,7 @@ impl Shell {
             }
             let name = &st.argv[0];
             let job = Launch {
+                resource: self.root.as_ref(),
                 args: if st.builtin {
                     &st.argv[..]
                 } else {
@@ -1226,6 +1227,7 @@ enum Fail {
 
 /// One program to start: what it gets besides its path.
 struct Launch<'a> {
+    resource: Option<&'a Handle>,
     args: &'a [String],
     assigns: &'a [(String, String)],
     input: &'a Handle,
@@ -1256,6 +1258,13 @@ impl Launch<'_> {
             let _ = c.send(Notice::WinSize(ws));
             cmd = cmd.handle(h);
             ctl = Some(c);
+        }
+        if matches!(prog, "/bin/ys" | "/bin/yarixscript")
+            && let Some(h) = self
+                .resource
+                .and_then(|r| r.duplicate(rights::BASIC | rights::AUTOMATE).ok())
+        {
+            cmd = cmd.handle(h);
         }
         if let Some(e) = self.err {
             cmd = cmd.stderr(e.duplicate(rights::SAME)?);

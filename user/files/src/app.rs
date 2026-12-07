@@ -2246,6 +2246,41 @@ fn sniff(path: &str) -> Option<Sniffed> {
 }
 
 impl App for Files {
+    fn script_item(&self, ui: &Ui<Msg>, name: &str) -> bool {
+        self.model(ui).row_of(name).is_some()
+    }
+    fn script_functions(&self) -> &'static str {
+        "cwd() -> path\ngo(path) -> void\nopen(item) -> void\nselect(item) -> void"
+    }
+    fn script_call(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        name: &str,
+        arg: &str,
+    ) -> Result<alloc::string::String, &'static str> {
+        match (name, arg) {
+            ("go", path)
+                if path.starts_with('/') && fs::metadata(path).is_ok_and(|m| m.is_dir()) =>
+            {
+                self.go(ui, path.into(), true, Vec::new());
+            }
+            ("cwd", "") => return Ok(self.pane.cwd.clone()),
+            ("open" | "select", item) => {
+                let model = self.model(ui);
+                let entry = model
+                    .row_of(item)
+                    .and_then(|r| model.get(r))
+                    .ok_or("item absent")?;
+                if name == "open" {
+                    self.open(ui, item, entry.ty, false)
+                } else {
+                    self.select_names(ui, &[item.into()])
+                }
+            }
+            _ => return Err("unknown function or arguments"),
+        }
+        Ok(alloc::string::String::new())
+    }
     type Msg = Msg;
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {

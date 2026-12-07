@@ -1054,6 +1054,31 @@ fn paint_backspace(d: &mut CanvasDraw<'_>, r: Rect, size: f32, color: Color, min
 }
 
 impl App for Calc {
+    fn script_functions(&self) -> &'static str {
+        "evaluate(expression) -> text\nresult() -> text"
+    }
+    fn script_call(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        name: &str,
+        arg: &str,
+    ) -> Result<alloc::string::String, &'static str> {
+        match (name, arg) {
+            ("result", "") => Ok(self.copy_text()),
+            ("evaluate", expr) => {
+                if expr.chars().count() > 256 {
+                    return Err("expression too long");
+                }
+                evaluate(expr, self.ans, self.angle).map_err(|_| "invalid expression")?;
+                self.clear();
+                self.insert(expr);
+                self.equals(ui);
+                self.changed(ui);
+                Ok(self.copy_text())
+            }
+            _ => Err("unknown function or arguments"),
+        }
+    }
     type Msg = Msg;
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
@@ -1181,6 +1206,7 @@ impl Calc {
 fn main() -> i32 {
     vibe_app::run(
         WindowOptions::new("Calculator", 620, 470)
+            .open_functions()
             .app("Calculator", Icon::Calculator)
             .min_size(300, 400),
         Calc::new,

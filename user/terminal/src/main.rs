@@ -688,7 +688,11 @@ fn main() -> i32 {
         use vibe_rt::start;
         (0..start::startup_handle_count())
             .find(|&i| start::startup_handle_type(i) == Some(obj::RESOURCE)
-                && start::startup_handle_rights(i) == Some(rights::BASIC | rights::POWER))
+                && start::startup_handle_rights(i).is_some_and(|r| {
+                    let grants = r & !rights::BASIC;
+                    r & rights::BASIC == rights::BASIC && grants != 0
+                        && grants & !(rights::POWER | rights::AUTOMATE) == 0
+                }))
             .and_then(start::take_startup_handle)
     } else {
         vibe_rt::secret::take_for_launch()

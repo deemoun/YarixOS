@@ -182,6 +182,47 @@ Open **Applications** in the Files sidebar and double-click **Calculator.app**. 
 
 Calculator remembers Standard or Scientific mode. The built-in bundle is read-only and uses `/data/AppSettings/com.yarixos.calculator/`. Copy the bundle into **Installed Apps** (`/data/Applications/`) or another writable folder for a portable copy with its own `Settings/`. Copies start with the settings present inside the folder you copy. The launcher discovers installed bundles when opened. The existing `/bin/calc` command opens the built-in Calculator.
 
+### YarixScript desktop automation
+
+Open Terminal in YarixOS and try:
+
+```sh
+ys apps
+ys /examples/counter.ys
+ys inspect Counter
+ys windows
+ys call Counter increment
+```
+
+`ys apps` lists bundle policies. Calculator, Counter, Editor, Files and Widgets expose functions. About is closed. Terminal, Settings and System Monitor also keep their UI private. Use `ys inspect --focused` from the serial console to inspect the active open window, or pass a PID from `ys windows` when two instances share a name.
+
+A script can launch an instance, inspect its widgets, use keyboard shortcuts, invoke a published function, and check its result. This script runs as `ys FILE.ys` or `yarixscript FILE.ys`:
+
+```text
+let counter = launch("Counter").window()
+let add_button = "@increment"
+counter.click(add_button)
+expect counter.value() == "1"
+
+let calc = launch("Calculator")
+expect calc.evaluate("6*7") == "42"
+```
+
+For a cross-app example, create a scratch document with `echo hello > /data/notes.txt`, then run `ys /examples/edit-note.ys`. Files opens the document, the script waits for its Editor window, types a line, saves it, and checks the bytes on disk.
+
+| Script operation | Behavior |
+| --- | --- |
+| `launch("Files")` | Launch the system bundle and return its instance. An absolute bundle path selects an installed copy. |
+| `wait window(app: "Editor", title: "notes.txt", timeout: 5s)` | Match an open app and title substring. An ambiguous match reports an error. |
+| `w.inspect()`, `w.title()` | Read the published signatures, visible widgets, or window title. |
+| `w.wait(selector)`, `w.click(selector)` | Wait for a widget or click its visible center. Use its label, tooltip, `@script_id`, or instance-local `#index.generation`. |
+| `w.read(selector)`, `w.state(selector)` | Read widget text, a checkbox or slider value, selected choice, or list selection. |
+| `w.press("Ctrl+S")`, `w.type("hello")`, `w.click_at(20, 30)` | Send input through the target toolkit window. Coordinates are physical pixels relative to its content. |
+| `w.close()` | Request a normal close, including any unsaved-changes dialog. |
+| `expect read_text(path).ends_with("hello")` | Check a UTF-8 file. A failed expectation or action reports its source line and exits with status 1. |
+
+For app authors, set `"functions": "open"` in the bundle's `app.json` and add `.open_functions()` to its `WindowOptions`. Standard widgets then support inspection and input. Use `.script_id("name")` on a widget to give scripts a selector that survives layout changes. Implement `App::script_functions` and `App::script_call` for operations on app data. The desktop Terminal and serial console supply the interpreter's automation capability. Scripts work in a headless QEMU guest with the compositor running.
+
 ### Dual-pane Files
 
 Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.

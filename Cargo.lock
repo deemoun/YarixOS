@@ -648,6 +648,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ys"
+version = "0.1.0"
+dependencies = [
+ "vibe-json",
+ "vibe-rt",
+]
+
+[[package]]
 name = "zcat"
 version = "0.1.0"
 dependencies = [

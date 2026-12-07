@@ -50,6 +50,23 @@ pub(crate) enum Handler<M> {
 pub trait App {
     /// The app's message type (usually an `enum`).
     type Msg: Clone + 'static;
+    /// Discoverable application functions, one signature per line.
+    fn script_functions(&self) -> &'static str {
+        ""
+    }
+    /// Whether an application item exists in the active view.
+    fn script_item(&self, _ui: &Ui<Self::Msg>, _name: &str) -> bool {
+        false
+    }
+    /// Invokes an application-defined function in the UI thread.
+    fn script_call(
+        &mut self,
+        _ui: &mut Ui<Self::Msg>,
+        _name: &str,
+        _arg: &str,
+    ) -> Result<String, &'static str> {
+        Err("unknown function")
+    }
     /// Handles one message; may read and change widgets through `ui`.
     fn update(&mut self, ui: &mut Ui<Self::Msg>, msg: Self::Msg);
 }

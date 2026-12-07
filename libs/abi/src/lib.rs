@@ -132,9 +132,12 @@ pub mod sys {
     /// pid, LE) and one handle (the server end of the new channel). Closing the listener
     /// unregisters the name. Errors: `ALREADY_EXISTS`, `INVALID` (name: 1..=
     /// `limits::SERVICE_NAME_MAX` bytes of `[a-zA-Z0-9._-]`).
+    /// Registering `ys-watch.<own pid>` with an `AUTOMATE` resource in x2 subscribes the
+    /// listener to empty notifications on open-window registration.
     pub const SERVICE_REGISTER: u64 = 35;
-    /// `service_connect(name, len) -> channel_h`. Connects to a registered service. Errors:
-    /// `NOT_FOUND`, `SHOULD_WAIT` (listener backlog full).
+    /// `service_connect(name, len, resource=0) -> channel_h`. The reserved `ys.<pid>`
+    /// endpoint requires a resource with `AUTOMATE` and only that PID may register it.
+    /// Errors include `NOT_FOUND`, `ACCESS` and `SHOULD_WAIT` (listener backlog full).
     pub const SERVICE_CONNECT: u64 = 36;
 
     // ---- futex ------------------------------------------------------------------------------
@@ -595,6 +598,8 @@ pub mod rights {
     pub const SECRETS: u32 = 1 << 10;
     /// On a resource: power off or reboot.
     pub const POWER: u32 = 1 << 11;
+    /// Connect to the scripting endpoint of an open app.
+    pub const AUTOMATE: u32 = 1 << 12;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;

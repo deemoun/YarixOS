@@ -981,6 +981,9 @@ impl Compositor {
         if g.caps & options::caps::POWER != 0 {
             r |= rights::POWER;
         }
+        if g.caps & options::caps::AUTOMATE != 0 {
+            r |= rights::AUTOMATE;
+        }
         if r != 0
             && let Some(h) = self
                 .root

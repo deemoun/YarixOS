@@ -325,6 +325,7 @@ mod render;
 mod rows;
 pub mod textlayout;
 mod theme;
+mod automation;
 mod ui;
 mod widgets;
 

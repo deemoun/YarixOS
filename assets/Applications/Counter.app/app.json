@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.counter",
+  "name": "Counter",
+  "entry": "bin/counter",
+  "kind": "gui",
+  "icon": "info",
+  "version": "1.0",
+  "functions": "open"
+}

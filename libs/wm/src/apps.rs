@@ -35,12 +35,16 @@ pub mod caps {
     /// May power off or reboot the guest.
     pub const POWER: u32 = 16;
 
+    /// May automate open desktop apps.
+    pub const AUTOMATE: u32 = 32;
+
     /// The flag of a capability name.
     pub fn from_name(name: &str) -> Option<u32> {
         match name {
             "process" => Some(PROCESS),
             "network" => Some(NETWORK),
             "services" => Some(SERVICES),
+            "automate" => Some(AUTOMATE),
             "power" => Some(POWER),
             "secrets" => Some(SECRETS),
             _ => None,
@@ -172,7 +176,10 @@ mod tests {
             .collect();
         // Exactly the Agent entry, and nothing else rides along with it.
         assert_eq!(with, [("/bin/terminal /bin/agent", caps::SECRETS)]);
-        assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal"), caps::POWER);
+        assert_eq!(
+            Apps::caps_of(&a.grants, "/bin/terminal"),
+            caps::POWER | caps::AUTOMATE
+        );
         assert_eq!(Apps::caps_of(&a.grants, "/bin/agent"), 0);
         assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/agent "), 0);
         assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/sh"), 0);
