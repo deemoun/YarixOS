@@ -38,6 +38,20 @@ const CHANNEL_RIGHTS: u32 = rights::BASIC | rights::READ | rights::WRITE;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
+        sys::AUDIO_PLAY => {
+            let len = usize_arg(a[1]);
+            if len == 0 || !len.is_multiple_of(4) { return Err(Error::INVALID); }
+            let pcm = copy_vec_from_user(usize_arg(a[0]), len, 48000 * 4)?;
+            crate::drivers::virtio::sound::play(&pcm)?;
+            Ok(0)
+        }
+        sys::AUDIO_VOLUME => crate::drivers::virtio::sound::volume().map(u64::from),
+        sys::AUDIO_SET_VOLUME => {
+            proc::current().get::<Resource>(hv(a[0])?, rights::MANAGE)?;
+            if a[1] > 100 { return Err(Error::INVALID); }
+            crate::drivers::virtio::sound::set_volume(a[1] as u8);
+            Ok(0)
+        }
         sys::NOP => Ok(0),
         sys::DEBUG_WRITE => debug_write(a[0], a[1]),
         sys::CLOCK_GET => Ok(time::now_ns()),

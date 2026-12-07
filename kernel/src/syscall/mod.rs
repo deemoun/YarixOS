@@ -112,6 +112,9 @@ pub fn name(nr: u64) -> &'static str {
         sys::NET_CONFIGURE => "net_configure",
         sys::NET_SOCKETS => "net_sockets",
         sys::NET_WATCH => "net_watch",
+        sys::AUDIO_PLAY => "audio_play",
+        sys::AUDIO_VOLUME => "audio_volume",
+        sys::AUDIO_SET_VOLUME => "audio_set_volume",
         sys::RANDOM => "random",
         _ => "?",
     }

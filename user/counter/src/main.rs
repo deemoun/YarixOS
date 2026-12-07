@@ -1,0 +1,49 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::string::ToString;
+use yarix_sdk::prelude::*;
+
+yarix_sdk::entry!(main);
+
+#[derive(Clone)]
+enum Msg {
+    Increment,
+}
+
+struct Counter {
+    value: u32,
+    label: WidgetId,
+}
+
+impl Counter {
+    fn new(ui: &mut Ui<Msg>, _: &Context<Msg>) -> Self {
+        let mut label = WidgetId::NONE;
+        ui.build(|b| {
+            b.column().fill().padding(16).spacing(12).children(|b| {
+                b.label("0").bind(&mut label);
+                b.button("Add one").default_button().on_click(Msg::Increment);
+            });
+        });
+        Self { value: 0, label }
+    }
+}
+
+impl App for Counter {
+    type Msg = Msg;
+
+    fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
+        match msg {
+            Msg::Increment => {
+                self.value = self.value.saturating_add(1);
+                ui.set_text(self.label, &self.value.to_string());
+            }
+        }
+    }
+}
+
+fn main() -> i32 {
+    run(WindowOptions::new("Counter", 280, 150).app("Counter", Icon::Info), Counter::new)
+}

@@ -31,6 +31,17 @@ pub fn syscall(n: u64, a: [u64; 6]) -> i64 {
     raw(n, a[0], a[1], a[2], a[3], a[4], a[5])
 }
 
+/// Plays a short clip of interleaved stereo samples at 48 kHz, waiting for completion.
+pub fn audio_play(samples: &[i16]) -> Result<()> {
+    ret(raw(sys::AUDIO_PLAY, samples.as_ptr() as u64, core::mem::size_of_val(samples) as u64, 0, 0, 0, 0)).map(|_| ())
+}
+pub fn audio_volume() -> Result<u8> {
+    ret(raw(sys::AUDIO_VOLUME, 0, 0, 0, 0, 0, 0)).map(|v| v as u8)
+}
+pub fn audio_set_volume(root: u32, value: u8) -> Result<()> {
+    ret(raw(sys::AUDIO_SET_VOLUME, root as u64, value as u64, 0, 0, 0, 0)).map(|_| ())
+}
+
 pub fn nop() -> i64 {
     raw(sys::NOP, 0, 0, 0, 0, 0, 0)
 }

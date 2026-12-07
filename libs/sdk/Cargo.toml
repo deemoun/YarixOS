@@ -1,0 +1,9 @@
+[package]
+name = "yarix-sdk"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vibe-app.workspace = true
+vibe-ui.workspace = true
+vibe-rt.workspace = true

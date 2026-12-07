@@ -29,6 +29,7 @@
 
 extern crate alloc;
 
+mod audio;
 mod clients;
 mod input;
 mod options;
@@ -259,7 +260,8 @@ fn main() -> i32 {
         ..Config::default()
     };
     let napps = cfg.apps.len();
-    let eng = Engine::new(cfg, fonts);
+    let mut eng = Engine::new(cfg, fonts);
+    eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
     let t_engine = Instant::now().as_nanos();
     println!(
         "compositor: {}x{}, {} apps, layout {}, {} theme, tz {:+} min, scale {} %{}{}{} (setup {} us, engine {} us)",
@@ -705,6 +707,14 @@ impl Compositor {
                             client.0, c.pid
                         );
                         c.dead = true;
+                    }
+                }
+                HostAction::TestSound => audio::preview(),
+                HostAction::SetVolume(value) => {
+                    if let Some(root) = &self.root {
+                        if let Err(e) = vibe_rt::sys::audio_set_volume(root.raw(), value) {
+                            println!("compositor: volume: {:?}", e);
+                        }
                     }
                 }
                 HostAction::Launch { command } => {

@@ -560,3 +560,26 @@ fn desktop_context_menu_clamps_dismisses_and_launches_terminal_once() {
     assert!(!r.eng.menu_open());
     assert!(matches!(r.actions.as_slice(), [HostAction::Launch { command }] if command == "/bin/terminal"));
 }
+
+#[test]
+fn speaker_drag_changes_volume_and_context_item_plays_preview() {
+    let mut r = Raw::new();
+    r.eng.set_audio_volume(Some(65));
+    // 1280x800 desktop at 100%: start inside the speaker and drag beyond its track.
+    r.move_to(980, 768);
+    r.button(true);
+    r.move_to(750, 768);
+    r.move_to(1100, 768);
+    r.button(false);
+    assert!(r.actions.iter().any(|a| matches!(a, HostAction::SetVolume(0))));
+    assert!(matches!(r.actions.last(), Some(HostAction::SetVolume(100))));
+    r.actions.clear();
+    r.move_to(990, 768);
+    for pressed in [true, false] {
+        r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+    }
+    assert!(r.eng.menu_open());
+    r.click(845, 713);
+    assert!(matches!(r.actions.as_slice(), [HostAction::TestSound]));
+    assert!(!r.eng.menu_open());
+}

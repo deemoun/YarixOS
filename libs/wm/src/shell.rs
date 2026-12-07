@@ -158,11 +158,13 @@ pub(crate) enum PanelHit {
     Task(u32),
     Layout,
     Status,
+    Volume,
     Clock,
     Power,
 }
 
 pub(crate) struct Panel {
+    pub volume: Option<u8>,
     pub rect: Rect,
     pub cache: Surface<'static>,
     /// The whole cache must be re-rendered.
@@ -181,7 +183,7 @@ const P_BTN: i32 = 38;
 
 impl Panel {
     pub fn new(screen: Size, s: Scale) -> Panel {
-        let mut p = Panel { rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, tasks: Vec::new(), hover: None, pressed: None, s };
+        let mut p = Panel { volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
@@ -221,6 +223,16 @@ impl Panel {
         Rect::new(l.x - self.px(4 + 64), self.y0(), self.px(64), self.px(P_BTN))
     }
 
+    pub fn volume_rect(&self) -> Rect {
+        let status = self.status_rect();
+        Rect::new(status.x - self.px(100), status.y, self.px(96), status.h)
+    }
+
+    pub fn volume_track(&self) -> Rect {
+        let r = self.volume_rect();
+        Rect::new(r.x + self.px(27), r.y + r.h / 2, self.px(61), self.px(3))
+    }
+
     /// What an item draws into (panel-local): its rect, `None` for the bare bar.
     fn item_rect(&self, h: PanelHit) -> Option<Rect> {
         match h {
@@ -228,6 +240,7 @@ impl Panel {
             PanelHit::Launcher => Some(self.launcher_btn()),
             PanelHit::Task(id) => self.tasks.iter().find(|(i, _)| *i == id).map(|(_, r)| *r),
             PanelHit::Layout => Some(self.layout_rect()),
+            PanelHit::Volume => Some(self.volume_rect()),
             PanelHit::Status => Some(self.status_rect()),
             PanelHit::Clock => Some(self.clock_rect()),
             PanelHit::Power => Some(self.power_btn()),
@@ -248,7 +261,7 @@ impl Panel {
     pub fn layout_tasks(&mut self, items: &[(u32, i32)]) {
         self.tasks.clear();
         let x0 = self.launcher_btn().right() + self.px(10);
-        let x1 = self.status_rect().x - self.px(12);
+        let x1 = if self.volume.is_some() { self.volume_rect() } else { self.status_rect() }.x - self.px(12);
         let n = items.len() as i32;
         if n == 0 {
             return;
@@ -296,6 +309,7 @@ impl Panel {
         if self.layout_rect().contains(l) {
             return Some(PanelHit::Layout);
         }
+        if self.volume.is_some() && self.volume_rect().contains(l) { return Some(PanelHit::Volume); }
         if self.status_rect().contains(l) {
             return Some(PanelHit::Status);
         }
@@ -331,6 +345,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     let (hover, pressed) = (p.hover, p.pressed);
     let lb = p.launcher_btn();
     let (pw, cr, lr, sr) = (p.power_btn(), p.clock_rect(), p.layout_rect(), p.status_rect());
+    let (volume_rect, track, volume) = (p.volume_rect(), p.volume_track(), p.volume);
     let tasks = p.tasks.clone();
     let colors = look.ui.colors;
     let mut c = p.cache.canvas();
@@ -378,6 +393,17 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
         let (iw, col) = if active { (px(16), colors.accent) } else { (px(6), colors.border_strong) };
         let ih = px(3);
         c.fill_rounded_rect(Rect::new(r.x + (r.w - iw) / 2, r.bottom() + l, iw, ih), ih as f32 * 0.5, col);
+    }
+    if let Some(value) = volume {
+        if let Some(bg) = bg_for(PanelHit::Volume, false) {
+            c.fill_rounded_rect(volume_rect, pxf(10.0), bg);
+        }
+        let icon = if value == 0 { Icon::VolumeMute } else { Icon::Volume };
+        icons.draw_centered(&mut c, icon, Rect::new(volume_rect.x, volume_rect.y, px(24), volume_rect.h), px(17), colors.text);
+        let fill = track.w * i32::from(value) / 100;
+        c.fill_rect(track, colors.border_strong);
+        c.fill_rect(Rect::new(track.x, track.y, fill, track.h), colors.accent);
+        c.fill_circle((track.x + fill) as f32, track.y as f32, pxf(5.0), colors.accent);
     }
     // Status meters: CPU and memory as two slim vertical gauges.
     if let Some(bg) = bg_for(PanelHit::Status, false) {
@@ -649,6 +675,7 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    TestSound,
     Terminal,
     Dark,
     Layout,
@@ -674,6 +701,7 @@ const M_PAD: i32 = 6;
 
 #[derive(Clone, Copy)]
 pub(crate) enum MenuAnchor {
+    Sound(Rect),
     Power(Rect),
     Desktop(Point),
 }
@@ -681,6 +709,7 @@ pub(crate) enum MenuAnchor {
 impl MenuAnchor {
     fn items(self) -> &'static [Option<MenuItem>] {
         match self {
+            Self::Sound(_) => &[Some(MenuItem::TestSound)],
             Self::Power(_) => &MENU,
             Self::Desktop(_) => &[Some(MenuItem::Terminal)],
         }
@@ -734,7 +763,7 @@ impl Menu {
         let s = self.size();
         let m = scale.px(4);
         let (x, y) = match anchor {
-            MenuAnchor::Power(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
+            MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
             MenuAnchor::Desktop(p) => (p.x, p.y),
         };
         self.rect = Rect::new(
@@ -797,6 +826,7 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         }
         let danger = item == MenuItem::PowerOff;
         let (icon, label) = match item {
+            MenuItem::TestSound => (Icon::Volume, "Test Sound"),
             MenuItem::Terminal => (Icon::Terminal, "Terminal"),
             MenuItem::Dark => (if st.dark { Icon::Moon } else { Icon::Sun }, "Dark appearance"),
             MenuItem::Layout => (Icon::More, "Keyboard layout"),

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/text", "libs/rt", "libs/app", "user/*"]
+members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/text", "libs/rt", "libs/app", "libs/sdk", "user/*"]
 default-members = ["xtask"]
 
 [workspace.package]
@@ -8,6 +8,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+yarix-sdk = { path = "libs/sdk" }
 vibe-abi = { path = "libs/abi" }
 vibe-gfx = { path = "libs/gfx" }
 vibe-ui = { path = "libs/ui" }

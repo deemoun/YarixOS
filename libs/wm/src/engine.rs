@@ -19,6 +19,7 @@ use crate::{AppEntry, ClientId, ClientMemory, Config, HostAction, Status};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Grab {
     None,
+    Volume,
     /// A button went down in a window's content: it gets all motion until release.
     Client { win: u32 },
     /// Dragging a window by its title bar.
@@ -631,7 +632,13 @@ impl Engine {
         }
     }
 
-    /// Updates the panel's CPU / memory indicators (repaints only if a gauge visibly moves).
+    /// Show the master volume control when the host has a playback device.
+    pub fn set_audio_volume(&mut self, volume: Option<u8>) {
+        self.panel.volume = volume.map(|v| v.min(100));
+        self.relayout_panel();
+    }
+
+    /// Update the CPU and memory indicators.
     pub fn set_status(&mut self, s: Status) {
         let old = self.status;
         self.status = s;

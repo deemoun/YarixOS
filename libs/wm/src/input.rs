@@ -247,6 +247,7 @@ impl Engine {
             self.damage.add(self.cursor_rect());
         }
         match self.grab {
+            Grab::Volume => self.drag_volume(),
             Grab::Move { .. } => self.drag_move(),
             Grab::Resize { .. } => self.drag_resize(),
             Grab::Client { win } => {
@@ -304,6 +305,17 @@ impl Engine {
         }
     }
 
+    fn drag_volume(&mut self) {
+        let track = self.panel.volume_track();
+        let x = self.pointer.x - self.panel.rect.x - track.x;
+        let value = (100 * x.clamp(0, track.w) / track.w) as u8;
+        if self.panel.volume != Some(value) {
+            self.panel.volume = Some(value);
+            self.dirty_panel_item(PanelHit::Volume);
+            self.actions.push_back(HostAction::SetVolume(value));
+        }
+    }
+
     fn press(&mut self, button: Button) {
         let p = self.pointer;
         let hit = self.hit(p);
@@ -338,6 +350,14 @@ impl Engine {
                 if left {
                     self.grab = Grab::Shell(ShellTarget::Launcher(h));
                 }
+            }
+            Hit::Panel(PanelHit::Volume) if button == Button::Right => {
+                let r = self.panel.volume_rect().translate(self.panel.rect.x, self.panel.rect.y);
+                self.open_menu(MenuAnchor::Sound(r));
+            }
+            Hit::Panel(PanelHit::Volume) if left => {
+                self.grab = Grab::Volume;
+                self.drag_volume();
             }
             Hit::Panel(h) => {
                 if left {
@@ -412,6 +432,7 @@ impl Engine {
                     self.hover();
                 }
             }
+            Grab::Volume if button == Button::Left => { self.grab = Grab::None; self.hover(); }
             Grab::Move { win, .. } if button == Button::Left => {
                 self.grab = Grab::None;
                 if let Some((mode, _)) = self.snap {
@@ -607,7 +628,7 @@ impl Engine {
                 let l = self.kbd.layout().next();
                 self.change_setting(vibe_proto::Setting::Layout(l.code().into()));
             }
-            ShellTarget::Panel(PanelHit::Clock | PanelHit::Status | PanelHit::Bar) => {}
+            ShellTarget::Panel(PanelHit::Clock | PanelHit::Status | PanelHit::Volume | PanelHit::Bar) => {}
             ShellTarget::Launcher(LauncherHit::App(k)) => self.launch(k),
             ShellTarget::Launcher(LauncherHit::Power) => {
                 let l = self.launcher.rect;
@@ -634,6 +655,7 @@ impl Engine {
 
     fn menu_activate(&mut self, i: usize) {
         match self.menu.item(i) {
+            Some(MenuItem::TestSound) => { self.close_menu(); self.actions.push_back(HostAction::TestSound); }
             Some(MenuItem::Terminal) => {
                 self.close_menu();
                 if let Some(app) = self.apps.iter().find(|app| app.command == "/bin/terminal") {

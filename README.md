@@ -27,6 +27,15 @@ Run `./build-img.sh` to build and verify the ARM64 UEFI disk image at
 `target/vibeos/release/vibeos.img`. Building the image does not require QEMU.
 Use `./build-img.sh --data-mib 512` for a 512 MiB data partition.
 
+The speaker slider on the bottom panel controls playback volume. Right-click it and
+choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS and
+PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
+`qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
+
+## Write a desktop app
+
+Build a native Rust window with the [YarixOS SDK](docs/sdk.md). The Counter app is a working starter.
+
 ## How light it is
 
 Upstream vibeOS measurements on the release build, QEMU with HVF on Apple Silicon, 1 CPU, 512 MiB of RAM:
@@ -117,7 +126,7 @@ the ABI, build commands and tests.
 This is a demonstration, not a product.
 
 - It runs on QEMU's `virt` machine only. No real hardware has been tried.
-- IPv4 only; TLS 1.3 client only; no sound; no web browser; one user and no file permissions.
+- IPv4 only; TLS 1.3 client only; no web browser; one user and no file permissions.
 - The cryptography follows the constructions of audited libraries and is heavily tested, but
   it has not been audited itself. Do not trust it with real secrets.
 - The shell is bash-like, not bash: no arrays, and variables are never split into words.

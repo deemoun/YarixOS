@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "counter"
+version = "0.1.0"
+dependencies = [
+ "yarix-sdk",
+]
+
+[[package]]
 name = "curl"
 version = "0.1.0"
 dependencies = [
@@ -526,6 +533,15 @@ dependencies = [
  "vibe-json",
  "vibe-ssh",
  "vibe-tls",
+]
+
+[[package]]
+name = "yarix-sdk"
+version = "0.1.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "vibe-ui",
 ]
 
 [[package]]

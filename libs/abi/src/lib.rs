@@ -447,8 +447,15 @@ pub mod sys {
     /// therefore probes availability). Errors: `FAULT` (a prefix may have been written).
     pub const RANDOM: u64 = 160;
 
+    /// Play up to one second of interleaved stereo S16LE PCM at 48000 Hz.
+    pub const AUDIO_PLAY: u64 = 161;
+    /// Read master gain (0..=100), or NOT_FOUND without a sound device.
+    pub const AUDIO_VOLUME: u64 = 162;
+    /// Set master gain with a MANAGE resource handle.
+    pub const AUDIO_SET_VOLUME: u64 = 163;
+
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 161;
+    pub const COUNT: u64 = 164;
 }
 
 /// Error codes. Syscalls return `-(code)`.

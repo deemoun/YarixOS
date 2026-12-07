@@ -279,6 +279,10 @@ impl Default for Config {
 /// Something only the host can do, drained with [`Engine::next_action`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostAction {
+    /// Master playback level in percent.
+    SetVolume(u8),
+    /// Play the desktop audio preview.
+    TestSound,
     /// Start an app (the launcher's [`AppEntry::command`]).
     Launch {
         /// The command.
