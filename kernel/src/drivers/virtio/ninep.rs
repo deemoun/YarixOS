@@ -174,7 +174,7 @@ impl Device {
     fn walk(&'static self, parent: u32, name: Option<&str>) -> KResult<Fid> {
         let id = self
             .next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| Error::NO_SPACE)?;
         let mut m = Msg::fid(WALK, parent);
         m.u32(id);
