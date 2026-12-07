@@ -8,7 +8,7 @@ use crate::cursor::CursorKind;
 use crate::engine::{Engine, Grab};
 use crate::keymap::KeyEvent;
 use crate::look::dist2;
-use crate::shell::{LauncherHit, Menu, MenuItem, PanelHit};
+use crate::shell::{LauncherHit, MenuAnchor, MenuItem, PanelHit};
 use crate::window::{Ctl, Mode, Zone};
 use crate::HostAction;
 
@@ -329,8 +329,11 @@ impl Engine {
             return;
         }
         match hit {
+            Hit::Desktop if button == Button::Right => self.open_menu(MenuAnchor::Desktop(p)),
             Hit::Switcher(_) | Hit::Menu(None) | Hit::Launcher(LauncherHit::Inside) | Hit::Desktop => {}
-            Hit::Menu(Some(i)) => self.grab = Grab::Shell(ShellTarget::Menu(i)),
+            Hit::Menu(Some(i)) => {
+                if left { self.grab = Grab::Shell(ShellTarget::Menu(i)); }
+            }
             Hit::Launcher(h) => {
                 if left {
                     self.grab = Grab::Shell(ShellTarget::Launcher(h));
@@ -597,7 +600,7 @@ impl Engine {
                     self.close_menu();
                 } else {
                     let r = self.panel.power_btn().translate(self.panel.rect.x, self.panel.rect.y);
-                    self.open_menu(r);
+                    self.open_menu(MenuAnchor::Power(r));
                 }
             }
             ShellTarget::Panel(PanelHit::Layout) => {
@@ -610,7 +613,7 @@ impl Engine {
                 let l = self.launcher.rect;
                 let px = |v: i32| self.look.px(v);
                 let anchor = Rect::new(l.right() - px(60), l.bottom() - px(52), px(48), px(40));
-                self.open_menu(anchor);
+                self.open_menu(MenuAnchor::Power(anchor));
             }
             ShellTarget::Launcher(LauncherHit::Inside) => {}
             ShellTarget::Menu(i) => self.menu_activate(i),
@@ -630,7 +633,13 @@ impl Engine {
     }
 
     fn menu_activate(&mut self, i: usize) {
-        match Menu::item(i) {
+        match self.menu.item(i) {
+            Some(MenuItem::Terminal) => {
+                self.close_menu();
+                if let Some(app) = self.apps.iter().find(|app| app.command == "/bin/terminal") {
+                    self.actions.push_back(HostAction::Launch { command: app.command.clone() });
+                }
+            }
             Some(MenuItem::Dark) => {
                 let d = !self.look.dark;
                 self.change_setting(vibe_proto::Setting::Dark(d));

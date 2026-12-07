@@ -593,7 +593,7 @@ impl Engine {
         self.launcher.open && self.launcher.anim.is_none_or(|(_, o)| o)
     }
 
-    pub(crate) fn open_menu(&mut self, anchor: Rect) {
+    pub(crate) fn open_menu(&mut self, anchor: crate::shell::MenuAnchor) {
         self.menu.open = true;
         self.menu.hover = None;
         self.menu.sel = None;

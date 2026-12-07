@@ -529,3 +529,34 @@ fn frames_keep_their_grid_when_the_host_wakes_late() {
     }
     assert!((60..=63).contains(&frames), "{frames} frames in 1 s");
 }
+
+#[test]
+fn desktop_context_menu_clamps_dismisses_and_launches_terminal_once() {
+    let mut r = Raw::with(Config {
+        apps: vec![AppEntry::new("Terminal", Icon::Terminal, "/bin/terminal")],
+        ..Config::default()
+    });
+    let right_click = |r: &mut Raw, x, y| {
+        r.move_to(x, y);
+        for pressed in [true, false] {
+            r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+            r.drain();
+        }
+    };
+    right_click(&mut r, 100, 100);
+    assert!(r.eng.menu_open());
+    r.tap(KEY_ESC);
+    assert!(!r.eng.menu_open());
+
+    right_click(&mut r, 100, 100);
+    r.click(50, 50);
+    assert!(!r.eng.menu_open());
+    assert!(r.actions.is_empty());
+
+    let screen = r.eng.screen_size();
+    right_click(&mut r, screen.w - 1, 100);
+    assert!(r.eng.menu_open());
+    r.click(screen.w - 40, 125);
+    assert!(!r.eng.menu_open());
+    assert!(matches!(r.actions.as_slice(), [HostAction::Launch { command }] if command == "/bin/terminal"));
+}

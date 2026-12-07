@@ -1,7 +1,7 @@
 //! `cargo xtask e2e`, terminal phase: boots the desktop with `wmlog` and drives the Terminal
 //! app (`/bin/terminal` running `/bin/sh`) like a user:
 //!
-//! * it opens from the launcher; its window maps focused with the shell's title;
+//! * it opens from the desktop context menu; its window maps focused with the shell's title;
 //! * the prompt and a command's output are rendered: the terminal's text model (dumped to
 //!   the serial log with Ctrl+Shift+F11) holds them, and the pixels of exactly those cells
 //!   show text (dark on the light scheme) while the rows below stay blank;
@@ -130,11 +130,13 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
     sleep(300);
     let empty = shot(s, "term-01-desktop", out)?;
 
-    // 1. Launch from the launcher.
-    s.chord(&["alt", "f1"])?;
-    sleep(300);
-    s.type_text("term")?;
-    s.chord(&["ret"])?;
+    // 1. Open Terminal from the desktop context menu.
+    s.move_to(150, 150)?;
+    s.button("right", true)?;
+    s.button("right", false)?;
+    s.move_to(200, 175)?;
+    s.button("left", true)?;
+    s.button("left", false)?;
     s.wait_serial("terminal: window shown", Duration::from_secs(10))?;
     s.wait_serial("terminal: first output painted", Duration::from_secs(10))?;
     let mut win = None;

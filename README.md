@@ -23,6 +23,10 @@ cargo xtask screenshot out.png    # boot headless and save the screen
 Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
 `--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.
 
+Run `./build-img.sh` to build and verify the ARM64 UEFI disk image at
+`target/vibeos/release/vibeos.img`. Building the image does not require QEMU.
+Use `./build-img.sh --data-mib 512` for a 512 MiB data partition.
+
 ## How light it is
 
 Upstream vibeOS measurements on the release build, QEMU with HVF on Apple Silicon, 1 CPU, 512 MiB of RAM:

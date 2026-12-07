@@ -268,7 +268,7 @@ impl Engine {
                 wins: &self.wins,
                 focus: self.focus,
                 launcher_open: self.launcher_active(),
-                menu_open: self.menu.open,
+                menu_open: self.menu.open && matches!(self.menu.anchor, crate::shell::MenuAnchor::Power(_)),
                 status: self.status,
                 clock: self.clock_face,
                 layout: self.kbd.layout(),

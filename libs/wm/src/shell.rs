@@ -649,6 +649,7 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    Terminal,
     Dark,
     Layout,
     Motion,
@@ -671,7 +672,23 @@ const M_ROW: i32 = 38;
 const M_SEP: i32 = 11;
 const M_PAD: i32 = 6;
 
+#[derive(Clone, Copy)]
+pub(crate) enum MenuAnchor {
+    Power(Rect),
+    Desktop(Point),
+}
+
+impl MenuAnchor {
+    fn items(self) -> &'static [Option<MenuItem>] {
+        match self {
+            Self::Power(_) => &MENU,
+            Self::Desktop(_) => &[Some(MenuItem::Terminal)],
+        }
+    }
+}
+
 pub(crate) struct Menu {
+    pub anchor: MenuAnchor,
     pub open: bool,
     pub rect: Rect,
     pub hover: Option<usize>,
@@ -691,13 +708,13 @@ pub(crate) struct MenuState {
 
 impl Menu {
     pub fn new() -> Menu {
-        Menu { open: false, rect: Rect::EMPTY, hover: None, sel: None, cache: Surface::new(0, 0), dirty: true, s: Scale::ONE }
+        Menu { anchor: MenuAnchor::Power(Rect::EMPTY), open: false, rect: Rect::EMPTY, hover: None, sel: None, cache: Surface::new(0, 0), dirty: true, s: Scale::ONE }
     }
 
-    fn rows(s: Scale) -> impl Iterator<Item = (usize, Option<MenuItem>, Rect)> {
+    fn rows(s: Scale, items: &'static [Option<MenuItem>]) -> impl Iterator<Item = (usize, Option<MenuItem>, Rect)> {
         let pad = s.px(M_PAD);
         let mut y = pad;
-        MENU.iter().enumerate().map(move |(i, m)| {
+        items.iter().enumerate().map(move |(i, m)| {
             let h = s.px(if m.is_some() { M_ROW } else { M_SEP });
             let r = Rect::new(pad, y, s.px(M_W) - 2 * pad, h);
             y += h;
@@ -706,17 +723,25 @@ impl Menu {
     }
 
     pub fn size(&self) -> Size {
-        let h: i32 = Menu::rows(self.s).map(|(_, _, r)| r.h).sum();
+        let h: i32 = Menu::rows(self.s, self.anchor.items()).map(|(_, _, r)| r.h).sum();
         Size::new(self.s.px(M_W), h + 2 * self.s.px(M_PAD))
     }
 
-    /// Opens above `anchor` (screen rect), right-aligned with it.
-    pub fn place(&mut self, anchor: Rect, screen: Size, scale: Scale) {
+    /// Position the panel menu above its button or the desktop menu at the pointer.
+    pub fn place(&mut self, anchor: MenuAnchor, screen: Size, scale: Scale) {
+        self.anchor = anchor;
         self.s = scale;
         let s = self.size();
         let m = scale.px(4);
-        let x = (anchor.right() - s.w).clamp(m, (screen.w - s.w - m).max(m));
-        self.rect = Rect::new(x, anchor.y - scale.px(10) - s.h, s.w, s.h);
+        let (x, y) = match anchor {
+            MenuAnchor::Power(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
+            MenuAnchor::Desktop(p) => (p.x, p.y),
+        };
+        self.rect = Rect::new(
+            x.clamp(m, (screen.w - s.w - m).max(m)),
+            y.clamp(m, (screen.h - s.h - m).max(m)),
+            s.w, s.h,
+        );
     }
 
     pub fn hit(&self, p: Point) -> Option<Option<usize>> {
@@ -724,20 +749,20 @@ impl Menu {
             return None;
         }
         let l = Point::new(p.x - self.rect.x, p.y - self.rect.y);
-        Some(Menu::rows(self.s).find(|(_, m, r)| m.is_some() && r.contains(l)).map(|(i, _, _)| i))
+        Some(Menu::rows(self.s, self.anchor.items()).find(|(_, m, r)| m.is_some() && r.contains(l)).map(|(i, _, _)| i))
     }
 
-    pub fn item(i: usize) -> Option<MenuItem> {
-        MENU.get(i).copied().flatten()
+    pub fn item(&self, i: usize) -> Option<MenuItem> {
+        self.anchor.items().get(i).copied().flatten()
     }
 
     /// Moves the keyboard selection to the next/previous item.
     pub fn nav(&mut self, d: i32) {
-        let n = MENU.len() as i32;
+        let n = self.anchor.items().len() as i32;
         let mut i = self.sel.map_or(if d > 0 { -1 } else { n }, |s| s as i32);
         for _ in 0..n {
             i = (i + d).rem_euclid(n);
-            if MENU[i as usize].is_some() {
+            if self.item(i as usize).is_some() {
                 break;
             }
         }
@@ -762,7 +787,7 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
     let full = Rect::new(0, 0, size.w, size.h);
     c.fill_rounded_rect(full, pxf(14.0), look.popup_bg);
     c.stroke_rounded_rect(full, pxf(14.0), lw as f32, look.popup_border);
-    for (i, item, r) in Menu::rows(scale) {
+    for (i, item, r) in Menu::rows(scale, m.anchor.items()) {
         let Some(item) = item else {
             c.fill_rect(Rect::new(r.x + px(8), r.y + (r.h - lw + 1) / 2, r.w - px(16), lw), look.border);
             continue;
@@ -772,6 +797,7 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         }
         let danger = item == MenuItem::PowerOff;
         let (icon, label) = match item {
+            MenuItem::Terminal => (Icon::Terminal, "Terminal"),
             MenuItem::Dark => (if st.dark { Icon::Moon } else { Icon::Sun }, "Dark appearance"),
             MenuItem::Layout => (Icon::More, "Keyboard layout"),
             MenuItem::Motion => (Icon::Eye, "Reduce motion"),
