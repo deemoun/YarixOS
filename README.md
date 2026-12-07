@@ -82,9 +82,12 @@ memory objects, channels, files, sockets; rights on every handle).
 **Command line**
 - A bash-like shell: `if`/`while`/`for`/`case`, functions, `$(...)`, `$((...))`, `[[ ]]`,
   here-documents, pipelines, redirections with a separate error stream, `set -euo pipefail`.
-- Tools: `grep`, `sed`, `sort`, `uniq`, `cut`, `tr`, `head`, `tail`, `wc`, `find`, `diff`,
+- Tools: `awk` (eawk 0.1.1), `grep`, `sed`, `sort`, `uniq`, `cut`, `tr`, `head`, `tail`, `wc`, `find`, `diff`,
   `patch`, `tar`, `gzip`, `unzip`, `curl`, `wget`, `nc`, `ping`, `host`, `ifconfig` and more.
   Regular expressions run in linear time.
+- Scripts can set `PATH` to find their own programs. The default is `/bin`.
+  Use `find . -type f -print0 | xargs -0 -r sha256sum` to hash files, including names
+  with spaces. Other script utilities include `cmp -s`, `printenv`, and `yes`.
 - `web` reads a web page as plain text (no browser).
 
 **An agent inside the OS** — `/bin/agent` is a coding and operations agent that runs in the
@@ -135,3 +138,9 @@ This is a demonstration, not a product.
 
 The code is under the [MIT licence](LICENSE). The fonts baked into the image, Lato and Source
 Code Pro, are under the SIL Open Font License 1.1 (see `assets/fonts`).
+
+## Directory Navigator
+
+Open **Directory Navigator** from the launcher or type `dn` in Terminal. This native proof of concept browses two local directories. Use Tab to switch panes, arrows to select and Enter to enter a folder. Press T for the built-in Tetris game, then Q to return to the same panels. Q in the browser exits.
+
+Cargo compiles the guest ports of [Directory Navigator](https://github.com/deemoun/Directory-Navigator) 1.1.21 (panel layout and game) and Turbo Vision 4.2.0 (list state and Unicode cell renderer) into the native ARM64 executable. The adapter for terminal I/O and file access lives in `user/dn`. See the [port sources and build details](ports/README.md). The game is based on work by RIT Research Labs. Based on TinyWeb Server by RIT Research Labs. [Distribution notices](assets/licenses/dn.txt).

@@ -1188,7 +1188,12 @@ const _: () = assert!(
 );
 
 /// `OBJECT_INFO` / `SYS_INFO` topics.
+/// CHANNEL_CREATE option marking the pair as a terminal byte stream. Informational only.
+pub const CHANNEL_TERMINAL: u64 = 1;
+
 pub mod info {
+    /// Any handle -> u32, 1 for a console or terminal stream, otherwise 0.
+    pub const IS_TERMINAL: u32 = 6;
     /// Any handle -> `HandleInfo`.
     pub const HANDLE: u32 = 1;
     /// Process handle -> `ProcInfo`.

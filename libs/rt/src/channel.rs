@@ -17,7 +17,16 @@ pub struct Channel(Handle);
 impl Channel {
     /// A connected pair.
     pub fn create() -> Result<(Channel, Channel)> {
-        let (a, b) = sys::channel_create()?;
+        Self::stream_pair(false)
+    }
+
+    pub(crate) fn stream_pair(terminal: bool) -> Result<(Channel, Channel)> {
+        let flags = if terminal {
+            vibe_abi::CHANNEL_TERMINAL
+        } else {
+            0
+        };
+        let (a, b) = sys::channel_create_with(flags)?;
         // SAFETY: fresh handles owned by us.
         unsafe { Ok((Channel(Handle::from_raw(a)), Channel(Handle::from_raw(b)))) }
     }

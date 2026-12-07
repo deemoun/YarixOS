@@ -81,6 +81,7 @@ impl Term {
 
 /// Completion of command names (builtins and `/bin`) and paths relative to the cwd.
 struct Completer {
+    search: String,
     cwd: String,
 }
 
@@ -93,13 +94,18 @@ impl Complete for Completer {
                     out.push(String::from(*b));
                 }
             }
-            if let Ok(rd) = fs::read_dir("/bin") {
+            for dir in self.search.split(':') {
+                let Ok(rd) = fs::read_dir(&path::resolve(&self.cwd, dir)) else {
+                    continue;
+                };
                 for e in rd.flatten() {
-                    if e.name.starts_with(word) {
+                    if !e.is_dir() && e.name.starts_with(word) {
                         out.push(e.name);
                     }
                 }
             }
+            out.sort_unstable();
+            out.dedup();
             return out;
         }
         // Path: complete the last component inside its directory.
@@ -206,7 +212,10 @@ impl Shell {
         }
         ed.set_cols(self.term.cols(), &mut buf);
         ed.start(prompt, &mut buf);
-        let mut c = Completer { cwd };
+        let mut c = Completer {
+            cwd,
+            search: self.vars.get("PATH").unwrap_or("/bin").into(),
+        };
         let mut none = NoComplete;
         let result = loop {
             if !self.pending.is_empty() {

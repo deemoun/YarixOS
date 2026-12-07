@@ -73,7 +73,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::VM_MAP => vm_map(hv(a[0])?, a[1], a[2], a[3], a[4]),
         sys::VM_UNMAP => vm_unmap(a[0], a[1]),
         sys::VM_PROTECT => vm_protect(a[0], a[1], a[2]),
-        sys::CHANNEL_CREATE => channel_create(a[0]),
+        sys::CHANNEL_CREATE => channel_create(a[0], a[1]),
         sys::CHANNEL_WRITE => channel_write(hv(a[0])?, a[1], a[2], a[3], a[4]),
         sys::CHANNEL_READ => channel_read(hv(a[0])?, a[1], a[2], a[3], a[4], a[5]),
         sys::SERVICE_REGISTER => service_register(a[0], a[1]),
@@ -162,6 +162,11 @@ fn object_info(h: u32, topic: u64, buf: u64, len: u64) -> SysResult {
     let e = p.handle(h)?;
     let topic = u32::try_from(topic).map_err(|_| Error::INVALID)?;
     match topic {
+        info::IS_TERMINAL => {
+            let tty = e.obj.obj_type() == vibe_abi::obj::CONSOLE
+                || downcast_ref::<Channel>(&e.obj).is_some_and(Channel::is_terminal);
+            put_info(buf, len, &u32::from(tty))
+        }
         info::HANDLE => put_info(
             buf,
             len,
@@ -460,10 +465,13 @@ fn vm_protect(addr: u64, len: u64, flags: u64) -> SysResult {
 
 // ---- channels and services --------------------------------------------------------------
 
-fn channel_create(out: u64) -> SysResult {
+fn channel_create(out: u64, flags: u64) -> SysResult {
+    if flags & !vibe_abi::CHANNEL_TERMINAL != 0 {
+        return Err(Error::INVALID);
+    }
     let p = proc::current();
     check_range(usize_arg(out), 8)?;
-    let (a, b) = Channel::create();
+    let (a, b) = Channel::with_terminal(flags != 0);
     let (ha, hb) = p.with_handles(|t| {
         if !t.has_room(2) {
             return Err(Error::LIMIT);

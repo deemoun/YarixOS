@@ -129,6 +129,7 @@ pub fn default_bit(name: &str) -> u8 {
         "SHELL" => 4,
         "USER" => 8,
         "TMPDIR" => 16,
+        "PATH" => 32,
         _ => 0,
     }
 }

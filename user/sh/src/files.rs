@@ -184,7 +184,9 @@ impl Shell {
             };
             if !m.is_dir() {
                 let name = self.ls_name(t, false, false);
-                if long {
+                if !long && f.contains(&'1') {
+                    out!(self, "{}\n", t);
+                } else if long {
                     self.ls_long(&name, false, m.size, m.mtime);
                 } else {
                     out!(self, "{:<28} {:>8}\n", name, m.size);
@@ -207,7 +209,11 @@ impl Shell {
                 .iter()
                 .map(|e| self.ls_name(&e.name, e.is_dir(), exec))
                 .collect();
-            if long {
+            if !long && f.contains(&'1') {
+                for e in &ents {
+                    out!(self, "{}\n", e.name);
+                }
+            } else if long {
                 for (e, n) in ents.iter().zip(&names) {
                     self.ls_long(n, e.is_dir(), e.size, e.mtime);
                 }
@@ -254,10 +260,15 @@ impl Shell {
     /// `cat [files...]`: streams in 64 KiB chunks; without files, copies its input (`<` or
     /// a pipe) to its output.
     fn cat_cmd(&mut self, args: &[&str]) {
+        let args = args.strip_prefix(&["--"]).unwrap_or(args);
         if args.is_empty() {
             return self.cat_input();
         }
         for a in args {
+            if *a == "-" {
+                self.cat_input();
+                continue;
+            }
             let p = self.abs(a);
             let f = match File::open(&p) {
                 Ok(f) => f,

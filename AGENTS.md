@@ -9,8 +9,8 @@ fix one of them in the same change.
 
 ## Hard rules
 
-1. **Zero third-party crates.** Kernel, libraries, userland and `xtask` depend only on `core`, `alloc`
-   (and `std` for host-side tools/tests). No crates.io dependencies, no vendored code.
+1. **External dependencies are welcome throughout YarixOS.** The kernel, SDK, libraries,
+   applications and host tools can use crates.io packages, Git dependencies and vendored source.
 2. **Stable Rust only.** No nightly features, no `build-std`. Toolchain is pinned in `rust-toolchain.toml`.
 3. **Light and fast.** Prefer simple data structures and few allocations. No busy-waiting: idle CPUs sleep
    in `wfi`. No polling loops for I/O: everything is interrupt/event driven. Boot to desktop target: < 1 s.
@@ -262,12 +262,19 @@ userspace).
   and the queued input; a Ctrl-C that ends the foreground job discards the input queued behind it (one
   a program caught leaves the queue to it). Nothing typed before a Ctrl-C runs after it (input and
   notices are two queues: a paste holding a Ctrl-C may lose what follows it too).
+- **Terminal applications** can take standard descriptors through `vibe_rt::posix::Stdio`.
+  `isatty` queries the actual descriptor. A sized session marks its byte-stream channels at
+  creation, so duplicates keep their terminal identity through shell redirections. The mark
+  conveys no authority. `next_event` waits for input, resize, interrupt, hang-up or a monotonic
+  deadline using the existing terminal control channel.
 - **Sessions** (`vibe_rt::session`): the terminal side of that convention, shared by the GUI terminal, the
   serial console and any remote shell: `Session::spawn(cmd, Some(winsize))`, `read_output(budget, f)`
   (back-pressure, bounded work per call), `send`/`flush`/`close_input`, `set_size`, `interrupt` (applies the
   rule), `try_status`, `kill`; never blocks, its handles go into any wait set. `Child` is the same rule for a
   program whose streams the caller wired. `capture(cmd, input, max_output, deadline)` runs a program to
   completion: output bounded (`truncated`), killed at the deadline (`timed_out`), exit code.
+- **awk** (`user/awk`, `ports/eawk`) installs the eawk interpreter as `/bin/awk`.
+  CLI and shebang coverage runs in the guest as `tests shell::awk_port`.
 - **Environment** (`vibe_rt::env`): the working directory and variables travel in the startup argument blob
   after the arguments (behind the marker element `"\x1e"`; all of it within `process::ARGS_ROOM`, 4081
   bytes: `limits::ARGS_MAX` less the room an error stream's declaration needs, kept always; else
@@ -277,8 +284,7 @@ userspace).
 - **Shell** (`/bin/sh`; its pure half — parser into a tree, expansion, arithmetic, `test`/`[[`, `printf`,
   `read` splitting, patterns — is the host-tested library in `user/sh/src/`, the binary runs the tree):
   interactive, `sh -c '<commands>' [name [args]]` or `sh <script> [args]`; text is parsed once, then run;
-  exit status of the last command. A command is a function, a builtin, a path, or a name in `/bin` (no search
-  path; `run NAME` skips functions and builtins, `command NAME` functions). A file the kernel refuses as not a
+  exit status of the last command. A command is a function, a builtin, a path, or a name found on colon-separated `PATH` (default `/bin`; `run NAME` skips functions and builtins, `command NAME` functions). A file the kernel refuses as not a
   program runs as a script (`user/sh/src/script.rs`): `#!/abs/interpreter [one-arg]` → `interpreter [arg]
   <path> <args>` (`<path>` as named; an interpreter that is not a program is an error, 126); text without
   `#!` → `/bin/sh <path> <args>`; binary → 126. No permission bits: any text file named with a path runs this

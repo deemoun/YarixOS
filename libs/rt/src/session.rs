@@ -201,8 +201,8 @@ impl Session {
 
     /// [`Session::spawn`], passing `extra` handles after the session's (a resource, say).
     pub fn spawn_with(cmd: Command, size: Option<WinSize>, extra: Vec<Handle>) -> Result<Session> {
-        let (input, child_in) = Channel::create()?;
-        let (output, child_out) = Channel::create()?;
+        let (input, child_in) = Channel::stream_pair(size.is_some())?;
+        let (output, child_out) = Channel::stream_pair(size.is_some())?;
         let mut cmd = cmd
             .handle(child_in.into_handle())
             .handle(child_out.into_handle());

@@ -76,6 +76,21 @@ pub fn unsupported(name: &str) -> Option<&'static str> {
     UNSUPPORTED.iter().find(|u| u.0 == name).map(|u| u.1)
 }
 
+/// Locate a program or script using the shell's PATH. Empty entries name the cwd.
+pub fn program_path(name: &str, search: &str) -> Option<String> {
+    let file = |p: &str| fs::metadata(p).is_ok_and(|m| !m.is_dir());
+    if name.contains('/') {
+        return file(name).then(|| env::absolute(name).into_owned());
+    }
+    search
+        .split(':')
+        .map(|dir| {
+            let dir = if dir.is_empty() { "." } else { dir };
+            fs::path::resolve(&env::current_dir(), &fs::path::join(dir, name))
+        })
+        .find(|p| file(p))
+}
+
 /// What a command name is: a function, a builtin, a program (its path), or nothing.
 enum Found {
     Function,
@@ -128,14 +143,7 @@ impl Shell {
         if is_builtin(name) && name != "run" {
             return Some(Found::Builtin);
         }
-        let path = if name.contains('/') {
-            String::from(env::absolute(name).as_ref())
-        } else {
-            alloc::format!("/bin/{name}")
-        };
-        fs::metadata(&path)
-            .is_ok_and(|m| !m.is_dir())
-            .then_some(Found::Program(path))
+        program_path(name, self.vars.get("PATH").unwrap_or("/bin")).map(Found::Program)
     }
 
     /// `command -v NAME...` (`command NAME args` is handled where commands run).

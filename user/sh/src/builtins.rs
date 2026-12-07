@@ -257,7 +257,7 @@ impl Shell {
             // `export HOME` (and the other defaults) exports the value `$HOME` reads.
             if value.is_none()
                 && self.vars.get(name).is_none()
-                && matches!(name, "HOME" | "PWD" | "SHELL" | "USER" | "TMPDIR")
+                && matches!(name, "HOME" | "PWD" | "SHELL" | "USER" | "TMPDIR" | "PATH")
             {
                 value = sh::expand::Env::var(self, name).map(String::from);
             }

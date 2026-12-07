@@ -20,6 +20,18 @@ use crate::{Test, check, check_eq};
 
 pub static TESTS: &[Test] = &[
     Test {
+        name: "shell::awk_port",
+        f: awk_port,
+    },
+    Test {
+        name: "shell::unix_utilities",
+        f: unix_utilities,
+    },
+    Test {
+        name: "shell::terminal_descriptors",
+        f: terminal_descriptors,
+    },
+    Test {
         name: "shell::c_basics",
         f: c_basics,
     },
@@ -590,6 +602,151 @@ fn plain_ctrl_c_keeps_what_follows() {
     read_until(&mut s, &mut acc, "plain-130\n");
     s.close_input();
     check_eq!(s.wait().unwrap(), 0);
+}
+
+fn awk_port() {
+    expect(
+        r#"printf 'lang,seconds\nRust,8\nGo,3\nRust,4\n' | awk -F, -v limit=5 'NR > 1 { sum[$1] += $2 } END { for (k in sum) if (sum[k] > limit) print k, sum[k] }'"#,
+        "Rust 12\n",
+        0,
+    );
+    expect(
+        r#"printf 'up 3\ndown 2\n' | awk '/^up/ { printf "%s=%02d\n", toupper($1), $2 }'"#,
+        "UP=03\n",
+        0,
+    );
+    expect(
+        "awk 'function twice(x) { return x*2 } BEGIN { print twice(sqrt(9)); exit 7 }'",
+        "6\n",
+        7,
+    );
+    expect(
+        r#"printf 'skip\nkeep\n' | awk '!/skip/ && /keep/ { gsub(/ee/,"oo"); print }'"#,
+        "koop\n",
+        0,
+    );
+    expect(r#"awk 'BEGIN { a[1]="yes"; print a["1"] }'"#, "yes\n", 0);
+    expect(
+        r#"awk 'BEGIN { print system("echo child; exit 7") }'"#,
+        "child\n7\n",
+        0,
+    );
+    expect(
+        r#"printf 'shared\n' | awk 'BEGIN { system("cat") }'"#,
+        "shared\n",
+        0,
+    );
+    expect(
+        r#"awk 'BEGIN { c="echo one; echo two; exit 9"; while ((c | getline x) > 0) print x; print (c | getline x), close(c); c | getline; print $1, NR; close(c) }'"#,
+        "one\ntwo\n0 9\none 0\n",
+        0,
+    );
+    expect(
+        r#"awk 'BEGIN { c="sort"; print "z" | c; printf "%s\n","a" | c; print close(c) }'"#,
+        "a\nz\n0\n",
+        0,
+    );
+    expect(
+        r#"awk 'BEGIN { c="seq 1 30000"; c | getline x; print x; close(c) }'"#,
+        "1\n",
+        0,
+    );
+    expect(
+        r#"awk 'BEGIN { RS=":"; c="printf a:b:; echo diagnostic >&2"; while ((c | getline x)>0) print x; close(c) }' 2>/dev/null"#,
+        "a\nb\n",
+        0,
+    );
+    expect(
+        r#"awk 'BEGIN { print "implicit EOF" | "cat" }'"#,
+        "implicit EOF\n",
+        0,
+    );
+    let d = scratch("awk-port");
+    fs::write(
+        &format!("{d}/script"),
+        b"#!/bin/awk -f\n{ print NR, FNR, $NF }\n",
+    )
+    .unwrap();
+    fs::write(&format!("{d}/a"), b"one two\nthree").unwrap();
+    expect(
+        &format!("cd {d}; ./script a a"),
+        "1 1 two\n2 2 three\n3 1 two\n4 2 three\n",
+        0,
+    );
+    expect(
+        &format!(
+            r#"cd {d}; awk 'FNR == 1 {{print tag,$1}} END {{print NR,FNR}}' tag=first a tag=second a"#
+        ),
+        "first one\nsecond one\n4 2\n",
+        0,
+    );
+    expect(
+        "printf 'alpha\\n0\\n' | awk '$1 { print $1 }'",
+        "alpha\n",
+        0,
+    );
+    expect("awk 'BEGIN { print ENVIRON[\"AWK_TEST\"] }'", "\n", 0);
+    expect("awk 'BEGIN { print (' 2>/dev/null", "", 2);
+    fs::remove_dir_all(&d).unwrap();
+}
+
+fn unix_utilities() {
+    expect("yes 'a b' | head -n 2", "a b\na b\n", 0);
+    expect("X=hello printenv X MISSING_X", "hello\n", 1);
+    expect(
+        "printf abc | sha256sum",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n",
+        0,
+    );
+    expect("cat /etc/hosts | cmp -s - /etc/hosts", "", 0);
+    expect("printf x | cmp -s - /etc/hosts", "", 1);
+    expect("cmp -s /no-such-file /etc/hosts", "", 2);
+    expect(
+        r#"printf '%s\0' 'a b' '$(echo nope)' '' | xargs -0 -n1 printf '<%s>\n'"#,
+        "<a b>\n<$(echo nope)>\n<>\n",
+        0,
+    );
+    expect("printf '' | xargs -r false", "", 0);
+    expect("echo x | xargs false", "", 123);
+    let d = scratch("unix-path");
+    fs::write(&format!("{d}/probe"), b"#!/bin/sh\nprintf '%s\\n' \"$1\"\n").unwrap();
+    expect(&format!("PATH={d} probe 'a b'"), "a b\n", 0);
+    expect(
+        &format!("cd {d}; PATH=:/bin; probe ok; command -v probe"),
+        &format!("ok\n{d}/probe\n"),
+        0,
+    );
+    expect(&format!("ls -1 {d}"), "probe\n", 0);
+    fs::write(&format!("{d}/two words"), b"").unwrap();
+    expect(
+        &format!("find {d} -mindepth 1 -maxdepth 1 -type f -print0 | xargs -0 -n1 basename"),
+        "probe\ntwo words\n",
+        0,
+    );
+    fs::remove_dir_all(&d).unwrap();
+}
+
+fn terminal_descriptors() {
+    let ws = WinSize {
+        cols: 100,
+        rows: 24,
+        ..WinSize::default()
+    };
+    let mut shell = Session::spawn(Command::new(SH).env("TERM", "dumb"), Some(ws)).unwrap();
+    let mut acc = Vec::new();
+    read_until(&mut shell, &mut acc, "$ ");
+    for (cmd, expected) in [
+        ("tests child:isatty", "tty=111"),
+        ("echo x | tests child:isatty", "tty=011"),
+        ("tests child:isatty | cat", "tty=101"),
+        ("tests child:isatty 2>/dev/null", "tty=110"),
+    ] {
+        shell.send(format!("{cmd}\r").as_bytes());
+        read_until(&mut shell, &mut acc, expected);
+        read_until(&mut shell, &mut acc, "$ ");
+    }
+    shell.close_input();
+    check_eq!(shell.wait().unwrap(), 0);
 }
 
 fn env_api() {

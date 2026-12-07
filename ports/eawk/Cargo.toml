@@ -1,0 +1,12 @@
+[package]
+name = "eawk"
+version = "0.1.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+vibe-rt = { workspace = true }

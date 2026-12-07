@@ -1134,8 +1134,17 @@ impl Shell {
             } else if name.contains('/') {
                 job.launch(&env::absolute(name), name)
             } else {
-                let path = format!("/bin/{name}");
-                job.launch(&path, &path)
+                let search = st
+                    .assigns
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "PATH")
+                    .map(|(_, v)| v.as_str())
+                    .or_else(|| self.vars.get("PATH"))
+                    .unwrap_or("/bin");
+                crate::tools::program_path(name, search)
+                    .ok_or(Fail::Spawn(Error::NOT_FOUND))
+                    .and_then(|path| job.launch(&path, &path))
             };
             match r {
                 Ok(c) => {

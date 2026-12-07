@@ -89,6 +89,7 @@ pub mod io;
 pub mod lineedit;
 pub mod msg;
 pub mod net;
+pub mod posix;
 pub mod process;
 pub mod random;
 pub mod secret;

@@ -1,0 +1,13 @@
+[package]
+name = "sha256sum"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sha256sum"
+test = false
+bench = false
+
+[dependencies]
+vibe-rt = { workspace = true }
+vibe-crypto = { workspace = true }

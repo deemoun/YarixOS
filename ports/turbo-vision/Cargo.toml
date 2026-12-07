@@ -1,0 +1,8 @@
+[package]
+name = "turbo-vision"
+version = "4.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+unicode-width = "=0.1.14"

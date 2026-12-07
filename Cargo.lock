@@ -23,6 +23,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "awk"
+version = "0.1.0"
+dependencies = [
+ "eawk",
+ "vibe-rt",
+]
+
+[[package]]
 name = "calc"
 version = "0.1.0"
 dependencies = [
@@ -34,6 +42,13 @@ dependencies = [
 
 [[package]]
 name = "cksum"
+version = "0.1.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
+name = "cmp"
 version = "0.1.0"
 dependencies = [
  "vibe-rt",
@@ -79,6 +94,26 @@ version = "0.1.0"
 dependencies = [
  "vibe-rt",
  "vibe-text",
+]
+
+[[package]]
+name = "directory-navigator"
+version = "1.1.21"
+
+[[package]]
+name = "dn"
+version = "0.1.0"
+dependencies = [
+ "directory-navigator",
+ "turbo-vision",
+ "vibe-rt",
+]
+
+[[package]]
+name = "eawk"
+version = "0.1.1"
+dependencies = [
+ "vibe-rt",
 ]
 
 [[package]]
@@ -214,6 +249,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "printenv"
+version = "0.1.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
 name = "sed"
 version = "0.1.0"
 dependencies = [
@@ -238,6 +280,14 @@ dependencies = [
 name = "sh"
 version = "0.1.0"
 dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
+name = "sha256sum"
+version = "0.1.0"
+dependencies = [
+ "vibe-crypto",
  "vibe-rt",
 ]
 
@@ -317,6 +367,19 @@ version = "0.1.0"
 dependencies = [
  "vibe-rt",
 ]
+
+[[package]]
+name = "turbo-vision"
+version = "4.2.0"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
+name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "uniq"
@@ -521,6 +584,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xargs"
+version = "0.1.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
 name = "xtask"
 version = "0.1.0"
 dependencies = [
@@ -542,6 +612,13 @@ dependencies = [
  "vibe-app",
  "vibe-rt",
  "vibe-ui",
+]
+
+[[package]]
+name = "yes"
+version = "0.1.0"
+dependencies = [
+ "vibe-rt",
 ]
 
 [[package]]

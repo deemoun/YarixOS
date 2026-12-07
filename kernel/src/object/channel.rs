@@ -206,6 +206,7 @@ struct End {
 }
 
 struct Pair {
+    terminal: bool,
     ends: [End; 2],
 }
 
@@ -228,6 +229,14 @@ pub fn live_endpoints() -> usize {
 
 impl Channel {
     pub fn create() -> (Arc<Channel>, Arc<Channel>) {
+        Self::with_terminal(false)
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.pair.terminal
+    }
+
+    pub fn with_terminal(terminal: bool) -> (Arc<Channel>, Arc<Channel>) {
         let end = || End {
             queue: SpinLock::new(VecDeque::new()),
             signals: SignalState::new(signals::WRITABLE),
@@ -235,6 +244,7 @@ impl Channel {
             edges_ver: AtomicU64::new(0),
         };
         let pair = Arc::new(Pair {
+            terminal,
             ends: [end(), end()],
         });
         LIVE_ENDPOINTS.fetch_add(2, Ordering::Relaxed);

@@ -197,11 +197,15 @@ pub fn vm_protect(addr: usize, len: usize, flags: u32) -> Result<u64> {
 }
 
 pub fn channel_create() -> Result<(u32, u32)> {
+    channel_create_with(0)
+}
+
+pub(crate) fn channel_create_with(flags: u64) -> Result<(u32, u32)> {
     let mut out = [0u32; 2];
     ret(raw(
         sys::CHANNEL_CREATE,
         out.as_mut_ptr() as u64,
-        0,
+        flags,
         0,
         0,
         0,

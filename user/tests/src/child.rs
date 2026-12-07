@@ -17,6 +17,16 @@ fn startup_channel(i: usize) -> Channel {
 
 pub fn run(mode: &str, args: &[&str]) -> i32 {
     match mode {
+        "isatty" => {
+            use vibe_rt::posix::{STDOUT, Stdio};
+            let mut io = Stdio::from_startup().unwrap();
+            let mut result = *b"tty=000\n";
+            for fd in 0..3 {
+                result[4 + fd] += u8::from(io.isatty(fd as i32).unwrap());
+            }
+            io.write(STDOUT, &result).unwrap();
+            0
+        }
         "wm_flood" => crate::t_desktop::flood_child(),
         "fakesshd" => crate::t_initctl::fake_sshd(args),
         "exit" => args.first().and_then(|a| a.parse().ok()).unwrap_or(0),
