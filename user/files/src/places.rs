@@ -78,7 +78,7 @@ impl Places {
     }
 
     pub fn locations(data: bool) -> Places {
-        Places(Vec::from([
+        let mut places = Vec::from([
             Place {
                 name: "Data disk",
                 icon: Icon::Memory,
@@ -97,7 +97,11 @@ impl Places {
                 path: String::from("/bin"),
                 available: true,
             },
-        ]))
+        ]);
+        if fs::exists("/shared") {
+            places.push(Place { name: "Shared", icon: Icon::Folder, path: String::from("/shared"), available: true });
+        }
+        Places(places)
     }
 
     pub fn index_of(&self, path: &str) -> Option<usize> {

@@ -14,6 +14,7 @@ pub mod input;
 pub mod mmio;
 pub mod net;
 pub mod pci;
+mod ninep;
 pub mod queue;
 pub mod rng;
 pub mod sound;
@@ -54,6 +55,7 @@ pub struct Driver {
 /// Every virtio driver in the kernel.
 static DRIVERS: &[Driver] = &[
     blk::DRIVER,
+    ninep::DRIVER,
     gpu::DRIVER,
     input::DRIVER,
     net::DRIVER,

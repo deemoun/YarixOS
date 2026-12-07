@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export YARIX_LAUNCH_DIR="$PWD"
 cd "$(dirname "$0")"
 
 if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then

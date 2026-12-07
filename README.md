@@ -15,10 +15,17 @@ Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 ```sh
 ./run.sh                   # boot to the desktop in a QEMU window
 ./run.sh --theme dark      # ... with the dark theme
+./run.sh --share ~/APKs     # use this host folder as /shared
 ./run.sh --headless        # serial console only: a shell in your terminal
 ./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 vibe@127.0.0.1
 cargo xtask screenshot out.png    # boot headless and save the screen
 ```
+
+Each desktop or headless run shares the checkout’s `Shared/` directory with the guest at
+`/shared`. The launcher creates the empty directory on first use, and Git ignores its contents.
+Open **Files → Locations → Shared** to browse it. Both sides read and write the same files,
+including renames and deletions. Pass `--share DIR` to share an existing directory instead.
+Relative paths are resolved from the directory where you invoke `run.sh`.
 
 Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
 `--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.

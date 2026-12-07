@@ -6,3 +6,5 @@
 /.wt
 *.merge-conflict
 !/docs/screenshots/*.png
+
+/Shared/

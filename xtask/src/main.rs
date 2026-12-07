@@ -127,6 +127,7 @@ options:
   --ca-bundle FILE      build: the PEM CA bundle the image's trust store (/etc/ssl/roots.bin)
                         is made from (default: the host's, e.g. /etc/ssl/cert.pem)
                         (`test` adds `norng` to the command line so the suite expects it)
+  --share DIR           run: mount this host directory at /shared (default: project Shared/)
   --hostfwd RULE        run: forward a host port to the guest (QEMU syntax, repeatable),
                         e.g. --hostfwd tcp::8080-:80
   --relay               run: also start the agent's relay (`cargo xtask relay`) on 127.0.0.1:8787
@@ -174,6 +175,7 @@ struct Opts {
     /// `--bus`: where the virtio devices sit.
     bus: Bus,
     /// `run`: QEMU `hostfwd` rules (`tcp::8080-:80`).
+    share: Option<String>,
     hostfwd: Vec<String>,
     /// `run`: start the agent's relay alongside QEMU.
     relay: bool,
@@ -209,6 +211,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         no_net: false,
         no_rng: false,
         bus: Bus::Mmio,
+        share: None,
         hostfwd: Vec::new(),
         relay: false,
         ssh: None,
@@ -258,6 +261,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 o.bus =
                     Bus::parse(&v).ok_or_else(|| format!("bad --bus {v} (mmio, pci or mixed)"))?;
             }
+            "--share" => o.share = Some(val("--share")?),
             "--hostfwd" => o.hostfwd.push(val("--hostfwd")?),
             "--relay" => o.relay = true,
             "--ssh" => {
@@ -605,7 +609,19 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
     } else {
         Display::Window
     };
-    let cfg = qemu_config(o, kernel, display, "");
+    let mut cfg = qemu_config(o, kernel, display, "");
+    let dir = if let Some(path) = &o.share {
+        let base = std::env::var_os("YARIX_LAUNCH_DIR").map(PathBuf::from).unwrap_or_default();
+        base.join(path)
+    } else {
+        let dir = root().join("Shared");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        dir
+    };
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !dir.is_dir() { return Err(format!("{} is not a directory", dir.display())); }
+    cfg.share_directory(&dir)?;
+    eprintln!("xtask: {} mounted in guest at /shared", dir.display());
     eprintln!(
         "xtask: {:?} accel, {} CPU(s), {} MiB, GICv{}",
         cfg.accel, cfg.smp, cfg.mem_mb, cfg.gic

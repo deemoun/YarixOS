@@ -139,6 +139,15 @@ pub struct QemuConfig {
 }
 
 impl QemuConfig {
+    pub fn share_directory(&mut self, dir: &std::path::Path) -> Result<(), String> {
+        let path = dir.to_str().ok_or("shared directory path must be UTF-8")?.replace(',', ",,");
+        self.extra.extend([
+            "-fsdev".into(), format!("local,id=shared,path={path},security_model=none"),
+            "-device".into(), format!("{},fsdev=shared,mount_tag=shared", self.virtio("9p", false)),
+        ]);
+        Ok(())
+    }
+
     /// Devices beyond the `virt` board's built-ins (PL011, GIC, timer, PSCI).
     /// The virtio devices are always present (also headless: screenshots read the GPU's
     /// scanout); the kernel's virtio driver speaks only the modern (v2) MMIO interface.

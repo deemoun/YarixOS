@@ -39,6 +39,8 @@ use crate::{info, warn};
 pub trait Node: Send + Sync {
     /// `vibe_abi::fs::KIND_*`.
     fn kind(&self) -> u32;
+    /// Virtio-9p directory handle for operations taking a parent node.
+    fn remote_fid(&self) -> KResult<u32> { Err(Error::UNSUPPORTED) }
     /// Bytes; number of entries for a directory.
     fn size(&self) -> u64;
     /// Inode number (unique within the filesystem).
