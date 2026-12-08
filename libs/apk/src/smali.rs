@@ -10,9 +10,13 @@ pub struct Smali {
     bytes: usize,
 }
 impl Smali {
+    pub fn is_truncated(&self) -> bool {
+        self.bytes > 12 << 20
+    }
+
     fn line(&mut self, s: String) -> Result<()> {
         self.bytes += s.len() + 32;
-        if self.bytes > 12 << 20 {
+        if self.is_truncated() {
             return Err("Smali listing exceeds 12 MiB limit".into());
         }
         self.lines.push(s);
@@ -476,21 +480,107 @@ pub(super) fn render(
     hits: &mut Vec<vibe_json::Value>,
     notes: &mut Vec<String>,
 ) -> Result<()> {
+    render_methods(path, b, Some(rules), listing, hits, notes, None)?;
+    Ok(())
+}
+
+/// A decoded caller and the zero-based line containing its invoke instruction.
+pub struct CallSite {
+    pub caller: String,
+    pub lines: Vec<String>,
+    pub line: usize,
+}
+
+struct Lookup<'a> {
+    evidence: &'a str,
+    caller: Option<&'a str>,
+    offset: Option<usize>,
+    ids: BTreeSet<usize>,
+}
+
+impl Lookup<'_> {
+    fn candidate(&self, d: &Dex, code: usize) -> Result<bool> {
+        if code == 0 {
+            return Ok(false);
+        }
+        let size = d.u32(code + 12)?;
+        let bytes =
+            d.0.get(code + 16..code + 16 + size * 2)
+                .ok_or("truncated code item")?;
+        Ok(bytes
+            .chunks_exact(2)
+            .zip(bytes.chunks_exact(2).skip(1))
+            .any(|(op, arg)| {
+                matches!(op[0], 0x6e..=0x72 | 0x74..=0x78 | 0xfa | 0xfb)
+                    && self
+                        .ids
+                        .contains(&(u16::from_le_bytes([arg[0], arg[1]]) as usize))
+            }))
+    }
+}
+
+/// Resolve an API reference against actual decoded instructions, including overloads.
+pub fn find_call_site(
+    path: &str,
+    bytes: &[u8],
+    evidence: &str,
+    caller: Option<&str>,
+    offset: Option<usize>,
+) -> Result<Option<CallSite>> {
+    let d = Dex(bytes);
+    let (owner, name) = evidence
+        .split_once("->")
+        .ok_or("Invalid method reference")?;
+    let mut ids = BTreeSet::new();
+    for id in 0..d.u32(88)? {
+        let at = d.item(88, id, 8)?;
+        if d.string(d.u32(at + 4)?)? == name && d.ty(d.u16(at)?)? == owner {
+            ids.insert(id);
+        }
+    }
+    let lookup = Lookup {
+        evidence,
+        caller,
+        offset,
+        ids,
+    };
+    render_methods(
+        path,
+        bytes,
+        None,
+        &mut Smali::default(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        Some(&lookup),
+    )
+}
+
+fn render_methods(
+    path: &str,
+    b: &[u8],
+    rules: Option<&Rules>,
+    listing: &mut Smali,
+    hits: &mut Vec<vibe_json::Value>,
+    notes: &mut Vec<String>,
+    lookup: Option<&Lookup<'_>>,
+) -> Result<Option<CallSite>> {
     let d = Dex(b);
     let count = d.u32(96)?;
     for index in 0..count {
         let c = d.item(96, index, 32)?;
         let owner = d.ty(d.u32(c)?)?;
         let begin = listing.lines.len();
-        if listing.classes.contains_key(&format!("{path} {owner}")) {
-            return Err("Duplicate class definition".into());
-        }
-        listing.line(format!(".class {}{owner}", flags(d.u32(c + 4)?, "class")))?;
-        if d.u32(c + 8)? != u32::MAX as usize {
-            listing.line(format!(".super {}", d.ty(d.u32(c + 8)?)?))?;
-        }
-        for ty in d.types(d.u32(c + 12)?)? {
-            listing.line(format!(".implements {ty}"))?;
+        if lookup.is_none() {
+            if listing.classes.contains_key(&format!("{path} {owner}")) {
+                return Err("Duplicate class definition".into());
+            }
+            listing.line(format!(".class {}{owner}", flags(d.u32(c + 4)?, "class")))?;
+            if d.u32(c + 8)? != u32::MAX as usize {
+                listing.line(format!(".super {}", d.ty(d.u32(c + 8)?)?))?;
+            }
+            for ty in d.types(d.u32(c + 12)?)? {
+                listing.line(format!(".implements {ty}"))?;
+            }
         }
         let mut pos = d.u32(c + 24)?;
         if pos != 0 {
@@ -506,6 +596,9 @@ pub(super) fn render(
                     id += d.leb(&mut pos)?;
                     let access = d.leb(&mut pos)?;
                     if group < 2 {
+                        if lookup.is_some() {
+                            continue;
+                        }
                         listing.line(format!(
                             ".field {}{}",
                             flags(access, "field"),
@@ -514,8 +607,20 @@ pub(super) fn render(
                         continue;
                     }
                     let code = d.leb(&mut pos)?;
+                    if let Some(query) = lookup
+                        && !query.candidate(&d, code)?
+                    {
+                        continue;
+                    }
                     let (_, name, proto) = d.method(id)?;
                     let caller = format!("{owner}->{name}{proto}");
+                    let mut matched = None;
+                    if let Some(query) = lookup {
+                        if query.caller.is_some_and(|c| c != caller) {
+                            continue;
+                        }
+                        *listing = Smali::default();
+                    }
                     listing.line(format!(".method {}{name}{proto}", flags(access, "method")))?;
                     if code != 0 {
                         listing.line(format!("    .registers {}", d.u16(code)?))?;
@@ -554,7 +659,9 @@ pub(super) fn render(
                                 }
                                 Err(e) => {
                                     let msg = format!("{path} {caller} +0x{pc:x}: {e}");
-                                    notes.push(msg.clone());
+                                    if lookup.is_none() {
+                                        notes.push(msg.clone());
+                                    }
                                     listing.line(format!("    # Partial method: {msg}"))?;
                                     break;
                                 }
@@ -570,7 +677,18 @@ pub(super) fn render(
                                 listing.line(text.into())?;
                             }
                             if let Some((class, method)) = ins.call {
-                                rules.call(path, &class, &method, &caller, offset, line, hits)?;
+                                if let Some(query) = lookup {
+                                    if matched.is_none()
+                                        && query.offset.is_none_or(|pc| pc == offset)
+                                        && query.evidence.split_once("->")
+                                            == Some((class.as_str(), method.as_str()))
+                                    {
+                                        matched = Some(line);
+                                    }
+                                } else if let Some(rules) = rules {
+                                    rules
+                                        .call(path, &class, &method, &caller, offset, line, hits)?;
+                                }
                             }
                         }
                         if labels.contains(&n) {
@@ -581,12 +699,22 @@ pub(super) fn render(
                         }
                     }
                     listing.line(".end method".into())?;
+                    if let Some(line) = matched {
+                        return Ok(Some(CallSite {
+                            caller,
+                            lines: core::mem::take(&mut listing.lines),
+                            line,
+                        }));
+                    }
                 }
             }
+        }
+        if lookup.is_some() {
+            continue;
         }
         listing
             .classes
             .insert(format!("{path} {owner}"), begin..listing.lines.len());
     }
-    Ok(())
+    Ok(None)
 }

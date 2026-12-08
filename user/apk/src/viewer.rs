@@ -39,6 +39,8 @@ enum Msg {
     Swap,
     Up,
     Find,
+    SearchSmali,
+    SearchHit(usize),
     FindChanged,
     FindStep(bool),
     CloseFind,
@@ -83,6 +85,9 @@ struct Widgets {
     heading: WidgetId,
     report: WidgetId,
     document: WidgetId,
+    searchbar: WidgetId,
+    smali_query: WidgetId,
+    hits: WidgetId,
     findbar: WidgetId,
     query: WidgetId,
     count: WidgetId,
@@ -108,6 +113,7 @@ struct Viewer {
     pack_output: String,
     pack_key: String,
     credentials: [WidgetId; 3],
+    hits: Vec<(String, usize)>,
     matches: Vec<core::ops::Range<usize>>,
     inputs: Vec<Arc<Input>>,
     ctx: Context<Msg>,
@@ -179,6 +185,9 @@ impl Viewer {
         let w = &self.w;
         let single = self.inputs.len() == 1;
         let browser = single && matches!(self.page, Page::Smali | Page::Archive);
+        self.hits.clear();
+        ui.set_visible(w.hits, false);
+        ui.set_visible(w.searchbar, single && self.page == Page::Smali);
         ui.set_visible(w.sidebar, single);
         ui.set_visible(w.browser, browser);
         self.preview_data = None;
@@ -221,7 +230,6 @@ impl Viewer {
                     let get = |k| f.get(k).and_then(|v| v.as_str()).unwrap_or("");
                     lines.push(format!("{}    {}", get("id"), get("description")));
                 }
-                lines.extend(p.scan_notes.iter().cloned());
                 if lines.is_empty() {
                     lines.push("No rules matched this APK".into());
                 }
@@ -274,7 +282,12 @@ impl Viewer {
             },
         );
         ui.set_text(self.w.document, "");
-        ui.set_text(self.w.status, &format!("{count} items"));
+        let status = if self.page == Page::Smali && self.inputs[0].package.smali.is_truncated() {
+            format!("{count} items    Partial listing (12 MiB preview limit)")
+        } else {
+            format!("{count} items")
+        };
+        ui.set_text(self.w.status, &status);
     }
     fn preview(&mut self, ui: &mut Ui<Msg>, row: usize, target: Option<usize>) {
         let Some(item) = ui
@@ -394,33 +407,42 @@ impl Viewer {
             return;
         }
         let p = &self.inputs[0].package;
-        let Some(line) = p
-            .findings
-            .get(row)
-            .and_then(|f| f.get("listingLine"))
-            .and_then(|v| v.as_u64())
-            .and_then(|n| n.checked_sub(1))
-            .map(|n| n as usize)
-        else {
+        let Some(f) = p.findings.get(row) else { return };
+        let field = |k| f.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let source = field("source");
+        if source == "AndroidManifest.xml" {
+            let index = p.manifest.keys().position(|k| k == field("attribute"));
+            self.page = Page::Manifest;
+            self.render(ui);
+            ui.set_selected(self.w.report, index);
+            ui.focus(self.w.report);
             return;
-        };
-        let Some((key, _)) = p
-            .smali
-            .classes
-            .iter()
-            .find(|(_, range)| range.contains(&line))
-        else {
-            return;
-        };
-        let Some(path) = class_path(key) else { return };
-        self.selected = Some(key.clone());
-        self.folder = parent_folder(&path);
-        self.page = Page::Smali;
-        self.render(ui);
-        if let Some(row) = ui.selected(self.w.entries) {
-            self.preview(ui, row, Some(line));
-            ui.focus(self.w.document);
         }
+        if let Some(line) = f.get("listingLine").and_then(|v| v.as_u64())
+            .and_then(|n| n.checked_sub(1)).map(|n| n as usize)
+            && let Some((key, _)) = p.smali.classes.iter().find(|(_, r)| r.contains(&line))
+            && let Some(path) = class_path(key)
+        {
+            self.selected = Some(key.clone());
+            self.folder = parent_folder(&path);
+            self.page = Page::Smali;
+            self.render(ui);
+            if let Some(row) = ui.selected(self.w.entries) {
+                self.preview(ui, row, Some(line));
+            }
+            return;
+        }
+        let source = source.to_string();
+        let evidence = field("evidence").to_string();
+        let caller = f.get("caller").and_then(|v| v.as_str()).map(String::from);
+        let offset = f.get("codeUnitOffset").and_then(|v| v.as_u64()).map(|v| v as usize);
+        let input = self.inputs[0].clone();
+        self.start(ui, "Locating call in DEX…", move || {
+            let (dex, size) = input.package.entry_prefix(&source, 32 << 20, |at, buf| read_at(&input.file, at, buf))?;
+            if size != dex.len() as u64 { return Err("DEX exceeds scan limit".into()); }
+            let site = yarix_apk::find_call_site(&source, &dex, &evidence, caller.as_deref(), offset)?;
+            Ok(Outcome::CallSite(row, source, site))
+        });
     }
 }
 fn class_path(key: &str) -> Option<String> {
@@ -449,6 +471,46 @@ impl App for Viewer {
                 self.folder.clear();
                 self.selected = None;
                 self.render(ui);
+            }
+            Msg::SearchSmali if self.page == Page::Smali && self.inputs.len() == 1 => {
+                let query = ui.text(self.w.smali_query).trim().to_ascii_lowercase();
+                if query.is_empty() {
+                    self.render(ui);
+                    ui.focus(self.w.smali_query);
+                    return;
+                }
+                let input = self.inputs[0].clone();
+                self.start(ui, "Searching Smali…", move || {
+                    let smali = &input.package.smali;
+                    let mut hits = Vec::new();
+                    let mut labels = Vec::new();
+                    for (key, range) in &smali.classes {
+                        for line in range.clone() {
+                            let body = &smali.lines[line];
+                            if body.to_ascii_lowercase().contains(&query) {
+                                if hits.len() == 500 {
+                                    return Ok(Outcome::Search(query, hits, labels, true));
+                                }
+                                hits.push((key.clone(), line));
+                                labels.push(format!("{}:{}  {}", key, line - range.start + 1,
+                                    body.trim().chars().take(180).collect::<String>()));
+                            }
+                        }
+                    }
+                    Ok(Outcome::Search(query, hits, labels, false))
+                });
+            }
+            Msg::SearchHit(i) => {
+                if let Some((key, line)) = self.hits.get(i).cloned()
+                    && let Some(path) = class_path(&key)
+                {
+                    self.folder = parent_folder(&path);
+                    self.selected = Some(key);
+                    self.render(ui);
+                    if let Some(row) = ui.selected(self.w.entries) {
+                        self.preview(ui, row, Some(line));
+                    }
+                }
             }
             Msg::Find if ui.is_visible(self.w.document) => {
                 ui.set_visible(self.w.findbar, true);
@@ -492,6 +554,23 @@ impl App for Viewer {
                             self.archive = archive;
                             self.show(ui, inputs, comparison)
                         }
+                        Ok(Outcome::Search(query, hits, labels, capped)) => {
+                            if self.page == Page::Smali {
+                                self.render(ui);
+                                let partial = if self.inputs[0].package.smali.is_truncated() {
+                                    " (partial listing)"
+                                } else { "" };
+                                let count = hits.len();
+                                let suffix = if capped { "+" } else { "" };
+                                ui.set_text(self.w.status, &format!("{count}{suffix} matching lines for {query}{partial}"));
+                                ui.set_text(self.w.heading, "Smali search results");
+                                ui.set_visible(self.w.entries, false);
+                                ui.set_visible(self.w.hits, true);
+                                ui.set_enabled(self.w.up, true);
+                                self.hits = hits;
+                                ui.set_list_model(self.w.hits, labels);
+                            }
+                        }
                         Ok(Outcome::Preview(name, result)) => {
                             if self.page == Page::Archive && self.selected.as_ref() == Some(&name) {
                                 match result {
@@ -501,6 +580,28 @@ impl App for Viewer {
                                         self.display_preview(ui);
                                     }
                                     Err(e) => ui.set_text(self.w.status, &e),
+                                }
+                            }
+                        }
+                        Ok(Outcome::CallSite(row, source, site)) => {
+                            if self.page == Page::Findings && ui.selected(self.w.report) == Some(row) {
+                                if let Some(site) = site {
+                                    self.page = Page::Smali;
+                                    self.folder.clear();
+                                    self.selected = None;
+                                    self.render(ui);
+                                    ui.set_text(self.w.heading, &format!("{source}    {}", site.caller));
+                                    let start = site.lines[..site.line].iter().map(|s| s.len() + 1).sum::<usize>();
+                                    ui.set_visible(self.w.entries, false);
+                                    ui.set_visible(self.w.document, true);
+                                    ui.set_enabled(self.w.up, true);
+                                    self.configure_wrap(ui, true);
+                                    ui.set_text(self.w.document, &site.lines.join("\n"));
+                                    ui.select_text(self.w.document, start..start + site.lines[site.line].len());
+                                    ui.focus(self.w.document);
+                                    ui.set_text(self.w.status, &format!("Call in {source}"));
+                                } else {
+                                    ui.set_text(self.w.status, &format!("Method referenced in {source}. No matching invoke instruction found."));
                                 }
                             }
                         }
@@ -792,6 +893,8 @@ fn format_preview(bytes: &[u8], size: u64) -> ArchivePreview {
     }
 }
 enum Outcome {
+    Search(String, Vec<(String, usize)>, Vec<String>, bool),
+    CallSite(usize, String, Option<yarix_apk::CallSite>),
     Packed(String),
     Loaded(Vec<Arc<Input>>, Vec<String>, DirectoryIndex, DirectoryIndex),
     Exported(String),
@@ -949,6 +1052,13 @@ pub(super) fn viewer(paths: Vec<String>, rule_file: String) -> i32 {
                                         b.label("").dim().fill().bind(&mut w.dir);
                                     });
                                 });
+                                b.row().spacing(6).bind(&mut w.searchbar).children(|b| {
+                                    b.text_field("").placeholder("Search all listed Smali classes")
+                                        .fill().on_submit(Msg::SearchSmali).bind(&mut w.smali_query);
+                                    b.button("Search").on_click(Msg::SearchSmali);
+                                });
+                                b.list(Vec::<String>::new()).fill()
+                                    .on_activate(Msg::SearchHit).bind(&mut w.hits);
                                 b.list(Items::default())
                                     .fill()
                                     .on_activate(Msg::Enter)
@@ -1011,6 +1121,7 @@ pub(super) fn viewer(paths: Vec<String>, rule_file: String) -> i32 {
                 pack_output: String::new(),
                 pack_key: String::new(),
                 credentials: [WidgetId::NONE; 3],
+                hits: Vec::new(),
                 matches: Vec::new(),
                 inputs: Vec::new(),
                 w,

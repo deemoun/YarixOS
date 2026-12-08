@@ -148,20 +148,28 @@ impl Rules {
                 None => Err(err()),
             }
         };
-        let mut seen = vec![false; self.0.len()];
-        for m in methods.chunks_exact(8) {
+        let mut offsets = vec![None; self.0.len()];
+        let methods_start = u32at(92).ok_or_else(err)?;
+        for (slot, m) in methods.chunks_exact(8).enumerate() {
             let class = string(word(types, u16::from_le_bytes([m[0], m[1]]) as usize)?)?;
             let name = string(u32::from_le_bytes(m[4..8].try_into().unwrap()) as usize)?;
             for (index, r) in self.0.iter().enumerate() {
-                if r.dex && !seen[index] && r.key.as_bytes() == class && r.value.as_bytes() == name
+                if r.dex
+                    && offsets[index].is_none()
+                    && r.key.as_bytes() == class
+                    && r.value.as_bytes() == name
                 {
-                    seen[index] = true;
+                    offsets[index] = Some(methods_start + slot * 8);
                 }
             }
         }
-        for (rule, matched) in self.0.iter().zip(seen) {
-            if matched {
-                hits.push(rule.hit(path, format!("{}->{}", rule.key, rule.value)));
+        for (rule, offset) in self.0.iter().zip(offsets) {
+            if let Some(offset) = offset {
+                let mut hit = rule.hit(path, format!("{}->{}", rule.key, rule.value));
+                hit.as_object_mut()
+                    .unwrap()
+                    .insert("methodIdOffset", offset as u64);
+                hits.push(hit);
             }
         }
         Ok(())

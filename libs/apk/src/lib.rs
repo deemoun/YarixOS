@@ -20,7 +20,7 @@ mod opcodes;
 pub mod pack;
 mod smali;
 pub use manifest::render_xml;
-pub use smali::Smali;
+pub use smali::{Smali, CallSite, find_call_site};
 mod report;
 mod rules;
 pub use report::{Report, diff_report, inspect_report, scan_report};
@@ -305,14 +305,16 @@ fn index_package(
                 Err(note) => scan_notes.push(note),
                 Ok(()) => {
                     let references = findings.split_off(before);
-                    if let Err(e) = smali::render(
-                        &name,
-                        &payload,
-                        rules,
-                        &mut smali,
-                        &mut findings,
-                        &mut scan_notes,
-                    ) {
+                    if !smali.is_truncated()
+                        && let Err(e) = smali::render(
+                            &name,
+                            &payload,
+                            rules,
+                            &mut smali,
+                            &mut findings,
+                            &mut scan_notes,
+                        )
+                    {
                         scan_notes.push(format!("{name}: {e}"));
                     }
                     for r in references {

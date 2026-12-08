@@ -118,6 +118,26 @@ fn custom_dex_rules_match_owner_and_method_together() {
         f.get("caller").unwrap().as_str(),
         Some("Ldev/yarix/qa/Main;-><init>()V")
     );
+    let (dex, _) = p
+        .entry_prefix("classes.dex", usize::MAX, |at, buf| {
+            buf.copy_from_slice(&OLD[at as usize..at as usize + buf.len()]);
+            Ok(())
+        })
+        .unwrap();
+    let evidence = f.get("evidence").unwrap().as_str().unwrap();
+    let site = yarix_apk::find_call_site("classes.dex", &dex, evidence, None, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(site.lines[site.line], p.smali.lines[row]);
+    assert_eq!(
+        Some(site.caller.as_str()),
+        f.get("caller").unwrap().as_str()
+    );
+    assert!(
+        yarix_apk::find_call_site("classes.dex", &dex, evidence, Some(&site.caller), Some(1))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(f.get("codeUnitOffset").unwrap().as_u64(), Some(0));
     assert_eq!(p.findings[0].get("id").unwrap().as_str(), Some("found"));
     assert_eq!(
