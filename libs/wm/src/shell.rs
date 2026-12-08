@@ -505,6 +505,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LauncherHit {
+    Page(bool),
     App(usize),
     Power,
     Inside,
@@ -528,6 +529,7 @@ pub(crate) struct Launcher {
 const L_W: i32 = 572;
 const L_COLS: i32 = 5;
 const L_ROWS: i32 = 3;
+const PAGE_SIZE: usize = (L_ROWS * L_COLS) as usize;
 const L_TILE: Size = Size::new(104, 104);
 const L_PAD: i32 = 26;
 const L_GRID_Y: i32 = 112;
@@ -576,9 +578,27 @@ impl Launcher {
                 self.matches.push(i);
             }
         }
-        self.matches.truncate((L_COLS * L_ROWS) as usize);
         self.sel = self.sel.min(self.matches.len().saturating_sub(1));
         self.dirty = true;
+    }
+
+    fn page_button(&self, next: bool) -> Rect {
+        let power = self.power_btn();
+        Rect::new(self.px(if next { 322 } else { 214 }), power.y, power.w, power.h)
+    }
+
+    fn can_page(&self, next: bool) -> bool {
+        let page = self.sel / PAGE_SIZE;
+        if next { (page + 1) * PAGE_SIZE < self.matches.len() } else { page > 0 }
+    }
+
+    pub fn change_page(&mut self, next: bool) {
+        if self.can_page(next) {
+            let start = self.sel / PAGE_SIZE * PAGE_SIZE;
+            self.sel = if next { start + PAGE_SIZE } else { start - PAGE_SIZE };
+            self.hover = None;
+            self.dirty = true;
+        }
     }
 
     fn tile(&self, k: usize) -> Rect {
@@ -604,8 +624,12 @@ impl Launcher {
             return Some(LauncherHit::Power);
         }
         let i = self.px(4);
-        for k in 0..self.matches.len() {
-            if self.tile(k).inset(i, i).contains(l) {
+        for next in [false, true] {
+            if self.can_page(next) && self.page_button(next).contains(l) { return Some(LauncherHit::Page(next)); }
+        }
+        let start = self.sel / PAGE_SIZE * PAGE_SIZE;
+        for k in start..self.matches.len().min(start + PAGE_SIZE) {
+            if self.tile(k - start).inset(i, i).contains(l) {
                 return Some(LauncherHit::App(k));
             }
         }
@@ -645,9 +669,12 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         l.cache = Surface::new(size.w, size.h);
     }
     let colors = look.ui.colors;
-    let tiles: Vec<Rect> = (0..l.matches.len()).map(|k| l.tile(k)).collect();
+    let start = l.sel / PAGE_SIZE * PAGE_SIZE;
+    let matches = &l.matches[start..l.matches.len().min(start + PAGE_SIZE)];
+    let page_buttons = [false, true].map(|next| (next, l.page_button(next), l.can_page(next)));
+    let tiles: Vec<Rect> = (0..matches.len()).map(|k| l.tile(k)).collect();
     let power = l.power_btn();
-    let (hover, sel, matches) = (l.hover, l.sel, l.matches.clone());
+    let (hover, sel) = (l.hover, l.sel);
     let mut c = l.cache.canvas();
     c.clear(Color::TRANSPARENT);
     let (px, pxf) = (|v: i32| look.px(v), |v: f32| look.pxf(v));
@@ -688,6 +715,7 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         let Some(a) = apps.get(app) else { continue };
         let i4 = px(4);
         let cell = t.inset(i4, i4);
+        let k = start + k;
         if k == sel {
             c.fill_rounded_rect(cell, pxf(5.0), colors.accent_soft.fade(if look.dark { 200 } else { 255 }));
             c.stroke_rounded_rect(cell, pxf(5.0), pxf(1.5), colors.accent.fade(150));
@@ -715,6 +743,17 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
     icons.draw_centered(&mut c, Icon::Yarix, avatar, px(28), colors.accent);
     draw_text(&mut c, g, &style(look, 14.0, colors.text),
         Point::new(avatar.right() + px(10), fy + px(33)), "YarixOS");
+    if l.matches.len() > PAGE_SIZE {
+        let mut page = Buf::<24>::new();
+        let _ = write!(page, "{} / {}", start / PAGE_SIZE + 1, l.matches.len().div_ceil(PAGE_SIZE));
+        text_centered(&mut c, g, &cap, Rect::new(px(250), fy, px(72), foot), page.as_str());
+        for (next, rect, enabled) in page_buttons {
+            if enabled {
+                if hover == Some(LauncherHit::Page(next)) { c.fill_rounded_rect(rect, pxf(6.0), look.btn_hover); }
+                icons.draw_centered(&mut c, if next { Icon::ChevronRight } else { Icon::ChevronLeft }, rect, px(18), colors.text);
+            }
+        }
+    }
     if hover == Some(LauncherHit::Power) {
         c.fill_rounded_rect(power, pxf(10.0), look.btn_hover);
     }

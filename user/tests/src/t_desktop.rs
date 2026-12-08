@@ -20,6 +20,14 @@ use vibe_rt::{AsHandle, service};
 use crate::{Test, check, check_eq, child};
 
 pub static TESTS: &[Test] = &[Test {
+    name: "desktop::file_activity_requires_capability",
+    f: || {
+        if let Some(resource) = crate::t_polish::resource() {
+            let reduced = resource.duplicate(rights::BASIC).unwrap();
+            check_eq!(vibe_rt::sys::file_activity(&reduced).err(), Some(Error::ACCESS));
+        }
+    },
+}, Test {
     name: "desktop::launch_by_id",
     f: launch_by_id,
 }, Test {

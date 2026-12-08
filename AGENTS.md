@@ -256,6 +256,8 @@ Keep blocking launches, filesystem scans and long-running app work off UI thread
 
 Desktop callers use `vibe_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
 
+File Activity (`/bin/fileactivity`) receives a reduced `FILE_INSPECT` resource from the desktop launcher. Its single live channel reports successful userspace file operations, process identity, uptime, transferred bytes for reads/writes, and paths. File handles report their path at open. Rename includes both paths. Capture excludes the observer's own operations and secret-store calls. The monitor keeps the newest 256 rows and reports channel overflow on the next delivered event.
+
 Disk Utility (`app:com.yarixos.diskutility`) reads mounted volume statistics on a worker. It shows format, access mode, capacity and space available for new data. Refresh takes a new snapshot.
 
 Click the panel clock to see the local month. Double-click the clock or the open month grid to launch Calendar, which supports previous month, next month and Today.

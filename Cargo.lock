@@ -429,6 +429,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileactivity"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "yarix-sdk",
+]
+
+[[package]]
 name = "files"
 version = "0.2.0"
 dependencies = [

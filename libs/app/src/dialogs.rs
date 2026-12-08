@@ -38,7 +38,7 @@
 //!
 //! ## File chooser ([`FileDialog`])
 //!
-//! Places (Home `/data/home`, Data `/data`, System `/`), a path field (type a folder and
+//! Places (Home `/data/home`, Data `/data`, System `/`, Shared `/shared` when mounted), a path field (type a folder and
 //! Enter, or a full file path), the folder listed with folders first and names sorted
 //! case-insensitively (hidden dot-files left out), an extension filter, a "New folder"
 //! button, and in save mode a name field with overwrite confirmation. Keyboard: Tab cycles;
@@ -340,21 +340,16 @@ pub fn home_dir() -> String {
     }
 }
 
-const PLACES: [(&str, Icon); 3] = [
-    ("Home", Icon::Home),
-    ("Data", Icon::Folder),
-    ("System", Icon::Settings),
+// Home is resolved on selection so the usual data/system fallback still applies.
+const PLACES: &[(&str, Icon, Option<&str>)] = &[
+    ("Home", Icon::Home, None),
+    ("Data", Icon::Folder, Some("/data")),
+    ("System", Icon::Settings, Some("/")),
 ];
-
-fn place_path(i: usize) -> String {
-    match i {
-        0 => home_dir(),
-        1 => String::from("/data"),
-        _ => String::from("/"),
-    }
-}
+const SHARED: (&str, Icon, Option<&str>) = ("Shared", Icon::Folder, Some("/shared"));
 
 struct FileState<M> {
+    places: Vec<(&'static str, Icon, Option<&'static str>)>,
     opts: FileDialog,
     done: fn(Option<String>) -> M,
     dir: String,
@@ -504,7 +499,12 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
             .or_else(|| LAST_DIR.lock().clone())
             .filter(|d| fs::metadata(d).is_ok_and(|m| m.is_dir()))
             .unwrap_or_else(home_dir);
+        let mut places = PLACES.to_vec();
+        if fs::statfs("/shared").is_ok_and(|s| s.name == "virtio-9p") {
+            places.push(SHARED);
+        }
         let mut s = Box::new(FileState {
+            places,
             opts,
             done,
             dir: String::new(),
@@ -594,13 +594,9 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
                     .spacing(10)
                     .align_items(Align::Stretch)
                     .children(|b| {
-                        let places: Vec<String> =
-                            PLACES.iter().map(|p| String::from(p.0)).collect();
                         let items = VecModel {
-                            items: PLACES
-                                .iter()
-                                .zip(&places)
-                                .map(|(p, n)| ListItem::new(n).icon(p.1, Tone::Accent))
+                            items: st.places.iter()
+                                .map(|&(name, icon, _)| ListItem::new(name).icon(icon, Tone::Accent))
                                 .collect(),
                         };
                         b.list(items).width(130).on_select(on_place::<M>);
@@ -793,7 +789,8 @@ impl<M: Clone + From<DialogMsg> + 'static> FileState<M> {
         let save = self.opts.mode == FileMode::Save;
         match msg {
             Inner::Place(i) => {
-                let p = place_path(i);
+                let &(_, _, path) = self.places.get(i)?;
+                let p = path.map_or_else(home_dir, String::from);
                 self.navigate(ui, &p);
                 ui.focus(self.list);
             }

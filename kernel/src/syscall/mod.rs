@@ -61,6 +61,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::FUTEX_WAKE => "futex_wake",
         sys::TIMER_CREATE => "timer_create",
         sys::TIMER_SET => "timer_set",
+        sys::FS_ACTIVITY => "fs_activity",
         sys::FS_OPEN => "fs_open",
         sys::FILE_READ => "file_read",
         sys::FILE_WRITE => "file_write",

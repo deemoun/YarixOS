@@ -268,6 +268,10 @@ pub mod sys {
     /// `secret_remove(resource_h, name, name_len) -> 0`. Removes the record and commits the
     /// volume (**blocks**). Errors: `NOT_FOUND`, `READ_ONLY`, `IO`.
     pub const SECRET_REMOVE: u64 = 85;
+    /// Subscribe to successful userspace filesystem operations, returning a readable channel.
+    /// Each UTF-8 message contains dropped-count, uptime-ms, PID, operation, byte count
+    /// (or "-"), escaped process name and escaped path, separated by tabs.
+    pub const FS_ACTIVITY: u64 = 86;
 
     /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
     pub const FS_FIRST: u64 = 70;
@@ -610,6 +614,8 @@ pub mod rights {
     pub const AUTOMATE: u32 = 1 << 12;
     /// Inspect captured network packet bytes.
     pub const PACKET_INSPECT: u32 = 1 << 13;
+    /// Observe system-wide filesystem activity metadata.
+    pub const FILE_INSPECT: u32 = 1 << 14;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;

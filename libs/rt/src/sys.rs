@@ -42,6 +42,13 @@ pub fn audio_set_volume(root: u32, value: u8) -> Result<()> {
     ret(raw(sys::AUDIO_SET_VOLUME, root as u64, value as u64, 0, 0, 0, 0)).map(|_| ())
 }
 
+/// Subscribe to filesystem activity with a FILE_INSPECT resource.
+pub fn file_activity(resource: &crate::Handle) -> Result<crate::channel::Channel> {
+    let raw = ret(raw(sys::FS_ACTIVITY, resource.raw() as u64, 0, 0, 0, 0, 0))?;
+    // SAFETY: a successful FS_ACTIVITY returns a new owned channel endpoint.
+    Ok(crate::channel::Channel::from_handle(unsafe { crate::Handle::from_raw(raw as u32) }))
+}
+
 pub fn nop() -> i64 {
     raw(sys::NOP, 0, 0, 0, 0, 0, 0)
 }

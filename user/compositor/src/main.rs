@@ -1060,6 +1060,7 @@ impl Compositor {
             return out;
         };
         let mut r = if matches!(command, "/bin/monitor" | "/bin/settings") { rights::PACKET_INSPECT } else { 0 };
+        if g.caps & options::caps::FILE_INSPECT != 0 { r |= rights::FILE_INSPECT; }
         if g.caps & options::caps::PROCESS != 0 {
             r |= rights::OPEN_PROCESS;
         }

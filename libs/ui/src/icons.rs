@@ -84,6 +84,7 @@ impl Icon {
     /// Identity colour for an app glyph on the current desktop palette.
     pub fn app_accent(self, dark: bool) -> Color {
         let (light, night) = match self {
+            Self::Eye => (0x85561D, 0xE9CA83),
             Self::Clock => (0x006F74, 0x67DEE4),
             Self::Grid => (0x633DB2, 0xAE91FF),
             Self::Counter => (0x966000, 0xFFD34F),

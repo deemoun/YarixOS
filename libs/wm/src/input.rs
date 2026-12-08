@@ -150,7 +150,7 @@ impl Engine {
             self.panel.hover = ph;
         }
         let lh = match hit {
-            Hit::Launcher(h @ (LauncherHit::App(_) | LauncherHit::Power)) => Some(h),
+            Hit::Launcher(h @ (LauncherHit::App(_) | LauncherHit::Page(_) | LauncherHit::Power)) => Some(h),
             _ => None,
         };
         if self.launcher.hover != lh {
@@ -697,6 +697,10 @@ impl Engine {
                 let px = |v: i32| self.look.px(v);
                 let anchor = Rect::new(l.right() - px(60), l.bottom() - px(52), px(48), px(40));
                 self.open_menu(MenuAnchor::Power(anchor));
+            }
+            ShellTarget::Launcher(LauncherHit::Page(next)) => {
+                self.launcher.change_page(next);
+                self.damage.add(self.launcher.rect);
             }
             ShellTarget::Launcher(LauncherHit::Inside) => {}
             ShellTarget::Menu(i) => self.menu_activate(i),

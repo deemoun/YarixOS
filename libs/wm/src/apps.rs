@@ -40,11 +40,14 @@ pub mod caps {
 
     /// May automate open desktop apps.
     pub const AUTOMATE: u32 = 32;
+    /// May observe filesystem activity.
+    pub const FILE_INSPECT: u32 = 64;
 
     /// The flag of a capability name.
     pub fn from_name(name: &str) -> Option<u32> {
         match name {
             "process" => Some(PROCESS),
+            "file-inspect" => Some(FILE_INSPECT),
             "network" => Some(NETWORK),
             "services" => Some(SERVICES),
             "automate" => Some(AUTOMATE),

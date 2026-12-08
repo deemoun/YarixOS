@@ -488,7 +488,8 @@ fn hostile() {
     check_eq!(raw(nr::FILE_SET_TIMES, [rh, 0, 0, 0, 0, 0]), err(E::ACCESS));
     // Unused numbers of the range (the secret store's calls follow FILE_SET_TIMES).
     check_eq!(nr::SECRET_READ, nr::FILE_SET_TIMES + 1);
-    for n in [nr::SECRET_REMOVE + 1, nr::FS_LAST] {
+    check_eq!(raw(nr::FS_ACTIVITY, [0; 6]), err(E::BAD_HANDLE));
+    for n in nr::FS_ACTIVITY + 1..=nr::FS_LAST {
         check_eq!(raw(n, [0; 6]), err(E::NOSYS));
     }
     for n in [nr::SECRET_READ, nr::SECRET_WRITE, nr::SECRET_REMOVE] {

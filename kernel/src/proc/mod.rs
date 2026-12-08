@@ -753,6 +753,7 @@ pub fn start_init() {
             | rights::NET_ADMIN
             | rights::SECRETS
             | rights::POWER
+            | rights::FILE_INSPECT
             | rights::PACKET_INSPECT
             | rights::AUTOMATE
     )];

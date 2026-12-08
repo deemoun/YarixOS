@@ -11,6 +11,7 @@
 //! context; dropping a [`File`] never blocks (disk closes are deferred, see
 //! [`Node::close`]).
 
+pub mod activity;
 pub mod console;
 pub mod disk;
 pub mod fairlock;
@@ -448,6 +449,7 @@ struct FileState {
 
 /// An open file or directory.
 pub struct File {
+    pub(crate) opened_path: String,
     koid: u64,
     node: Arc<dyn Node>,
     fs: Option<Arc<dyn FileSystem>>,
@@ -467,6 +469,7 @@ impl File {
         Arc::new(Self {
             koid: new_koid(),
             node,
+            opened_path: String::new(),
             fs: None,
             fs_id: 0,
             append: false,
@@ -487,9 +490,13 @@ impl File {
         let dir = r.node.kind() == vfs::KIND_DIR;
         let mounts = if dir { child_mounts(comps) } else { Vec::new() };
         let hide_secrets = dir && is_protected_root(comps);
+        let mut opened_path = String::with_capacity(comps.iter().map(|s| s.len() + 1).sum::<usize>().max(1));
+        if comps.is_empty() { opened_path.push('/'); }
+        for component in comps { opened_path.push('/'); opened_path.push_str(component); }
         Arc::new(Self {
             koid: new_koid(),
             node: r.node,
+            opened_path,
             fs: Some(r.fs),
             fs_id: r.fs_id,
             append,

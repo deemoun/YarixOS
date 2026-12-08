@@ -82,6 +82,12 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::FUTEX_WAKE => futex_wake(a[0], a[1]),
         sys::TIMER_CREATE => timer_create(),
         sys::TIMER_SET => timer_set(hv(a[0])?, a[1]),
+        sys::FS_ACTIVITY => {
+            let p = proc::current();
+            p.get::<Resource>(hv(a[0])?, rights::FILE_INSPECT)?;
+            let reader = fs::activity::subscribe(p.pid())?;
+            add(&p, reader, rights::READ | rights::WAIT)
+        }
         sys::FS_OPEN => fs_open(a[0], a[1], a[2]),
         sys::FILE_READ => file_read(hv(a[0])?, a[1], a[2]),
         sys::FILE_WRITE => file_write(hv(a[0])?, a[1], a[2]),
@@ -684,7 +690,11 @@ fn fs_open(ptr: u64, len: u64, flags: u64) -> SysResult {
         return Err(Error::LIMIT);
     }
     let (f, r) = fs::ops::open(&path, flags)?;
-    add(&p, f, r)
+    let h = add(&p, f.clone(), r)?;
+    let op = if flags & vibe_abi::fs::TRUNC != 0 { "Open/trunc" }
+        else if flags & vibe_abi::fs::CREATE != 0 { "Open/create" } else { "Open" };
+    fs::activity::note(op, &f.opened_path, None, None);
+    Ok(h)
 }
 
 /// Console reads and file I/O go through a kernel buffer of at most this size per step.
@@ -729,6 +739,7 @@ fn file_read(h: u32, buf: u64, len: u64) -> SysResult {
             break;
         }
     }
+    fs::activity::note("Read", &f.opened_path, Some(done as u64), None);
     Ok(done as u64)
 }
 
@@ -759,6 +770,7 @@ fn file_write(h: u32, buf: u64, len: u64) -> SysResult {
             break;
         }
     }
+    if let Some(f) = downcast_ref::<File>(&e.obj) { fs::activity::note("Write", &f.opened_path, Some(done as u64), None); }
     Ok(done as u64)
 }
 
@@ -779,6 +791,7 @@ fn file_readdir(h: u32, buf: u64, count: u64) -> SysResult {
     let mut ents = vec![DirEntry::empty(); count];
     let n = f.readdir(&mut ents)?;
     copy_to_user(usize_arg(buf), slice_bytes(&ents[..n]))?;
+    fs::activity::note("List", &f.opened_path, None, None);
     Ok(n as u64)
 }
 
@@ -786,7 +799,9 @@ fn file_get_vmo(h: u32) -> SysResult {
     let p = proc::current();
     let f = p.get::<File>(h, rights::READ)?;
     let v = f.node().vmo()?;
-    add(&p, v, FILE_VMO_RIGHTS)
+    let h = add(&p, v, FILE_VMO_RIGHTS)?;
+    fs::activity::note("Get VMO", &f.opened_path, None, None);
+    Ok(h)
 }
 
 // ---- system -----------------------------------------------------------------------------

@@ -680,3 +680,16 @@ fn clock_calendar_opens_on_single_click_and_launches_on_double_click() {
     assert!(!r.eng.menu_open());
     assert!(r.actions.is_empty());
 }
+
+#[test]
+fn launcher_can_browse_back_and_open_an_app_beyond_the_first_page() {
+    let apps = (0..16).map(|i| AppEntry::new(&format!("App {i}"), Icon::Grid, &format!("/bin/app{i}"))).collect();
+    let mut r = Raw::with(Config { apps, ..Config::default() });
+    r.click(35, 768);
+    r.wait(200);
+    r.click(346, 703);
+    r.click(237, 703);
+    r.click(346, 703);
+    r.click(85, 400);
+    assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/app15".into() }]);
+}

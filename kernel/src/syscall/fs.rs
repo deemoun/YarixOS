@@ -26,13 +26,30 @@ pub const IO_CHUNK: usize = 256 * 1024;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
-        sys::FS_MKDIR => ops::mkdir(&path(a[0], a[1])?).map(|_| 0),
-        sys::FS_UNLINK => ops::unlink(&path(a[0], a[1])?).map(|_| 0),
-        sys::FS_RMDIR => ops::rmdir(&path(a[0], a[1])?).map(|_| 0),
+        sys::FS_MKDIR => {
+            let p = path(a[0], a[1])?;
+            ops::mkdir(&p)?;
+            fs::activity::note("Mkdir", &p, None, None);
+            Ok(0)
+        },
+        sys::FS_UNLINK => {
+            let p = path(a[0], a[1])?;
+            ops::unlink(&p)?;
+            fs::activity::note("Unlink", &p, None, None);
+            Ok(0)
+        },
+        sys::FS_RMDIR => {
+            let p = path(a[0], a[1])?;
+            ops::rmdir(&p)?;
+            fs::activity::note("Rmdir", &p, None, None);
+            Ok(0)
+        },
         sys::FS_RENAME => {
             let from = path(a[0], a[1])?;
             let to = path(a[2], a[3])?;
-            ops::rename(&from, &to).map(|_| 0)
+            ops::rename(&from, &to)?;
+            fs::activity::note("Rename", &from, None, Some(&to));
+            Ok(0)
         }
         sys::FS_STAT => {
             let p = path(a[0], a[1])?;
@@ -49,7 +66,9 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         }
         sys::FILE_TRUNCATE => {
             let f = file(a[0], rights::WRITE)?;
-            f.node().truncate(a[1]).map(|_| 0)
+            f.node().truncate(a[1])?;
+            fs::activity::note("Truncate", &f.opened_path, Some(a[1]), None);
+            Ok(0)
         }
         sys::FILE_SYNC => {
             let f = file(a[0], 0)?;
@@ -124,6 +143,7 @@ fn read_at(h: u64, buf: u64, len: u64, off: u64) -> SysResult {
             break;
         }
     }
+    fs::activity::note("Read at", &f.opened_path, Some(done as u64), None);
     Ok(done as u64)
 }
 
@@ -149,6 +169,7 @@ fn write_at(h: u64, buf: u64, len: u64, off: u64) -> SysResult {
             break;
         }
     }
+    fs::activity::note("Write at", &f.opened_path, Some(done as u64), None);
     Ok(done as u64)
 }
 
