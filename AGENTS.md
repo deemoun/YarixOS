@@ -374,7 +374,7 @@ HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.p
   kind unquoted, and after `=`/`:` in an assignment or an argument that looks like one, `export P=~/b:~/c`,
   as bash outside POSIX mode). `$NAME`, `${NAME}`, `$?` (also right after a `$(...)` in the same
   command), `$$`, `$!`, `$RANDOM`, `$LINENO`; unless set or inherited, `$HOME` (`/data`, else `/`), `$PWD`
-  (the working directory), `$SHELL` (`/bin/sh`), `$USER` (`vibe`), `$TMPDIR` (`/data/tmp`, made when first
+  (the working directory), `$SHELL` (`/bin/sh`), `$USER` (`yarix`), `$TMPDIR` (`/data/tmp`, made when first
   read) read as defaults (not exported: `export HOME` exports it; `HOME+=x` appends to the default; `unset`
   removes it until assigned, `unset HOME; cd` is `HOME not set`); `cd` sets `OLDPWD` (and `PWD` once set),
   `cd -` goes back. No `FUNCNAME`. `${N:-w}`, `${N:=w}`, `${N:+w}`, `${N:?msg}` and the same without the colon (unset only),
@@ -489,7 +489,7 @@ HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.p
   a crashed or killed sshd (backoff 1..16 s, 5 times; to stop it, set `enabled = no` first), not one that
   refused to start (exit 2 settings, 3 no entropy/host key/port).
   **Settings -> Remote Login** manages it with the mouse, effective at once: on/off, port, "how to connect"
-  (`ssh -p PORT vibe@ADDR`, following the net watch), the host key's fingerprint (never the private key file),
+  (`ssh -p PORT yarix@ADDR`, following the net watch), the host key's fingerprint (never the private key file),
   `authorized_keys` (list with fingerprints, refused lines shown, add by paste or `.pub` file, remove with a
   confirmation; private keys, also a bare OpenSSH key body, refused and never stored or logged; erased: the key
   field's buffer and undo history and the file read buffer; not reached: the compositor's clipboard, text shaped
@@ -520,7 +520,7 @@ HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.p
   PEER_CLOSED: not managed here. Not protected by the capability: any program can write `sshd.conf` and
   `authorized_keys` (no permission bits), which applies at the next boot (keys: next connection); the
   capability only gates applying settings now. Removing a key does not end sessions already open with it.
-  From the host: `cargo xtask run --ssh --ssh-key FILE.pub`, then `ssh -p 2222 vibe@127.0.0.1` (OpenSSH 10
+  From the host: `cargo xtask run --ssh --ssh-key FILE.pub`, then `ssh -p 2222 yarix@127.0.0.1` (OpenSSH 10
   prints a post-quantum warning: `-o WarnWeakCrypto=no`).
 
 ## Build, run, test

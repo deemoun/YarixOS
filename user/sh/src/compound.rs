@@ -636,7 +636,7 @@ impl Env for Shell {
             "HOME" => self.special.push_str(crate::shell::home()),
             "SHELL" => self.special.push_str("/bin/sh"),
             "PATH" => self.special.push_str("/bin"),
-            "USER" => self.special.push_str("vibe"),
+            "USER" => self.special.push_str(crate::DEFAULT_USER),
             "TMPDIR" => {
                 self.special.push_str(crate::shell::TMPDIR);
                 if !self.tmp_made {

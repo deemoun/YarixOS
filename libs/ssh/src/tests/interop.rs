@@ -401,7 +401,7 @@ impl Fixture {
             .arg(d.join(key))
             .args(["-p", &self.port.to_string()])
             .args(extra)
-            .arg("vibe@127.0.0.1");
+            .arg("yarix@127.0.0.1");
         if let Some(cmd) = cmd {
             c.arg(cmd);
         }

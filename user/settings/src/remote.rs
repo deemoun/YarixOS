@@ -649,8 +649,8 @@ impl RemotePage {
             .filter(|i| i.present && !i.disabled && i.link_up)
             .and_then(|i| i.addr.map(|(a, _)| a));
         let line = match addr {
-            Some(a) if port == 22 => format!("ssh vibe@{a}"),
-            Some(a) => format!("ssh -p {port} vibe@{a}"),
+            Some(a) if port == 22 => format!("ssh yarix@{a}"),
+            Some(a) => format!("ssh -p {port} yarix@{a}"),
             None => String::from("No network address: connect the network first."),
         };
         ui.set_text(self.ids.connect, &line);

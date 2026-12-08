@@ -21,7 +21,7 @@ For other Linux distributions, install the packages providing `qemu-system-aarch
 Open a terminal in the download folder. On Windows, a file in your Windows Downloads folder is accessible from Ubuntu under `/mnt/c/Users/<username>/Downloads`. Run the command with your downloaded filename:
 
 ```sh
-sh run-img.sh YarixOS-v0.1.1-arm64-uefi.img.gz
+sh run-img.sh YarixOS-v0.2.0-arm64-uefi.img.gz
 ```
 
 On first launch the script expands the archive beside the download. Subsequent launches reuse the writable `.img` and keep your guest files and settings. You can also pass the `.img` directly. The guest sees the launcher's `Shared/` folder at `/shared`. To share another folder, append `--share "/path/to/folder"`. For a serial console, append `--headless`.
@@ -38,7 +38,7 @@ Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 ./run.sh --share ~/APKs     # use this host folder as /shared
 ./run.sh --headless        # serial console only: a shell in your terminal
 ./run.sh --webui           # print the URL for the headless graphical desktop
-./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 vibe@127.0.0.1
+./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 yarix@127.0.0.1
 cargo xtask screenshot out.png    # boot headless and save the screen
 ```
 

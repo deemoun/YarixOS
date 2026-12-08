@@ -135,7 +135,7 @@ fn silent_peers_end_at_each_phase_deadline() {
     // A trickle of auth failures does not extend it either.
     for t in [5_000, 15_000, 25_000] {
         p.now = t;
-        p.c.userauth_method("vibe", "none", &[]).unwrap();
+        p.c.userauth_method("yarix", "none", &[]).unwrap();
         assert!(p.pump());
     }
     p.now = l.login_grace_ms;
@@ -303,13 +303,13 @@ fn authorized_keys_load_once_and_only_when_authentication_starts() {
     // Key exchange, service, a "none" probe: nothing loaded yet.
     assert!(p.pump());
     p.c.service_request(b"ssh-userauth").unwrap();
-    p.c.userauth_method("vibe", "none", &[]).unwrap();
+    p.c.userauth_method("yarix", "none", &[]).unwrap();
     assert!(p.pump());
     assert_eq!(loads.get(), 0);
     // The first public key attempt loads them; later ones reuse them.
-    p.c.userauth_request("vibe", &stranger_key(), true).unwrap();
-    p.c.userauth_request("vibe", &user_key(), false).unwrap();
-    p.c.userauth_request("vibe", &user_key(), true).unwrap();
+    p.c.userauth_request("yarix", &stranger_key(), true).unwrap();
+    p.c.userauth_request("yarix", &user_key(), false).unwrap();
+    p.c.userauth_request("yarix", &user_key(), true).unwrap();
     assert!(p.pump());
     assert_eq!(loads.get(), 1);
     assert!(p.s.is_authenticated());

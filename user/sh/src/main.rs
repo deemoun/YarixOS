@@ -106,6 +106,9 @@ use shell::Shell;
 #[cfg(target_os = "none")]
 vibe_rt::entry!(shell::main);
 
+#[cfg(target_os = "none")]
+const DEFAULT_USER: &str = "yarix";
+
 /// Host builds (`cargo test -p sh`) only exercise the library.
 #[cfg(not(target_os = "none"))]
 fn main() {}

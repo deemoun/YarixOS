@@ -134,7 +134,7 @@ options:
                         e.g. --hostfwd tcp::8080-:80
   --relay               run: also start the agent's relay (`cargo xtask relay`) on 127.0.0.1:8787
   --ssh [PORT]          run: start the SSH server (`sshd=22`) and forward 127.0.0.1:PORT
-                        (default 2222) to it: `ssh -p 2222 vibe@127.0.0.1`
+                        (default 2222) to it: `ssh -p 2222 yarix@127.0.0.1`
   --ssh-key FILE.pub    run: authorize the ssh-ed25519 key(s) of FILE.pub in the data disk
                         (/data/etc/ssh/authorized_keys; a blank disk is formatted first)
   --agent-key PROVIDER  run: store the agent's API key (anthropic|deepseek) in the data disk's
@@ -591,7 +591,7 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
         let (arg, fwd) = ssh::boot_options(port);
         o.desktop.push(arg);
         o.hostfwd.push(fwd);
-        eprintln!("xtask: SSH server on 127.0.0.1:{port}: ssh -p {port} vibe@127.0.0.1");
+        eprintln!("xtask: SSH server on 127.0.0.1:{port}: ssh -p {port} yarix@127.0.0.1");
     }
     if let Some(key) = &o.ssh_key {
         let disk = o.disk.as_ref().ok_or("--ssh-key needs a data disk")?;
