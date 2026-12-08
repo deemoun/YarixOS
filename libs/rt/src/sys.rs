@@ -803,6 +803,10 @@ pub fn http_append(id: u64, response: bool, bytes: &[u8]) {
 pub fn http_capture(resource: u32, enable: bool) -> Result<u64> {
     ret(raw(sys::HTTP_INSPECT, 2, 0, enable as u64, 0, 0, resource as u64))
 }
+/// Read the HTTP capture switch without fetching exchange metadata.
+pub fn http_capture_active(resource: u32) -> Result<bool> {
+    ret(raw(sys::HTTP_INSPECT, 6, 0, 0, 0, 0, resource as u64)).map(|on| on != 0)
+}
 pub fn http_view(resource: u32, id: u64, response: bool, offset: usize, buf: &mut [u8]) -> Result<usize> {
     ret(raw(sys::HTTP_INSPECT, if id == 0 { 3 } else { 4 + response as u64 }, id, offset as u64,
         buf.as_mut_ptr() as u64, buf.len() as u64, resource as u64)).map(|n| n as usize)

@@ -604,3 +604,34 @@ fn desktop_double_click_opens_home_or_the_selected_link() {
     r.click(55, 120);
     assert_eq!(r.actions.pop(), Some(HostAction::OpenDesktop(Some(link.into()))));
 }
+
+#[test]
+fn pinned_terminal_and_agent_control_their_own_windows() {
+    let mut r = Raw::with(Config {
+        apps: vec![AppEntry::new("Terminal", Icon::Terminal, "/bin/terminal"),
+                   AppEntry::new("Agent", Icon::Star, "/bin/terminal /bin/agent")],
+        ..Config::default()
+    });
+    r.eng.set_quick_launch(vec!["/bin/terminal".into(), "/bin/terminal /bin/agent".into()]);
+    let mut windows = Vec::new();
+    for command in ["/bin/terminal", "/bin/terminal /bin/agent"] {
+        let c = r.eng.client_connected_for(Some(command.into())).unwrap();
+        r.req(c, Request::Hello { version: vibe_proto::VERSION, app_name: "Terminal".into(), icon: 0 });
+        r.window(c, 1, 340, 200);
+        windows.push(c);
+    }
+    r.wait(300);
+    let terminal = r.eng.taskbar_button(windows[0], 1).unwrap();
+    let agent = r.eng.taskbar_button(windows[1], 1).unwrap();
+    assert_eq!(terminal.w, 34);
+    assert!(terminal.right() <= agent.x);
+    r.click(agent.x + 10, agent.y + 10);
+    r.wait(300);
+    assert!(r.info(windows[1], 1).minimized);
+    r.click(agent.x + 10, agent.y + 10);
+    r.wait(300);
+    assert!(r.info(windows[1], 1).focused);
+    assert!(!r.actions.iter().any(|a| matches!(a, HostAction::LaunchPinned(_))));
+    r.eng.set_quick_launch(vec!["/bin/terminal".into()]);
+    assert!(r.eng.taskbar_button(windows[1], 1).unwrap().w > agent.w);
+}

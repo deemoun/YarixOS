@@ -107,9 +107,9 @@ enum Op {
     Stroke(Path, f32),
 }
 
-const BODY: Color = Color::hex(0x1B2426);
-const RIM: Color = Color::WHITE;
-const ACCENT: Color = Color::hex(0x2EBBAA);
+const BODY: Color = Color::hex(0x102532);
+const RIM: Color = Color::hex(0xCEFFF5);
+const ACCENT: Color = vibe_ui::ACCENT_DARK;
 
 fn rect(p: &mut Path, x: f32, y: f32, w: f32, h: f32) {
     p.rect(x, y, w, h);

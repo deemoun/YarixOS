@@ -94,6 +94,19 @@ impl Engine {
         let items: Vec<(u32, i32)> = ids.into_iter().map(|(_, id, w)| (id, w)).collect();
         let pins = self.pins.iter().filter_map(|cmd| self.apps.iter().enumerate()
             .find(|(_, app)| &app.command == cmd).map(|(index, app)| (index, app.icon))).collect::<Vec<_>>();
+        self.panel.grouped.clear();
+        for w in self.wins.iter().filter(|w| w.in_taskbar()) {
+            let Some(client) = self.clients.iter().find(|c| c.id == w.client) else { continue };
+            if let Some(&(app, _)) = pins.iter().find(|&&(i, _)| {
+                let entry = &self.apps[i];
+                match &client.launch_command {
+                    Some(command) => entry.command == *command,
+                    None => entry.name.eq_ignore_ascii_case(&client.name),
+                }
+            }) {
+                self.panel.grouped.push((w.id, app));
+            }
+        }
         self.panel.layout_tasks(&items, &pins);
         self.dirty_panel();
     }

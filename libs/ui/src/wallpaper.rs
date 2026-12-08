@@ -7,17 +7,17 @@ pub fn draw(c: &mut Canvas<'_>, r: Rect, dark: bool) {
         return;
     }
     let (sky, base, copper, mask, ink) = if dark {
-        (0x101e35, 0x060d19, 0x378e98, 0x142c3c, 0x76e4cf)
+        (0x16212c, 0x090f17, 0x40717d, 0x142c3c, 0x76e4cf)
     } else {
-        (0xe4edf1, 0xadcad0, 0x588c96, 0xc9dde0, 0x235966)
+        (0xe8f1f6, 0xb4c7d4, 0x537d8e, 0xcadbe6, 0x205968)
     };
     let stops = [
         GradientStop::new(0.0, Color::hex(sky)),
         GradientStop::new(1.0, Color::hex(base)),
     ];
     c.fill_gradient(r, &LinearGradient::vertical(r, &stops));
-    let unit = (r.w as f32 / 930.0).min(r.h as f32 / 570.0);
-    let cx = r.x as f32 + r.w as f32 * 0.68;
+    let unit = (r.w as f32 / 1800.0).min(r.h as f32 / 570.0);
+    let cx = r.x as f32 + r.w as f32 * 0.90;
     let cy = r.y as f32 + r.h as f32 * 0.47;
     let point = |x: f32, y: f32| PointF::new(cx + unit * x, cy + unit * y);
     let trace = Color::hex(copper);
@@ -70,6 +70,10 @@ pub fn draw(c: &mut Canvas<'_>, r: Rect, dark: bool) {
     c.fill_rounded_rect(die(54.0), 6.0 * unit, Color::hex(mask));
     c.stroke_rounded_rect(die(54.0), 6.0 * unit, (unit * 1.5).max(0.8), trace);
     c.stroke_rounded_rect(die(46.0), 3.0 * unit, unit.max(0.6), trace.fade(130));
+    // Index pads occupy the lower edge of the package like the launcher tiles.
+    for x in [-32.0, -22.0, -12.0] {
+        c.draw_line(point(x, 38.0), point(x + 4.0, 38.0), unit.max(1.0), trace);
+    }
     let mark = Color::hex(ink);
     for (a, b) in [
         ((-23.0, -22.0), (0.0, 1.0)),

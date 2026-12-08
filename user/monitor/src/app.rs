@@ -97,6 +97,7 @@ struct Monitor {
     packet_pages: Vec<String>,
     packet_page: usize,
     exchanges: WidgetId,
+    capture_status: WidgetId,
     capture_button: WidgetId,
     exchange_text: [WidgetId; 2],
     exchange_panes: WidgetId,
@@ -191,6 +192,7 @@ impl Monitor {
             packet_pages: Vec::new(),
             packet_page: 0,
             exchanges: WidgetId::NONE,
+            capture_status: WidgetId::NONE,
             capture_button: WidgetId::NONE,
             exchange_text: [WidgetId::NONE; 2],
             exchange_panes: WidgetId::NONE,
@@ -330,19 +332,20 @@ impl Monitor {
                     m.network = b.scroll().fill().visible(tab == 2).padding(16).spacing(8).children(|b| {
                         b.row().spacing(8).children(|b| {
                             b.heading("HTTP and HTTPS exchanges").fill();
+                            b.caption("").tone(vibe_ui::Tone::Warning).bind(&mut m.capture_status);
                             b.button("Start capture").bind(&mut m.capture_button).on_click(Msg::Capture);
                         });
                         b.list(Vec::<String>::new()).height(96).on_select(Msg::Exchange).bind(&mut m.exchanges);
                         b.label("").wrap().bind(&mut m.exchange_hint);
                         m.exchange_panes = b.row().spacing(12).align_items(Align::Stretch).visible(false).children(|b| {
                             for (side, title) in ["Request", "Response"].into_iter().enumerate() {
-                                b.column().flex(1).spacing(6).children(|b| {
+                                b.card().flex(1).spacing(6).children(|b| {
                                     b.row().spacing(4).children(|b| {
                                         b.heading(title).fill();
                                         b.button("Previous").on_click(Msg::ExchangePage { side, next: false });
                                         b.button("Next").on_click(Msg::ExchangePage { side, next: true });
                                     });
-                                    b.label("").wrap().bind(&mut m.exchange_text[side]);
+                                    b.label("").mono().wrap().bind(&mut m.exchange_text[side]);
                                 });
                             }
                         });
@@ -543,6 +546,7 @@ impl Monitor {
         let Ok(n) = vibe_rt::sys::http_view(h.raw(), 0, false, 0, &mut buf) else { return };
         let mut lines = core::str::from_utf8(&buf[..n]).unwrap_or("").lines();
         self.capture_on = lines.next() == Some("1");
+        ui.set_text(self.capture_status, if self.capture_on { "● Capturing" } else { "" });
         ui.set_text(self.capture_button, if self.capture_on { "Stop and clear" } else { "Start capture" });
         let rows: Vec<String> = lines.map(String::from).collect();
         if ui.list_model::<Vec<String>>(self.exchanges) != Some(&rows) {
@@ -1210,7 +1214,7 @@ impl App for Monitor {
 fn main() -> i32 {
     vibe_app::run(
         WindowOptions::new("System Monitor", 860, 600)
-            .app("System Monitor", Icon::Cpu)
+            .app("System Monitor", Icon::Monitor)
             .min_size(560, 420),
         Monitor::new,
     )

@@ -3,7 +3,7 @@
   "name": "Counter",
   "entry": "bin/counter",
   "kind": "gui",
-  "icon": "info",
+  "icon": "counter",
   "version": "1.0",
   "functions": "open"
 }

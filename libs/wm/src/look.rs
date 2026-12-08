@@ -43,7 +43,7 @@ pub(crate) struct Look {
 }
 
 pub(crate) const TITLE_H: i32 = 38;
-pub(crate) const RADIUS: i32 = 10;
+pub(crate) const RADIUS: i32 = 5;
 /// Shadow blur of the focused window / other windows, and their vertical offsets.
 pub(crate) const SHADOW_BLUR_FOCUS: i32 = 30;
 pub(crate) const SHADOW_OFF_FOCUS: i32 = 12;
@@ -54,7 +54,7 @@ pub(crate) const SHADOW_REACH: i32 = SHADOW_BLUR_FOCUS + SHADOW_OFF_FOCUS + 2;
 /// Panel: floating bar at the bottom.
 pub(crate) const PANEL_H: i32 = 48;
 pub(crate) const PANEL_MARGIN: i32 = 8;
-pub(crate) const PANEL_RADIUS: i32 = 14;
+pub(crate) const PANEL_RADIUS: i32 = 6;
 /// Screen space reserved at the bottom for the panel.
 pub(crate) const PANEL_RESERVE: i32 = PANEL_H + 2 * PANEL_MARGIN;
 
@@ -73,8 +73,8 @@ impl Look {
                 line,
                 reach,
                 border: Color::rgba(160, 200, 200, 40),
-                title_bg: Color::hex(0x222A2C),
-                title_bg_idle: Color::hex(0x1A2022),
+                title_bg: Color::hex(0x1A2B38),
+                title_bg_idle: Color::hex(0x16212C),
                 title_fg: c.text,
                 title_fg_idle: Color::hex(0x7C8A8B),
                 title_sep: Color::rgba(0, 0, 0, 90),
@@ -83,10 +83,10 @@ impl Look {
                 shadow_idle: Color::rgba(0, 0, 0, 100),
                 btn_hover: Color::rgba(220, 240, 240, 22),
                 btn_press: Color::rgba(220, 240, 240, 40),
-                panel_bg: Color::rgba(22, 29, 31, 214),
+                panel_bg: Color::rgba(14, 23, 33, 240),
                 panel_border: Color::rgba(170, 210, 210, 34),
                 panel_shadow: Color::rgba(0, 0, 0, 110),
-                popup_bg: Color::hex(0x1E2527),
+                popup_bg: Color::hex(0x17232F),
                 popup_border: Color::rgba(170, 210, 210, 36),
                 popup_shadow: Color::rgba(0, 0, 0, 150),
             }

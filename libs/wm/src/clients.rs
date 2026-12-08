@@ -252,7 +252,10 @@ impl Engine {
         }
         let (min, max) = limits(s[2], s[3], s[4], s[5]);
         let parent = if parent != 0 { self.idx_of(client, parent).map(|i| self.wins[i].id) } else { None };
-        let icon = self.clients[ci].icon;
+        let owner = &self.clients[ci];
+        let icon = owner.launch_command.as_ref()
+            .and_then(|command| self.apps.iter().find(|app| app.command == *command))
+            .map_or(owner.icon, |app| app.icon);
         self.clients[ci].windows += 1;
         let id = self.next_win;
         self.next_win = self.next_win.wrapping_add(1).max(1);

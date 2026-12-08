@@ -341,16 +341,13 @@ impl Window {
             // The frame hairline: a rounded outline taller than the bar, clipped to it.
             c.stroke_rounded_rect(Rect::new(0, 0, size.w, size.h + 2 * d.radius + 2 * l), Radii::all(r), l as f32, look.border);
         }
-        c.fill_rect(Rect::new(d.border, size.h - l, size.w - 2 * d.border, l), look.title_sep);
+        c.fill_rect(Rect::new(d.border, size.h - l, size.w - 2 * d.border, l), if focused { icon.app_accent(look.dark) } else { look.title_sep });
         let colors = &look.ui.colors;
         // App badge: the app icon on a soft accent tile.
         let bs = px(24);
         let badge = Rect::new(px(12), (size.h - bs) / 2, bs, bs);
-        let (badge_bg, badge_fg) = if focused {
-            (colors.accent_soft, colors.accent)
-        } else {
-            (Color::rgba(128, 140, 140, 30), look.title_fg_idle)
-        };
+        let badge_fg = icon.app_accent(look.dark);
+        let badge_bg = badge_fg.fade(if focused { 42 } else { 24 });
         c.fill_rounded_rect(badge, look.pxf(7.0), badge_bg);
         icons.draw_centered(&mut c, icon, badge, px(16), badge_fg);
         // Title.

@@ -1,5 +1,5 @@
-//! Colour schemes: the 16 ANSI colours plus the terminal's own colours, with the vibeOS
-//! "Lagoon" dark and light presets. Palette entries 16–255 are the standard xterm cube and
+//! Colour schemes: the 16 ANSI colours plus the terminal's own colours, with the YarixOS
+//! circuit dark and light presets. Palette entries 16–255 are the standard xterm cube and
 //! grey ramp.
 
 use vibe_gfx::Color;
@@ -27,15 +27,15 @@ pub struct Scheme {
 }
 
 impl Scheme {
-    /// Lagoon dark: deep grey-green background, teal accent `#2EBBAA`.
+    /// Dark graphite with a cyan cursor.
     pub const fn dark() -> Scheme {
         Scheme {
-            fg: Color::hex(0xD3DEDA),
-            bg: Color::hex(0x172120),
-            cursor: Color::hex(0x2EBBAA),
-            cursor_text: Color::hex(0x0E1615),
-            selection: Color::hex(0x2B514C),
-            scrollbar: Color::hex(0x56706A),
+            fg: Color::hex(0xDBE9EF),
+            bg: Color::hex(0x0C151E),
+            cursor: Color::hex(0x52DDD4),
+            cursor_text: Color::hex(0x091318),
+            selection: Color::hex(0x254750),
+            scrollbar: Color::hex(0x597480),
             ansi: [
                 Color::hex(0x34413E), // black
                 Color::hex(0xE8716C), // red
@@ -43,7 +43,7 @@ impl Scheme {
                 Color::hex(0xE3C46F), // yellow
                 Color::hex(0x6FA9E8), // blue
                 Color::hex(0xCC8EDC), // magenta
-                Color::hex(0x2EBBAA), // cyan (accent)
+                Color::hex(0x52DDD4), // cyan (accent)
                 Color::hex(0xC2CECA), // white
                 Color::hex(0x687A75), // bright black
                 Color::hex(0xFF8F89), // bright red
@@ -57,23 +57,23 @@ impl Scheme {
         }
     }
 
-    /// Lagoon light: pale grey-green background, teal accent `#0C877C`.
+    /// Pale steel with a deep cyan cursor.
     pub const fn light() -> Scheme {
         Scheme {
-            fg: Color::hex(0x1E2A27),
-            bg: Color::hex(0xF5F8F7),
-            cursor: Color::hex(0x0C877C),
+            fg: Color::hex(0x192935),
+            bg: Color::hex(0xF1F6F9),
+            cursor: Color::hex(0x006F80),
             cursor_text: Color::hex(0xFFFFFF),
-            selection: Color::hex(0xC3E4DF),
+            selection: Color::hex(0xCCE5EC),
             scrollbar: Color::hex(0xA3B3AE),
             ansi: [
-                Color::hex(0x1E2A27), // black
+                Color::hex(0x192935), // black
                 Color::hex(0xC0362F), // red
                 Color::hex(0x2F8331), // green
                 Color::hex(0x9A6700), // yellow (amber: legible on white)
                 Color::hex(0x2860B5), // blue
                 Color::hex(0x9338A8), // magenta
-                Color::hex(0x0C877C), // cyan (accent)
+                Color::hex(0x006F80), // cyan (accent)
                 Color::hex(0x6E7B77), // white (mid grey: visible on the light background)
                 Color::hex(0x56635F), // bright black
                 Color::hex(0xD9473F), // bright red

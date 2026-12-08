@@ -148,12 +148,15 @@ fn win_size(t: &Terminal, px: Size) -> WinSize {
     }
 }
 
-fn scheme(dark: bool) -> Scheme {
-    if dark {
+fn scheme(dark: bool, accent: Color) -> Scheme {
+    let mut scheme = if dark {
         Scheme::dark()
     } else {
         Scheme::light()
-    }
+    };
+    scheme.cursor = accent;
+    scheme.selection = scheme.bg.lerp(accent, 60);
+    scheme
 }
 
 impl App_ {
@@ -165,7 +168,7 @@ impl App_ {
         start_ms: u64,
     ) -> App_ {
         let mut term = term;
-        term.set_scheme(scheme(cx.dark()));
+        term.set_scheme(scheme(cx.dark(), ui.theme().colors.accent));
         let mut a = App_ {
             cx: cx.clone(),
             term,
@@ -631,7 +634,7 @@ impl App for App_ {
             }
             Msg::AfterKey => self.frame(),
             Msg::Theme(dark) => {
-                let s = scheme(dark);
+                let s = scheme(dark, ui.theme().colors.accent);
                 self.term.set_scheme(s);
                 self.frame();
             }
@@ -704,9 +707,15 @@ fn main() -> i32 {
             return 1;
         }
     };
+    let (app_name, icon) = match path.as_str() {
+        "/bin/agent" => ("Agent", Icon::Agent),
+        "/bin/dn" => ("Directory Navigator", Icon::Navigator),
+        "/bin/links" => ("Links Browser", Icon::Browser),
+        _ => (TITLE, Icon::Terminal),
+    };
     vibe_app::run(
         WindowOptions::new(TITLE, px.w as u32, px.h as u32)
-            .app(TITLE, Icon::Terminal)
+            .app(app_name, icon)
             .min_size(min.w as u32, min.h as u32),
         move |ui, cx| App_::new(ui, cx, term, sess, start_ms),
     )

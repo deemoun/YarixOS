@@ -1,4 +1,4 @@
-//! agent: the vibeOS coding/operations agent — a small loop around a model and seven tools.
+//! agent: the YarixOS coding/operations agent — a small loop around a model and seven tools.
 //!
 //! ```text
 //! agent [options]              interactive: a prompt, streamed answers, tool calls shown
@@ -331,7 +331,7 @@ fn main() -> i32 {
                     Ok(s) => Some(s),
                     Err(true) => {
                         let hint = if keeper.is_none() {
-                            " (a key stored in vibeOS is used only by the agent started from the launcher's Agent entry)"
+                            " (a key stored in YarixOS is used only by the agent started from the launcher's Agent entry)"
                         } else {
                             ""
                         };
@@ -473,7 +473,7 @@ fn main() -> i32 {
         Via::Direct(d) => format!("{} (stored key)", d.origin),
     };
     ui.note(&format!(
-        "vibeOS agent: {} / {model} via {how}\nworkspace {root}. Ctrl-C cancels, Ctrl-D quits, /help for commands.",
+        "YarixOS agent: {} / {model} via {how}\nworkspace {root}. Ctrl-C cancels, Ctrl-D quits, /help for commands.",
         pid.name(),
     ));
     loop {

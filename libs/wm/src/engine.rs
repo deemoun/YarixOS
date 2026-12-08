@@ -36,6 +36,7 @@ pub(crate) enum Grab {
 pub(crate) struct Client {
     pub id: ClientId,
     pub greeted: bool,
+    pub launch_command: Option<String>,
     pub name: String,
     pub icon: vibe_ui::Icon,
     pub windows: u32,
@@ -666,6 +667,11 @@ impl Engine {
         ).collect();
     }
 
+    /// Current launcher entries, including installed bundles.
+    pub fn apps(&self) -> &[AppEntry] {
+        &self.apps
+    }
+
     /// Replaces the launcher's app list.
     pub fn set_apps(&mut self, apps: Vec<AppEntry>) {
         if matches!(self.menu.anchor, crate::shell::MenuAnchor::Quick(..)) { self.close_menu(); }
@@ -689,6 +695,15 @@ impl Engine {
         self.relayout_panel();
     }
 
+    /// Update the capture lamp independently from packet activity.
+    pub fn set_capture_active(&mut self, active: bool) {
+        if self.panel.capturing != active {
+            self.panel.capturing = active;
+            self.dirty_panel_item(crate::shell::PanelHit::Network);
+        }
+    }
+
+    /// Update the transmit and receive arrows.
     pub fn set_network_activity(&mut self, sent: bool, received: bool) {
         if self.panel.network != (sent, received) {
             self.panel.network = (sent, received);
@@ -956,12 +971,17 @@ impl Engine {
     /// A client connected: returns its id. `None` if [`crate::MAX_CLIENTS`] are connected
     /// (refuse the connection).
     pub fn client_connected(&mut self) -> Option<ClientId> {
+        self.client_connected_for(None)
+    }
+
+    /// Associate a desktop launch with the connecting process.
+    pub fn client_connected_for(&mut self, launch_command: Option<String>) -> Option<ClientId> {
         if self.clients.len() >= crate::MAX_CLIENTS {
             return None;
         }
         let id = ClientId(self.next_client);
         self.next_client = self.next_client.wrapping_add(1).max(1);
-        self.clients.push(Client { id, greeted: false, name: String::new(), icon: vibe_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, settings_sub: 0 });
+        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: vibe_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, settings_sub: 0 });
         Some(id)
     }
 

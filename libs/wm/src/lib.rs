@@ -291,6 +291,8 @@ pub enum HostAction {
     RemoveShortcut(String),
     /// Persist the ordered Quick Launch commands.
     SaveQuickLaunch(Vec<String>),
+    /// Start a pinned app unless its previous launch is still opening.
+    LaunchPinned(String),
     /// Start an app (the launcher's [`AppEntry::command`]).
     Launch {
         /// The command.

@@ -171,7 +171,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     };
 
     // 1. Change theme and layout through the Settings UI, then shut down cleanly.
-    let mut s = p.boot("")?;
+    let mut s = p.boot("theme=light")?;
     let before = shot(&mut s, "settings-01-light", out)?;
     r.check(luma_at(&before, 24, 24) > 150, || {
         "boot 1: the desktop should start light".into()
@@ -270,12 +270,12 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     let mut s = p.boot("")?;
     sleep(300);
     let img = shot(&mut s, "settings-06-corrupt-defaults", out)?;
-    r.check(luma_at(&img, 24, 24) > 150, || {
-        "boot 4: corrupt file did not give the light default".into()
+    r.check(luma_at(&img, 24, 24) < 100, || {
+        "boot 4: corrupt file did not give the dark default".into()
     });
     let log = p.finish(s, "4");
     let line = startup(&log);
-    r.check(line.contains("layout US, light theme"), || {
+    r.check(line.contains("layout US, dark theme"), || {
         format!("boot 4 startup: {line:?}")
     });
     let warnings = log

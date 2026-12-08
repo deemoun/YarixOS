@@ -91,6 +91,8 @@ options:
                         `gfxdemo`, /bin/tests in the image); always on for test, e2e, fstest
   --tcg                 force TCG emulation (default: HVF/KVM when available)
   --headless            run: no window, serial console only
+  --webui [PORT]        run: headless browser desktop; print a local URL (default: free port)
+  --webui-bind IP       run: HTTP listener for --webui (default 127.0.0.1)
   --smp N               number of CPUs (default 1)
   --mem MB              RAM size in MiB (default 512)
   --gic 2|3             GIC version (default 3; HVF supports only 3)
@@ -152,6 +154,8 @@ struct Opts {
     release: bool,
     tcg: bool,
     headless: bool,
+    webui: Option<u16>,
+    webui_bind: Option<std::net::Ipv4Addr>,
     smp: u32,
     mem_mb: u32,
     gic: u32,
@@ -194,6 +198,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         release: false,
         tcg: false,
         headless: false,
+        webui: None,
+        webui_bind: None,
         smp: 1,
         mem_mb: 512,
         gic: 3,
@@ -231,6 +237,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--selftest" => SELFTEST.store(true, Ordering::Relaxed),
             "--tcg" => o.tcg = true,
             "--headless" => o.headless = true,
+            "--webui" => {
+                let port = if it.clone().next().is_some_and(|s| !s.starts_with('-')) {
+                    it.next().unwrap().parse().map_err(|_| "bad --webui port")?
+                } else { 0 };
+                o.webui = Some(port);
+                o.headless = true;
+            }
+            "--webui-bind" => o.webui_bind = Some(val("--webui-bind")?.parse()
+                .map_err(|_| "--webui-bind requires an IPv4 address")?),
             "--smp" => o.smp = val("--smp")?.parse().map_err(|_| "bad --smp")?,
             "--mem" => o.mem_mb = val("--mem")?.parse().map_err(|_| "bad --mem")?,
             "--gic" => o.gic = val("--gic")?.parse().map_err(|_| "bad --gic")?,
@@ -300,6 +315,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             other => return Err(format!("unknown option '{other}'")),
         }
+    }
+    if o.webui_bind.is_some() && o.webui.is_none() {
+        return Err("--webui-bind requires --webui".into());
+    }
+    if o.webui.is_some() && o.gpu == Gpu::None {
+        return Err("--webui needs a display device; choose virtio or ramfb".into());
     }
     Ok(o)
 }
@@ -626,6 +647,17 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
         "xtask: {:?} accel, {} CPU(s), {} MiB, GICv{}",
         cfg.accel, cfg.smp, cfg.mem_mb, cfg.gic
     );
+    if let Some(port) = o.webui {
+        let qemu = cfg.command();
+        let status = std::process::Command::new("python3")
+            .arg(root().join("xtask/webui/server.py"))
+            .arg(o.webui_bind.unwrap_or(std::net::Ipv4Addr::LOCALHOST).to_string())
+            .arg(port.to_string()).arg(o.timeout.unwrap_or(0).to_string())
+            .arg(qemu.get_program()).args(qemu.get_args())
+            .env_remove("ANTHROPIC_API_KEY").env_remove("DEEPSEEK_API_KEY")
+            .status().map_err(|e| format!("--webui needs Python 3: {e}"))?;
+        return Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
     let mut child = cfg
         .command()
         .spawn()
@@ -1001,6 +1033,20 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn webui_keeps_graphics_and_composes_with_ssh() {
+        let o = super::parse(&args("--webui --ssh 2222")).unwrap();
+        assert!(o.headless);
+        assert_eq!(o.webui, Some(0));
+        assert_eq!(o.ssh, Some(2222));
+        let o = super::parse(&args("--webui 6080 --webui-bind 0.0.0.0")).unwrap();
+        assert_eq!(o.webui, Some(6080));
+        assert_eq!(o.webui_bind, Some(std::net::Ipv4Addr::UNSPECIFIED));
+        for options in ["--webui 70000", "--webui-bind localhost", "--webui --gpu none"] {
+            assert!(super::parse(&args(options)).is_err());
+        }
     }
 
     #[test]

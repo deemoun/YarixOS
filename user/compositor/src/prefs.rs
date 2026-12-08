@@ -104,7 +104,7 @@ impl Store {
             self.set_quick_launch(&pins, 0);
             return pins;
         }
-        Vec::new()
+        alloc::vec!["/bin/files".into(), "/bin/terminal".into()]
     }
 
     pub fn set_quick_launch(&mut self, pins: &[String], now: u64) {

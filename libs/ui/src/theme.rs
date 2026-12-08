@@ -1,7 +1,7 @@
-//! [`Theme`]: colours, metrics and fonts, with the vibeOS light and dark presets.
+//! [`Theme`]: colours, metrics and fonts, with the YarixOS light and dark presets.
 //!
-//! The vibeOS look ("Lagoon"): calm cool-grey neutrals with a faint green cast, one deep teal
-//! accent, soft 6 px control corners, hairline borders, and focus shown as a two-pixel accent
+//! The YarixOS look uses graphite and steel neutrals, a cyan
+//! accent, compact 3 px control corners, hairline borders, and focus shown as a two-pixel accent
 //! ring with a one-pixel gap around the control. Selected rows carry a small accent bar on
 //! their leading edge.
 
@@ -214,10 +214,10 @@ pub struct Theme {
     pub icon_size: i32,
 }
 
-/// The vibeOS teal accent (light variant).
-pub const ACCENT_LIGHT: Color = Color::hex(0x0C877C);
-/// The vibeOS teal accent (dark variant).
-pub const ACCENT_DARK: Color = Color::hex(0x2EBBAA);
+/// The YarixOS circuit accent (light variant).
+pub const ACCENT_LIGHT: Color = Color::hex(0x006F80);
+/// The YarixOS circuit accent (dark variant).
+pub const ACCENT_DARK: Color = Color::hex(0x52DDD4);
 
 impl Theme {
     fn metrics(dark: bool, colors: Palette, fonts: Fonts) -> Theme {
@@ -231,8 +231,8 @@ impl Theme {
             heading_size: 15.5,
             title_size: 24.0,
             mono_size: 13.0,
-            radius: 6.0,
-            radius_large: 10.0,
+            radius: 3.0,
+            radius_large: 5.0,
             control_height: 32,
             row_height: 30,
             spacing: 8,
@@ -280,15 +280,28 @@ impl Theme {
         self.scale.line()
     }
 
+    /// Tint selection, focus, and primary actions for an application.
+    pub fn for_app(mut self, icon: Option<crate::Icon>) -> Self {
+        if let Some(icon) = icon {
+            let c = &mut self.colors;
+            c.accent = icon.app_accent(self.dark);
+            c.accent_soft = c.surface.lerp(c.accent, 36);
+            let toward = if self.dark { Color::WHITE } else { Color::BLACK };
+            c.accent_hover = c.accent.lerp(toward, 18);
+            c.accent_pressed = c.accent.lerp(toward, 42);
+        }
+        self
+    }
+
     /// The light preset.
     pub fn light(fonts: Fonts) -> Theme {
         let accent = ACCENT_LIGHT;
         let colors = Palette {
-            bg: Color::hex(0xF3F5F5),
+            bg: Color::hex(0xEDF2F6),
             surface: Color::hex(0xFFFFFF),
-            chrome: Color::hex(0xEAEEEE),
+            chrome: Color::hex(0xDCE5EC),
             input: Color::hex(0xFFFFFF),
-            control: Color::hex(0xE6EAEA),
+            control: Color::hex(0xE1E8ED),
             control_hover: Color::hex(0xDCE1E1),
             control_pressed: Color::hex(0xD0D6D6),
             border: Color::hex(0xDCE1E1),
@@ -300,7 +313,7 @@ impl Theme {
             accent_hover: Color::hex(0x0A796F),
             accent_pressed: Color::hex(0x086960),
             on_accent: Color::WHITE,
-            accent_soft: Color::hex(0xDCEFEC),
+            accent_soft: Color::hex(0xCDE9ED),
             danger: Color::hex(0xC9354F),
             danger_hover: Color::hex(0xB32C45),
             on_danger: Color::WHITE,
@@ -319,23 +332,23 @@ impl Theme {
     /// The dark preset.
     pub fn dark(fonts: Fonts) -> Theme {
         let colors = Palette {
-            bg: Color::hex(0x161B1C),
-            surface: Color::hex(0x1D2324),
-            chrome: Color::hex(0x1A2021),
-            input: Color::hex(0x111617),
-            control: Color::hex(0x293132),
-            control_hover: Color::hex(0x313A3B),
-            control_pressed: Color::hex(0x384243),
-            border: Color::hex(0x2C3435),
-            border_strong: Color::hex(0x485354),
-            text: Color::hex(0xE3E9E9),
-            text_dim: Color::hex(0x92A0A0),
-            text_disabled: Color::hex(0x56615F),
+            bg: Color::hex(0x101823),
+            surface: Color::hex(0x192431),
+            chrome: Color::hex(0x131E29),
+            input: Color::hex(0x0B131C),
+            control: Color::hex(0x233442),
+            control_hover: Color::hex(0x2B4050),
+            control_pressed: Color::hex(0x355063),
+            border: Color::hex(0x304250),
+            border_strong: Color::hex(0x536C7E),
+            text: Color::hex(0xE7F0F5),
+            text_dim: Color::hex(0xA5BAC6),
+            text_disabled: Color::hex(0x778B98),
             accent: ACCENT_DARK,
             accent_hover: Color::hex(0x45C8B8),
             accent_pressed: Color::hex(0x26A091),
             on_accent: Color::hex(0x04201D),
-            accent_soft: Color::hex(0x173D3A),
+            accent_soft: Color::hex(0x173D45),
             danger: Color::hex(0xE0566E),
             danger_hover: Color::hex(0xE86F84),
             on_danger: Color::hex(0x2A0710),

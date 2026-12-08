@@ -3,7 +3,7 @@
   "name": "About YarixOS",
   "entry": "bin/about",
   "kind": "gui",
-  "icon": "info",
+  "icon": "yarix",
   "version": "1.0",
   "functions": "closed"
 }

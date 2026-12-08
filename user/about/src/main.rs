@@ -75,7 +75,7 @@ impl About {
             b.column().fill().children(|b| {
                 b.column().fill().padding(24).spacing(18).children(|b| {
                     b.row().spacing(16).children(|b| {
-                        b.icon(Icon::Info, 48).tone(Tone::Accent);
+                        b.icon(Icon::Yarix, 48).tone(Tone::Accent);
                         b.column().spacing(2).fill().children(|b| {
                             b.title("YarixOS");
                             b.caption(&format!(
@@ -179,7 +179,7 @@ impl App for About {
 fn main() -> i32 {
     vibe_app::run(
         WindowOptions::new("About YarixOS", 460, 440)
-            .app("About", Icon::Info)
+            .app("About", Icon::Yarix)
             .min_size(380, 400)
             .centered(),
         About::new,

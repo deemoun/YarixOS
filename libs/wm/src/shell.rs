@@ -76,8 +76,9 @@ pub(crate) fn desktop_tile(item: &AppEntry, look: &Look, g: &mut GlyphCache, ico
     let mut c = tile.canvas();
     let palette = look.ui.colors;
     let badge = Rect::new(px(26),px(3),px(44),px(44));
-    c.fill_rounded_rect(badge, look.pxf(11.0), palette.surface);
-    icons.draw_centered(&mut c, item.icon, badge, px(29), palette.accent);
+    let accent = item.icon.app_accent(look.dark);
+    app_badge(&mut c, look, badge, accent);
+    icons.draw_centered(&mut c, item.icon, badge, px(29), accent);
     let label = Rect::new(0,px(49),px(96),px(21));
     text_centered(&mut c, g, &style(look, 13.0, palette.text), label, &item.name);
     tile
@@ -89,26 +90,16 @@ fn text_centered(c: &mut Canvas<'_>, g: &mut GlyphCache, st: &TextStyle<'_>, r: 
     draw_text_elided(c, g, st, Point::new(x, baseline(st, r.y, r.h)), s, r.w as f32);
 }
 
-/// Soft tints for launcher tiles, picked by app index: (background, icon) per theme.
-fn tint(i: usize, dark: bool) -> (Color, Color) {
-    const LIGHT: [(u32, u32); 6] = [
-        (0xD5EEEA, 0x0C877C),
-        (0xDCE8F7, 0x2F6DB5),
-        (0xF6E8D3, 0xB86E12),
-        (0xF5DEE2, 0xB83A55),
-        (0xE6E1F4, 0x6650B0),
-        (0xDDEDDA, 0x3C8A3A),
-    ];
-    const DARK: [(u32, u32); 6] = [
-        (0x173D3A, 0x4FD1C0),
-        (0x1B2E45, 0x7FB2EE),
-        (0x3A2E1C, 0xEAB062),
-        (0x3D2129, 0xEE8BA0),
-        (0x2B2642, 0xB3A2F0),
-        (0x203621, 0x8BD488),
-    ];
-    let (a, b) = if dark { DARK[i % 6] } else { LIGHT[i % 6] };
-    (Color::hex(a), Color::hex(b))
+/// A keyline and two contact pads echo the processor on the wallpaper.
+fn app_badge(c: &mut Canvas<'_>, look: &Look, badge: Rect, accent: Color) {
+    let colors = look.ui.colors;
+    let radius = look.pxf(3.0);
+    c.fill_rounded_rect(badge, radius, colors.surface.lerp(accent, 30));
+    c.stroke_rounded_rect(badge, radius, look.line as f32, colors.surface.lerp(accent, 120));
+    for offset in [6, 12] {
+        c.fill_rect(Rect::new(badge.x + look.px(offset), badge.bottom() - look.line,
+            look.px(3), look.line), accent);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -194,6 +185,8 @@ pub(crate) struct Panel {
     /// Part of the cache (local) to re-render when not `dirty`: the bands of items whose
     /// look changed (a clock tick, a status gauge, a hover), so a tick repaints its item only.
     pub part: Rect,
+    pub capturing: bool,
+    pub grouped: Vec<(u32, usize)>,
     pub quick: Vec<(usize, Icon, Rect)>,
     pub tasks: Vec<(u32, Rect)>,
     pub hover: Option<PanelHit>,
@@ -206,7 +199,7 @@ const P_BTN: i32 = 38;
 
 impl Panel {
     pub fn new(screen: Size, s: Scale) -> Panel {
-        let mut p = Panel { network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
+        let mut p = Panel { capturing: false, network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
@@ -299,6 +292,8 @@ impl Panel {
             self.quick.push((app, icon, Rect::new(x0, self.y0(), width, self.px(P_BTN))));
             x0 += width + self.px(2);
         }
+        let grouped = |id| self.grouped.iter().any(|&(win, app)| win == id && self.quick.iter().any(|q| q.0 == app));
+        let items: Vec<_> = items.iter().copied().filter(|&(id, _)| !grouped(id)).collect();
         let n = items.len() as i32;
         if n == 0 {
             return;
@@ -308,7 +303,7 @@ impl Panel {
         let total: i32 = items.iter().map(|(_, w)| *w).sum();
         let fair = (room / n).max(self.px(44));
         let mut x = x0;
-        for &(id, pref) in items {
+        for (id, pref) in items {
             let w = if total <= room { pref } else { pref.min(fair) };
             if x + w > x1 {
                 break; // no room: the switcher still lists every window
@@ -326,7 +321,10 @@ impl Panel {
 
     /// Screen rect of a task button.
     pub fn task_rect(&self, id: u32) -> Option<Rect> {
-        self.tasks.iter().find(|(i, _)| *i == id).map(|(_, r)| r.translate(self.rect.x, self.rect.y))
+        self.tasks.iter().find(|(i, _)| *i == id).map(|(_, r)| *r)
+            .or_else(|| self.grouped.iter().find(|g| g.0 == id)
+                .and_then(|g| self.quick.iter().find(|q| q.0 == g.1)).map(|q| q.2))
+            .map(|r| r.translate(self.rect.x, self.rect.y))
     }
 
     pub fn hit(&self, p: Point) -> Option<PanelHit> {
@@ -411,14 +409,22 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     if let Some(bg) = bg_for(PanelHit::Launcher, st.launcher_open) {
         c.fill_rounded_rect(lb, pxf(11.0), bg);
     }
-    icons.draw_centered(&mut c, Icon::Grid, lb, px(20), colors.accent);
+    icons.draw_centered(&mut c, Icon::Yarix, lb, px(28), colors.accent);
     // Separator between launcher and tasks.
     c.fill_rect(Rect::new(lb.right() + px(5), px(14), l, px(PANEL_H - 28)), look.border);
     for &(app, icon, rect) in &p.quick {
-        if let Some(bg) = bg_for(PanelHit::Quick(app), false) {
-            c.fill_rounded_rect(rect, pxf(9.0), bg);
+        let accent = icon.app_accent(look.dark);
+        let active = st.focus.is_some_and(|id| p.grouped.contains(&(id, app)));
+        if p.grouped.iter().any(|g| g.1 == app) {
+            let width = px(if active { 16 } else { 6 });
+            c.fill_rect(Rect::new(rect.x + (rect.w - width) / 2, rect.bottom() + l, width, px(3)),
+                if active { accent } else { colors.border_strong });
         }
-        icons.draw_centered(&mut c, icon, rect, px(20), colors.accent);
+        let hit = PanelHit::Quick(app);
+        let base = bg_for(hit, active).unwrap_or(colors.surface);
+        c.fill_rounded_rect(rect.inset(px(1), px(2)), pxf(4.0),
+            base.lerp(accent, if active { 56 } else { 25 }));
+        icons.draw_centered(&mut c, icon, rect, px(22), accent);
     }
     // Taskbar.
     for (id, r) in &tasks {
@@ -428,7 +434,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
             c.fill_rounded_rect(*r, pxf(10.0), bg);
         }
         let dim = w.minimized;
-        let ic = if active { colors.accent } else if dim { colors.text_disabled } else { colors.text_dim };
+        let ic = w.icon.app_accent(look.dark);
         let tc = if dim { colors.text_dim } else { colors.text };
         let icon_r = Rect::new(r.x + px(10), r.y, px(18), r.h);
         icons.draw_centered(&mut c, w.icon, icon_r, px(18), ic);
@@ -438,7 +444,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
             draw_text_elided(&mut c, g, &s, Point::new(x, baseline(&s, r.y, r.h)), &w.title, (r.right() - px(10) - x) as f32);
         }
         // Running indicator: a short bar, accent and wider when active.
-        let (iw, col) = if active { (px(16), colors.accent) } else { (px(6), colors.border_strong) };
+        let (iw, col) = if active { (px(16), ic) } else { (px(6), colors.border_strong) };
         let ih = px(3);
         c.fill_rounded_rect(Rect::new(r.x + (r.w - iw) / 2, r.bottom() + l, iw, ih), ih as f32 * 0.5, col);
     }
@@ -474,6 +480,10 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     for (offset, icon, active) in [(65, Icon::ArrowUp, p.network.0), (81, Icon::ArrowDown, p.network.1)] {
         let color = if active { colors.accent } else { colors.text_disabled };
         icons.draw_centered(&mut c, icon, Rect::new(sr.x + px(offset), sr.y, px(16), sr.h), px(16), color);
+    }
+    if p.capturing {
+        c.fill_circle((network_rect.right() - px(4)) as f32, (network_rect.y + px(6)) as f32,
+            pxf(2.5), colors.warning);
     }
     // Keyboard layout chip.
     if let Some(bg) = bg_for(PanelHit::Layout, false) {
@@ -654,8 +664,8 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
     let (px, pxf) = (|v: i32| look.px(v), |v: f32| look.pxf(v));
     let lw = look.line;
     let full = Rect::new(0, 0, size.w, size.h);
-    c.fill_rounded_rect(full, pxf(18.0), look.popup_bg);
-    c.stroke_rounded_rect(full, pxf(18.0), lw as f32, look.popup_border);
+    c.fill_rounded_rect(full, pxf(7.0), look.popup_bg);
+    c.stroke_rounded_rect(full, pxf(7.0), lw as f32, look.popup_border);
     // Search field.
     let field = Rect::new(px(L_PAD), px(24), size.w - 2 * px(L_PAD), px(44));
     let field_bg = if look.dark { Color::hex(0x141A1B) } else { Color::hex(0xEEF2F2) };
@@ -690,16 +700,16 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         let i4 = px(4);
         let cell = t.inset(i4, i4);
         if k == sel {
-            c.fill_rounded_rect(cell, pxf(14.0), colors.accent_soft.fade(if look.dark { 200 } else { 255 }));
-            c.stroke_rounded_rect(cell, pxf(14.0), pxf(1.5), colors.accent.fade(150));
+            c.fill_rounded_rect(cell, pxf(5.0), colors.accent_soft.fade(if look.dark { 200 } else { 255 }));
+            c.stroke_rounded_rect(cell, pxf(5.0), pxf(1.5), colors.accent.fade(150));
         } else if hover == Some(LauncherHit::App(k)) {
-            c.fill_rounded_rect(cell, pxf(14.0), look.btn_hover);
+            c.fill_rounded_rect(cell, pxf(5.0), look.btn_hover);
         }
-        let (bg, fg) = tint(app, look.dark);
         let bs = px(52);
         let badge = Rect::new(cell.x + (cell.w - bs) / 2, cell.y + px(10), bs, bs);
-        c.fill_rounded_rect(badge, pxf(15.0), bg);
-        icons.draw_centered(&mut c, a.icon, badge, px(26), fg);
+        let accent = a.icon.app_accent(look.dark);
+        app_badge(&mut c, look, badge, accent);
+        icons.draw_centered(&mut c, a.icon, badge, px(32), accent);
         let name = Rect::new(cell.x + i4, badge.bottom() + px(6), cell.w - 2 * i4, px(20));
         text_centered(&mut c, g, &style(look, 13.0, colors.text), name, &a.name);
     }
@@ -708,17 +718,14 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
     let fy = size.h - foot;
     let foot_bg = if look.dark { Color::rgba(0, 0, 0, 40) } else { Color::rgba(20, 60, 60, 10) };
     c.set_clip(Rect::new(0, fy, size.w, foot));
-    c.fill_rounded_rect(full, pxf(18.0), foot_bg);
+    c.fill_rounded_rect(full, pxf(7.0), foot_bg);
     c.reset_clip();
     c.fill_rect(Rect::new(lw, fy, size.w - 2 * lw, lw), look.popup_border);
     let av = px(32);
     let avatar = Rect::new(px(L_PAD - 4), fy + (foot - av) / 2, av, av);
-    let ar = av as f32 * 0.5;
-    c.fill_circle(avatar.x as f32 + ar, avatar.y as f32 + ar, ar, colors.accent);
-    icons.draw_centered(&mut c, Icon::User, avatar, px(18), colors.on_accent);
-    let n1 = style(look, 14.0, colors.text);
-    draw_text(&mut c, g, &n1, Point::new(avatar.right() + px(10), fy + px(26)), "YarixOS");
-    draw_text(&mut c, g, &style(look, 11.5, colors.text_dim), Point::new(avatar.right() + px(10), fy + px(43)), "Lagoon desktop");
+    icons.draw_centered(&mut c, Icon::Yarix, avatar, px(28), colors.accent);
+    draw_text(&mut c, g, &style(look, 14.0, colors.text),
+        Point::new(avatar.right() + px(10), fy + px(33)), "YarixOS");
     if hover == Some(LauncherHit::Power) {
         c.fill_rounded_rect(power, pxf(10.0), look.btn_hover);
     }
@@ -878,8 +885,8 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
     let (px, pxf) = (|v: i32| look.px(v), |v: f32| look.pxf(v));
     let lw = look.line;
     let full = Rect::new(0, 0, size.w, size.h);
-    c.fill_rounded_rect(full, pxf(14.0), look.popup_bg);
-    c.stroke_rounded_rect(full, pxf(14.0), lw as f32, look.popup_border);
+    c.fill_rounded_rect(full, pxf(5.0), look.popup_bg);
+    c.stroke_rounded_rect(full, pxf(5.0), lw as f32, look.popup_border);
     for (i, item, r) in Menu::rows(scale, m.anchor.items()) {
         let Some(item) = item else {
             c.fill_rect(Rect::new(r.x + px(8), r.y + (r.h - lw + 1) / 2, r.w - px(16), lw), look.border);
@@ -915,7 +922,12 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
             }
             c.fill_rect(Rect::new(k.x + px(5), k.y + px(9), px(8), lw), colors.text_dim);
         } else {
-            icons.draw_centered(&mut c, icon, ir, px(18), if danger { colors.danger } else { colors.text_dim });
+            let ink = match item {
+                MenuItem::Terminal | MenuItem::Settings => icon.app_accent(look.dark),
+                MenuItem::PowerOff => colors.danger,
+                _ => colors.text_dim,
+            };
+            icons.draw_centered(&mut c, icon, ir, px(18), ink);
         }
         let s = style(look, 14.0, fg);
         draw_text(&mut c, g, &s, Point::new(r.x + px(40), baseline(&s, r.y, r.h)), label);
@@ -1048,10 +1060,10 @@ pub(crate) fn render_switcher(s: &mut Switcher, wins: &[Window], look: &Look, g:
         let i6 = px(6);
         let cell = t.inset(i6, i6);
         if k == sel {
-            c.fill_rounded_rect(cell, pxf(14.0), colors.accent_soft);
-            c.stroke_rounded_rect(cell, pxf(14.0), px(2) as f32, colors.accent);
+            c.fill_rounded_rect(cell, pxf(5.0), colors.accent_soft);
+            c.stroke_rounded_rect(cell, pxf(5.0), px(2) as f32, colors.accent);
         } else if hover == Some(k) {
-            c.fill_rounded_rect(cell, pxf(14.0), look.btn_hover);
+            c.fill_rounded_rect(cell, pxf(5.0), look.btn_hover);
         }
         // Thumbnail: the window content scaled to fit, on a neutral card.
         let (thw, thh) = (px(S_THUMB.w), px(S_THUMB.h));
@@ -1070,7 +1082,7 @@ pub(crate) fn render_switcher(s: &mut Switcher, wins: &[Window], look: &Look, g:
             c.fill_rounded_rect(area, pxf(8.0), look.content_bg);
         }
         let label = Rect::new(t.x + px(14), area.bottom() + px(8), t.w - px(28), px(22));
-        icons.draw_centered(&mut c, w.icon, Rect::new(label.x, label.y, px(16), label.h), px(16), if k == sel { colors.accent } else { colors.text_dim });
+        icons.draw_centered(&mut c, w.icon, Rect::new(label.x, label.y, px(16), label.h), px(16), w.icon.app_accent(look.dark));
         let st = style(look, 13.0, colors.text);
         let tx = px(22);
         draw_text_elided(&mut c, g, &st, Point::new(label.x + tx, baseline(&st, label.y, label.h)), &w.title, (label.w - tx) as f32);

@@ -636,8 +636,10 @@ impl Engine {
                 }
             }
             ShellTarget::Panel(PanelHit::Quick(app)) => {
-                if let Some(a) = self.apps.get(app) {
-                    self.actions.push_back(HostAction::Launch { command: a.command.clone() });
+                if let Some(id) = self.wins.iter().rev().find(|w| self.panel.grouped.contains(&(w.id, app))).map(|w| w.id) {
+                    self.shell_activate(ShellTarget::Panel(PanelHit::Task(id)));
+                } else if let Some(a) = self.apps.get(app) {
+                    self.actions.push_back(HostAction::LaunchPinned(a.command.clone()));
                 }
             }
             ShellTarget::Panel(PanelHit::Task(id)) => {

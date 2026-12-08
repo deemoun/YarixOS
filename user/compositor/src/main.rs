@@ -146,6 +146,7 @@ struct Compositor {
     /// Capabilities `apps.conf` grants to launched commands.
     launcher_was_open: bool,
     grants: Vec<options::Grant>,
+    pending_apps: Vec<(process::Process, alloc::string::String)>,
     clients: Vec<Client>,
     decoder: input::Decoder,
     /// Present in flight: (start ns, includes a commit made after a key press).
@@ -265,7 +266,7 @@ fn main() -> i32 {
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
-    eng.set_desktop_links(desktop::links());
+    eng.set_desktop_links(desktop::links(eng.apps()));
     if let (Some(volume), Some(resource)) = (store.volume(), &root) {
         let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
     }
@@ -308,6 +309,7 @@ fn main() -> i32 {
         services,
         launcher_was_open: false,
         grants,
+        pending_apps: Vec::new(),
         clients: Vec::new(),
         decoder: input::Decoder::default(),
         in_flight: None,
@@ -398,6 +400,8 @@ impl Compositor {
                 .map(|i| (i.raw.tx_packets, i.raw.rx_packets));
             let activity = self.sampler.packets.zip(packets)
                 .map_or((false, false), |(old, new)| (new.0 > old.0, new.1 > old.1));
+            let capturing = self.root.as_ref().is_some_and(|h| vibe_rt::sys::http_capture_active(h.raw()).unwrap_or(false));
+            self.eng.set_capture_active(capturing);
             self.sampler.packets = packets;
             self.eng.set_network_activity(activity.0, activity.1);
             if let Some(mut s) = self.sampler.sample() {
@@ -678,7 +682,9 @@ impl Compositor {
                 println!("compositor: too many clients, refusing pid {}", pid);
                 continue;
             }
-            match self.eng.client_connected() {
+            let command = self.pending_apps.iter().position(|(p, _)| p.pid() == pid)
+                .map(|i| self.pending_apps.swap_remove(i).1);
+            match self.eng.client_connected_for(command) {
                 Some(id) => self.clients.push(Client::new(id, ch, pid)),
                 None => println!("compositor: engine refused pid {}", pid),
             }
@@ -759,10 +765,15 @@ impl Compositor {
                         }
                     }
                 }
-                HostAction::Launch { command } => {
-                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { &command };
-                    let hs = self.grant(grant);
-                    launch(&command, hs)
+                HostAction::LaunchPinned(ref command) | HostAction::Launch { ref command } => {
+                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { command.as_str() };
+                    self.pending_apps.retain(|(p, _)| matches!(p.try_wait(), Ok(None)));
+                    if matches!(a, HostAction::LaunchPinned(_)) && self.pending_apps.iter().any(|(_, cmd)| cmd == command) {
+                        continue;
+                    }
+                    if let Some(p) = launch(command, self.grant(grant)) {
+                        self.pending_apps.push((p, grant.into()));
+                    }
                 }
                 HostAction::SettingChanged { setting } => {
                     if matches!(setting, vibe_proto::Setting::Scale(_)) {
@@ -793,7 +804,7 @@ impl Compositor {
         if self.clients.iter().any(|c| c.dead) {
             self.reap(now);
         }
-        if reload_desktop { self.eng.set_desktop_links(desktop::links()); }
+        if reload_desktop { self.eng.set_desktop_links(desktop::links(self.eng.apps())); }
         if let Some(c) = self.eng.take_cursor() {
             self.upload_cursor(c);
         }
@@ -1031,28 +1042,25 @@ impl Compositor {
 
 /// Starts an app: `command` is a path followed by whitespace-separated arguments; `caps` are
 /// passed as startup handles.
-fn launch(command: &str, caps: Vec<Handle>) {
-    if command.ends_with(".app") {
-        if let Err(e) = vibe_rt::bundle::Bundle::load(command).and_then(|b| b.launch()) {
-            println!("compositor: cannot launch {}: {:?}", command, e);
+fn launch(command: &str, caps: Vec<Handle>) -> Option<process::Process> {
+    let result = if command.ends_with(".app") {
+        vibe_rt::bundle::Bundle::load(command).and_then(|b| b.launch())
+    } else {
+        let mut words = command.split_whitespace();
+        let mut cmd = Command::new(words.next()?).args(words);
+        for handle in caps {
+            cmd = cmd.handle(handle);
         }
-        return;
-    }
-    let mut it = command.split_whitespace();
-    let Some(path) = it.next() else { return };
-    let t = Instant::now().as_nanos();
-    let mut cmd = Command::new(path).args(it);
-    for h in caps {
-        cmd = cmd.handle(h);
-    }
-    match cmd.spawn() {
-        // The child runs on its own; dropping our handle does not stop it.
-        Ok(p) => println!(
-            "compositor: launched {} (pid {}) at {} ms",
-            command,
-            p.pid(),
-            t / 1_000_000
-        ),
-        Err(e) => println!("compositor: cannot launch {}: {:?}", command, e),
+        cmd.spawn()
+    };
+    match result {
+        Ok(p) => {
+            println!("compositor: launched {} (pid {})", command, p.pid());
+            Some(p)
+        }
+        Err(e) => {
+            println!("compositor: cannot launch {}: {:?}", command, e);
+            None
+        }
     }
 }

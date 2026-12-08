@@ -48,6 +48,8 @@ pub enum Tone {
     Success,
     /// Warning.
     Warning,
+    /// The identifying colour of an application glyph.
+    App(crate::Icon),
     /// An explicit colour.
     Custom(Color),
 }
@@ -62,6 +64,7 @@ impl Tone {
             Tone::Danger => t.colors.danger,
             Tone::Success => t.colors.success,
             Tone::Warning => t.colors.warning,
+            Tone::App(icon) => icon.app_accent(t.dark),
             Tone::Custom(c) => c,
         }
     }

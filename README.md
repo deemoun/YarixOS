@@ -37,9 +37,14 @@ Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 ./run.sh --theme dark      # ... with the dark theme
 ./run.sh --share ~/APKs     # use this host folder as /shared
 ./run.sh --headless        # serial console only: a shell in your terminal
+./run.sh --webui           # print the URL for the headless graphical desktop
 ./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 vibe@127.0.0.1
 cargo xtask screenshot out.png    # boot headless and save the screen
 ```
+
+For an interactive browser desktop, run `./run.sh --webui` and open the full URL printed after **YarixOS desktop**. QEMU runs headless in the foreground. The browser displays the guest and sends keyboard and pointer input. Closing the tab leaves the guest running, so you can reopen the same URL. Ctrl-C in the launch terminal stops the session. This mode uses Python 3 on the host and works without guest networking or a browser plugin.
+
+The default listener uses a free loopback port. Use `./run.sh --webui 6080` for a fixed port, or add `--ssh` to use SSH alongside the desktop. For a future container, run `./run.sh --webui 6080 --webui-bind 0.0.0.0` inside it and publish `-p 127.0.0.1:6080:6080`. The URL fragment grants desktop control for that run.
 
 Each desktop or headless run shares the checkout’s `Shared/` directory with the guest at
 `/shared`. The launcher creates the empty directory on first use, and Git ignores its contents.
@@ -241,6 +246,8 @@ expect page.url().ends_with("/keys.html")
 Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.
 
 ### Desktop shortcuts
+
+The Y-chip Start button opens the launcher. Right-click an app there to pin it beside Start. Files and Terminal are pinned on a fresh desktop. A running app uses its pin as its task button. Click to focus or restore its window, or click the focused app to minimize it. Right-click the pin to remove it.
 
 Search in **Settings** by feature, such as “volume”, “DNS”, or “dual pane”. **Sound** and the panel speaker control share the same output volume. Desktop preferences, including volume and ordered Quick Launch pins, are saved in `/data/etc/desktop.conf`. Files saves its default layout under `/data/AppSettings/com.yarixos.files/`. Earlier pin lists and Files preferences are read automatically.
 

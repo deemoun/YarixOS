@@ -153,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn shipped_apps_have_distinct_icons_and_accents() {
+        let apps = parse(include_str!("../../../assets/etc/apps.conf"));
+        for (i, app) in apps.entries.iter().enumerate() {
+            for other in &apps.entries[..i] {
+                assert_ne!(app.icon, other.icon);
+                for dark in [false, true] {
+                    assert_ne!(app.icon.app_accent(dark), other.icon.app_accent(dark));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_shipped_list_grants_services_to_settings_only() {
         let a = parse(include_str!("../../../assets/etc/apps.conf"));
         assert!(a.problems.is_empty(), "{:?}", a.problems);

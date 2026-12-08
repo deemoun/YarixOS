@@ -118,6 +118,7 @@ pub(super) fn call(a: &[u64; 6]) -> SysResult {
             copy_to_user(ptr as usize, text.as_bytes())?;
             Ok(text.len() as u64)
         }
+        6 => Ok(STORE.lock().on as u64),
         4 | 5 => {
             let bytes = {
                 let s = STORE.lock();

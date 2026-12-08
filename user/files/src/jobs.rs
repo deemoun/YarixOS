@@ -170,12 +170,15 @@ pub fn load_dir(path: String, waker: &Waker) -> Result<Arc<Job<LoadState>>> {
                 return;
             }
             match item {
-                Ok(d) => local.push(Entry::new(
-                    &d.name,
-                    d.size,
-                    d.mtime,
-                    type_of(d.kind, &d.name, in_bin),
-                )),
+                Ok(d) => {
+                    let mut entry = Entry::new(&d.name, d.size, d.mtime, type_of(d.kind, &d.name, in_bin));
+                    if entry.is_dir() && d.name.ends_with(".app") {
+                        let bundle_path = fs::path::join(&path, &d.name);
+                        entry.app_icon = vibe_rt::bundle::Bundle::load(&bundle_path).ok()
+                            .and_then(|bundle| vibe_ui::Icon::from_name(&bundle.icon));
+                    }
+                    local.push(entry);
+                }
                 Err(e) => {
                     error = Some(e);
                     break;

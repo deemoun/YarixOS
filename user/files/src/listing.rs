@@ -25,6 +25,7 @@ pub struct Entry {
     pub mtime: u64,
     /// Index into [`kinds::TYPES`].
     pub ty: u8,
+    pub app_icon: Option<vibe_ui::Icon>,
     /// Size and date texts, made on first paint.
     cells: OnceCell<(Box<str>, Box<str>)>,
 }
@@ -36,6 +37,7 @@ impl Entry {
             size,
             mtime,
             ty,
+            app_icon: None,
             cells: OnceCell::new(),
         }
     }
@@ -277,7 +279,11 @@ impl ListModel for Listing {
     fn row<'a>(&'a self, index: usize, row: &mut Row<'a>) {
         let Some(e) = self.get(index) else { return };
         let t = kinds::get(e.ty);
-        row.icon(t.icon, kinds::tone(e.ty));
+        if let Some(icon) = e.app_icon {
+            row.icon(icon, Tone::App(icon));
+        } else {
+            row.icon(t.icon, kinds::tone(e.ty));
+        }
         for c in &self.cols {
             match c {
                 Col::Name => {

@@ -67,7 +67,7 @@ fn main() -> i32 {
     run(
         WindowOptions::new("Counter", 280, 150)
             .open_functions()
-            .app("Counter", Icon::Info),
+            .app("Counter", Icon::Counter),
         Counter::new,
     )
 }

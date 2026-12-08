@@ -7,7 +7,7 @@ use vibe_rt::{
 use vibe_ui::Icon;
 use vibe_wm::AppEntry;
 
-pub fn links() -> Vec<AppEntry> {
+pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
     let mut links = Vec::new();
     if let Ok(entries) = fs::read_dir(desktop::DIRECTORY) {
         for entry in entries.flatten() {
@@ -25,7 +25,8 @@ pub fn links() -> Vec<AppEntry> {
                         .ok()
                         .and_then(|bundle| Icon::from_name(&bundle.icon))
                         .unwrap_or(Icon::Grid),
-                    Kind::Program => Icon::Terminal,
+                    Kind::Program => apps.iter().find(|app| app.command == target)
+                        .map_or(Icon::Terminal, |app| app.icon),
                     Kind::Text | Kind::Html => Icon::FileText,
                     Kind::Reveal => Icon::File,
                 };

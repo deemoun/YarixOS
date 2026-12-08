@@ -80,6 +80,7 @@ fn physical(o: &WindowOptions, k: vibe_ui::Scale) -> WindowOptions {
 
 /// State of the loop besides the app.
 struct Looper<M> {
+    app_icon: Option<vibe_ui::Icon>,
     conn: Connection,
     win: Window,
     cx: Context<M>,
@@ -186,11 +187,12 @@ where
         i.window = win.id();
     }
     let mut ui = Ui::new(
-        crate::theme(fonts, conn.dark).scaled(k),
+        crate::theme(fonts, conn.dark).for_app(opts.icon).scaled(k),
         win.configured_size(),
     );
     let mut app = build(&mut ui, &cx);
     let mut l = Looper {
+        app_icon: opts.icon,
         conn,
         win,
         cx,
@@ -306,7 +308,7 @@ impl<M: Clone + 'static> Looper<M> {
                 PEvent::ThemeChanged { dark } => {
                     self.cx.inner.borrow_mut().dark = dark;
                     if let Ok(f) = crate::fonts() {
-                        ui.set_theme(crate::theme(f, dark).scaled(ui.scale()));
+                        ui.set_theme(crate::theme(f, dark).for_app(self.app_icon).scaled(ui.scale()));
                     }
                     if let Some(m) = self.cx.theme_changed(dark) {
                         self.msgs.push(m);
