@@ -4,15 +4,21 @@ use alloc::vec::Vec;
 
 use crate::{Key, Modifiers};
 
+/// A tab command requested by a keyboard shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabAction {
+    /// Open a new tab.
     New,
+    /// Close the active tab.
     Close,
+    /// Select the next tab.
     Next,
+    /// Select the previous tab.
     Previous,
 }
 
 impl TabAction {
+    /// Maps Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab to tab commands.
     pub fn shortcut(key: Key, mods: Modifiers) -> Option<Self> {
         if !mods.ctrl || mods.alt || mods.logo {
             return None;
@@ -34,6 +40,7 @@ pub struct TabSet<T> {
 }
 
 impl<T> TabSet<T> {
+    /// Creates a tab set with the first page selected.
     pub fn new(first: T) -> Self {
         Self {
             pages: vec![first],
@@ -41,27 +48,33 @@ impl<T> TabSet<T> {
         }
     }
 
+    /// Returns all pages in tab order.
     pub fn pages(&self) -> &[T] {
         &self.pages
     }
+    /// Returns the zero-based index of the active page.
     pub fn active(&self) -> usize {
         self.active
     }
+    /// Returns a mutable reference to the active page.
     pub fn current_mut(&mut self) -> &mut T {
         &mut self.pages[self.active]
     }
 
+    /// Inserts a page immediately after the active page and selects it.
     pub fn open(&mut self, page: T) {
         self.pages.insert(self.active + 1, page);
         self.active += 1;
     }
 
+    /// Selects the page at the given index, ignoring out-of-range indices.
     pub fn select(&mut self, index: usize) {
         if index < self.pages.len() {
             self.active = index;
         }
     }
 
+    /// Selects the next or previous page, wrapping at either end.
     pub fn cycle(&mut self, forward: bool) {
         let n = self.pages.len();
         self.active = (self.active + if forward { 1 } else { n - 1 }) % n;
