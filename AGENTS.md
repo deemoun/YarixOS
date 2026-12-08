@@ -252,6 +252,8 @@ userspace).
   integer pixels and text/icons are rasterized at the scaled size. The wire protocol and the compositor are
   physical; custom canvases scale their own lengths with `CanvasDraw::px`. At 100 % output is unchanged.
 
+Click the panel clock to see the local month. Double-click the clock or the open month grid to launch Calendar, which supports previous month, next month and Today.
+
 ## YarixScript
 
 `ys` and `yarixscript` run line-oriented `.ys` scripts. The shell passes a reduced

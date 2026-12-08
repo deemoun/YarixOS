@@ -286,7 +286,7 @@ impl Engine {
             render_launcher(&mut self.launcher, &self.apps, &look, &mut self.glyphs, &mut self.icons);
         }
         if self.menu.open && self.menu.dirty {
-            let st = MenuState { dark: look.dark, layout: self.kbd.layout(), reduce_motion: self.reduce_motion };
+            let st = MenuState { clock: self.clock_face, dark: look.dark, layout: self.kbd.layout(), reduce_motion: self.reduce_motion };
             render_menu(&mut self.menu, &st, &look, &mut self.glyphs, &mut self.icons);
         }
         if self.switcher.open && (self.switcher.dirty || self.switcher.thumbs_dirty || !self.switcher.part.is_empty()) {

@@ -658,3 +658,25 @@ fn desktop_copy_updates_files_and_invalidates_an_older_cut() {
     r.req(files, Request::SetClipboard { text: "ordinary text".into() });
     assert!(r.take(files).contains(&Event::FileClipboard { paths: String::new(), cut: false }));
 }
+
+#[test]
+fn clock_calendar_opens_on_single_click_and_launches_on_double_click() {
+    let mut r = Raw::new();
+    for (x, y) in [(1180, 768), (1120, 660)] {
+        r.click(1180, 768);
+        assert!(r.eng.menu_open());
+        assert!(r.actions.is_empty());
+        if y != 768 {
+            r.click(x, y);
+            assert!(r.eng.menu_open());
+        }
+        r.click(x, y);
+        assert!(!r.eng.menu_open());
+        assert_eq!(r.actions.pop(), Some(HostAction::Launch { command: "/bin/calendar".into() }));
+    }
+    r.click(1180, 768);
+    r.wait(500);
+    r.click(1180, 768);
+    assert!(!r.eng.menu_open());
+    assert!(r.actions.is_empty());
+}

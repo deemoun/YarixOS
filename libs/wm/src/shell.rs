@@ -105,18 +105,7 @@ fn app_badge(c: &mut Canvas<'_>, look: &Look, badge: Rect, accent: Color) {
 // ---------------------------------------------------------------------------------------------
 // Clock
 
-/// Civil date from days since 1970-01-01 (proleptic Gregorian): (year, month 1..=12, day).
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + (m <= 2) as i64, m, d)
-}
+use vibe_ui::calendar::{civil, Month};
 
 /// What the clock shows for a given time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -770,6 +759,7 @@ const M_PAD: i32 = 6;
 
 #[derive(Clone, Copy)]
 pub(crate) enum MenuAnchor {
+    Calendar(Rect),
     Sound(Rect),
     Power(Rect),
     Desktop(Point, bool),
@@ -782,6 +772,7 @@ impl MenuAnchor {
         match self {
             Self::Quick(_, _, true) => &[Some(MenuItem::Unpin)],
             Self::Quick(_, _, false) => &[Some(MenuItem::Pin)],
+            Self::Calendar(_) => &[],
             Self::Sound(_) => &[Some(MenuItem::TestSound)],
             Self::Power(_) => &MENU,
             Self::DesktopItem(_, _, true) => &[Some(MenuItem::DesktopCopy), Some(MenuItem::DesktopPaste), Some(MenuItem::DesktopDelete)],
@@ -806,6 +797,7 @@ pub(crate) struct Menu {
 
 /// Values shown in the menu.
 pub(crate) struct MenuState {
+    pub clock: ClockFace,
     pub dark: bool,
     pub layout: Layout,
     pub reduce_motion: bool,
@@ -828,6 +820,7 @@ impl Menu {
     }
 
     pub fn size(&self) -> Size {
+        if matches!(self.anchor, MenuAnchor::Calendar(_)) { return Size::new(self.s.px(M_W), self.s.px(212)); }
         let h: i32 = Menu::rows(self.s, self.anchor.items()).map(|(_, _, r)| r.h).sum();
         Size::new(self.s.px(M_W), h + 2 * self.s.px(M_PAD))
     }
@@ -839,7 +832,7 @@ impl Menu {
         let s = self.size();
         let m = scale.px(4);
         let (x, y) = match anchor {
-            MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
+            MenuAnchor::Calendar(r) | MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
             MenuAnchor::Quick(p, ..) | MenuAnchor::Desktop(p, _) | MenuAnchor::DesktopItem(p, ..) => (p.x, p.y),
         };
         self.rect = Rect::new(
@@ -892,6 +885,36 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
     let full = Rect::new(0, 0, size.w, size.h);
     c.fill_rounded_rect(full, pxf(5.0), look.popup_bg);
     c.stroke_rounded_rect(full, pxf(5.0), lw as f32, look.popup_border);
+    if matches!(m.anchor, MenuAnchor::Calendar(_)) {
+        let title = style(look, 17.0, colors.text);
+        let header = Rect::new(0, px(4), size.w, px(32));
+        let days = match st.clock {
+            ClockFace::Wall(min) | ClockFace::Wall12(min) => min.div_euclid(1440),
+            ClockFace::Uptime(_) => {
+                text_centered(&mut c, g, &title, header, "Date unavailable");
+                return;
+            }
+        };
+        let month = Month::containing(days);
+        let mut label = Buf::<32>::new();
+        let _ = write!(label, "{} {}", vibe_ui::calendar::MONTHS[month.number as usize - 1], month.year);
+        text_centered(&mut c, g, &title, header, label.as_str());
+        let body = style(look, 13.0, colors.text);
+        for i in 0..49 {
+            let cell = Rect::new(px(12 + (i % 7) as i32 * 32), px(36 + (i / 7) as i32 * 24), px(32), px(24));
+            if i < 7 {
+                text_centered(&mut c, g, &body, cell, vibe_ui::calendar::WEEK[i]);
+            } else if let Some(day) = month.cell(i - 7) {
+                if month.first + i64::from(day - 1) == days {
+                    c.fill_rounded_rect(cell, pxf(6.0), look.btn_hover);
+                }
+                let mut number = Buf::<4>::new();
+                let _ = write!(number, "{day}");
+                text_centered(&mut c, g, &body, cell, number.as_str());
+            }
+        }
+        return;
+    }
     for (i, item, r) in Menu::rows(scale, m.anchor.items()) {
         let Some(item) = item else {
             c.fill_rect(Rect::new(r.x + px(8), r.y + (r.h - lw + 1) / 2, r.w - px(16), lw), look.border);

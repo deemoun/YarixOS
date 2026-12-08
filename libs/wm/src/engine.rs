@@ -108,6 +108,7 @@ pub struct Engine {
     pub(crate) grab: Grab,
     pub(crate) file_drop: Option<(ClientId, u32)>,
     pub(crate) pointer_win: Option<u32>,
+    pub(crate) calendar_click: Option<(u64, Point)>,
     pub(crate) last_title_click: Option<(u64, Point, u32)>,
     pub(crate) cursor: Option<CursorKind>,
     pub(crate) cursor_changed: bool,
@@ -246,6 +247,7 @@ impl Engine {
             grab: Grab::None,
             file_drop: None,
             pointer_win: None,
+            calendar_click: None,
             last_title_click: None,
             cursor: Some(CursorKind::Arrow),
             cursor_changed: true,
@@ -793,6 +795,10 @@ impl Engine {
         };
         if face != self.clock_face {
             self.clock_face = face;
+            if self.menu.open && matches!(self.menu.anchor, crate::shell::MenuAnchor::Calendar(_)) {
+                self.menu.dirty = true;
+                self.damage.add(self.menu.rect);
+            }
             if self.show_clock {
                 self.dirty_panel_item(crate::shell::PanelHit::Clock);
             }

@@ -331,6 +331,21 @@ impl Engine {
             }
             return;
         }
+        if self.menu.open && matches!(self.menu.anchor, MenuAnchor::Calendar(_)) && left
+            && matches!(hit, Hit::Menu(_) | Hit::Panel(PanelHit::Clock)) {
+            let slop = i64::from(self.look.px(DOUBLE_CLICK_DIST));
+            let double = self.calendar_click.is_some_and(|(t, q)| self.now.saturating_sub(t) <= DOUBLE_CLICK_MS && dist2(q, p) <= slop * slop);
+            if double {
+                self.close_menu();
+                self.actions.push_back(HostAction::Launch { command: "/bin/calendar".into() });
+            } else if matches!(hit, Hit::Panel(_)) {
+                self.close_menu();
+            } else {
+                self.calendar_click = Some((self.now, p));
+            }
+            return;
+        }
+        self.calendar_click = None;
         if self.menu.open && !matches!(hit, Hit::Menu(_)) {
             self.close_menu();
             if !matches!(hit, Hit::Launcher(_)) {
@@ -670,7 +685,12 @@ impl Engine {
             ShellTarget::Panel(PanelHit::Network) => {
                 self.actions.push_back(HostAction::Launch { command: "/bin/monitor --network".into() });
             }
-            ShellTarget::Panel(PanelHit::Clock | PanelHit::Status | PanelHit::Volume | PanelHit::Bar) => {}
+            ShellTarget::Panel(PanelHit::Clock) => {
+                let r = self.panel.clock_rect().translate(self.panel.rect.x, self.panel.rect.y);
+                self.open_menu(MenuAnchor::Calendar(r));
+                self.calendar_click = Some((self.now, self.pointer));
+            }
+            ShellTarget::Panel(PanelHit::Status | PanelHit::Volume | PanelHit::Bar) => {}
             ShellTarget::Launcher(LauncherHit::App(k)) => self.launch(k),
             ShellTarget::Launcher(LauncherHit::Power) => {
                 let l = self.launcher.rect;

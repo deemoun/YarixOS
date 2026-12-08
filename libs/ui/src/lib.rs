@@ -349,3 +349,5 @@ pub use crate::ui::{App, CanvasDraw, KeyHook, Ui};
 pub use crate::widgets::list::{Column, ListItem, ListModel, Row, RowPaint, VecModel, MAX_CELLS};
 pub use crate::widgets::textarea::{TextAreaOptions, TextPosition, TextStats};
 pub use crate::widgets::{ButtonStyle, CanvasEvent, PanelStyle, TextAlign, Tone};
+
+pub mod calendar;
