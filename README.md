@@ -28,6 +28,8 @@ On first launch the script expands the archive beside the download. Subsequent l
 
 ## Build and run
 
+In the **Draft YarixOS release** workflow, the default **latest** choice uses the highest version in the workspace, Git tags, or GitHub releases. If a tag or release already occupies that version, it selects the next free patch. Rerunning a job that already created its draft reuses that draft. You can also select **patch**, **minor**, or **major** explicitly.
+
 Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
 run `./run.sh` to compile the kernel and userspace, assemble the system image and open the desktop.
 Rustup fetches the pinned toolchain and cross-compilation targets on first use.

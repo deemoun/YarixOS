@@ -11,25 +11,28 @@ source = manifest.read_text()
 base = tomllib.loads(source)["workspace"]["package"]["version"]
 repo = os.environ["GITHUB_REPOSITORY"]
 marker = f"<!-- yarixos-run:{os.environ['GITHUB_RUN_ID']} -->"
-versions = {base, *subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines()}
+occupied = set(subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines())
 pages = json.loads(subprocess.check_output([
     "gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"
 ]))
 tag = None
 for page in pages:
     for release in page:
-        versions.add(release["tag_name"])
+        occupied.add(release["tag_name"])
         if marker in (release["body"] or ""):
             if not release["draft"]:
                 raise SystemExit("This run's release has already been published.")
             tag = release["tag_name"]
 
-if tag is None:
+reuse = tag is not None
+if not reuse:
     major, minor, patch = max(
-        tuple(map(int, match.groups())) for value in versions
+        tuple(map(int, match.groups())) for value in occupied | {base}
         if (match := re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value))
     )
+    current = f"v{major}.{minor}.{patch}"
     major, minor, patch = {
+        "latest": (major, minor, patch + int(current in occupied or current[1:] in occupied)),
         "patch": (major, minor, patch + 1),
         "minor": (major, minor + 1, 0),
         "major": (major + 1, 0, 0),
@@ -46,3 +49,4 @@ if changes != 1:
 manifest.write_text(source)
 with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     print(f"tag={tag}", file=out)
+    print(f"reuse={str(reuse).lower()}", file=out)

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version increment
+        description: Release version (latest uses the newest available version)
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [latest, patch, minor, major]
+        default: latest
         required: true
 
 permissions:
@@ -53,14 +53,16 @@ jobs:
       - name: Attach image to draft release
         env:
           TAG: ${{ steps.version.outputs.tag }}
+          REUSE: ${{ steps.version.outputs.reuse }}
         run: |
           marker="<!-- yarixos-run:${GITHUB_RUN_ID} -->"
-          if gh release view "$TAG" --json isDraft,body > "$RUNNER_TEMP/release.json"; then
+          if [[ "$REUSE" == true ]]; then
+            gh release view "$TAG" --json isDraft,body > "$RUNNER_TEMP/release.json"
             jq -e --arg marker "$marker" '.isDraft and (.body | contains($marker))' "$RUNNER_TEMP/release.json" > /dev/null
           else
             notes="$RUNNER_TEMP/yarixos-release.md"
             sed -n '/^## Run a prebuilt image$/,/^## Build and run$/ { /^## Build and run$/!p; }' README.md |
-              sed "s/YarixOS-v0.1.1-arm64-uefi/YarixOS-${TAG}-arm64-uefi/g" > "$notes"
+              sed -E "s/^sh run-img[.]sh YarixOS-[^ ]+-arm64-uefi[.]img[.]gz$/sh run-img.sh YarixOS-${TAG}-arm64-uefi.img.gz/" > "$notes"
             grep -Fq "sh run-img.sh YarixOS-${TAG}-arm64-uefi.img.gz" "$notes"
             printf '\n%s\n' "$marker" >> "$notes"
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "YarixOS $TAG" --notes-file "$notes"
