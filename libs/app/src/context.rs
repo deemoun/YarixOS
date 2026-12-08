@@ -164,6 +164,25 @@ impl<M: Clone + 'static> Context<M> {
         self.add_watch(h.raw(), signals, true, Box::new(f))
     }
 
+    /// Run blocking I/O or computation on a worker and deliver its result in one UI
+    /// message. Cancelling the source discards delivery; an already running job finishes.
+    pub fn background<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        complete: impl FnOnce(Result<T>) -> M + 'static,
+    ) -> Result<SourceId> {
+        let inner = self.inner.borrow();
+        if inner.watches.len() >= inner.max_watches { return Err(Error::LIMIT); }
+        drop(inner);
+        let worker = vibe_rt::thread::spawn(work)?;
+        let raw = worker.raw();
+        let mut completion = Some((worker, complete));
+        self.add_watch(raw, vibe_rt::abi::signals::TERMINATED, true, Box::new(move |_| {
+            let (worker, complete) = completion.take().expect("one-shot worker");
+            complete(worker.join())
+        }))
+    }
+
     /// Sends `msg` every `period_ms` milliseconds (at least 1), starting one period from now.
     /// Keeps running while the window is minimized: check [`Context::visible`] to skip work.
     pub fn every(&self, period_ms: u64, msg: M) -> SourceId {

@@ -337,7 +337,7 @@ impl Engine {
             let double = self.calendar_click.is_some_and(|(t, q)| self.now.saturating_sub(t) <= DOUBLE_CLICK_MS && dist2(q, p) <= slop * slop);
             if double {
                 self.close_menu();
-                self.actions.push_back(HostAction::Launch { command: "/bin/calendar".into() });
+                self.actions.push_back(HostAction::Launch { command: crate::apps::CALENDAR.into() });
             } else if matches!(hit, Hit::Panel(_)) {
                 self.close_menu();
             } else {

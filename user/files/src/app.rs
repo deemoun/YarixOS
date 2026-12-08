@@ -58,6 +58,7 @@ pub enum Cmd {
 
 #[derive(Clone)]
 pub enum Msg {
+    Opened(Option<(String, bool)>),
     FileClipboard(String, bool),
     TabAction(TabAction),
     SelectTab(usize),
@@ -997,17 +998,21 @@ impl Files {
     }
 
     fn analyze_apks(&mut self, ui: &mut Ui<Msg>, paths: &[String]) {
-        let mode = match paths.len() {
-            1 => "inspect",
-            2 => "diff",
-            _ => return,
-        };
-        if let Err(e) = Command::new("/bin/apk")
-            .args([mode, "--gui", "--"])
-            .args(paths.iter().map(String::as_str))
-            .spawn()
-        {
-            self.info(ui, &errors::failed("open APK Inspector", &self.pane.cwd, e), true);
+        let mode = match paths.len() { 1 => "inspect", 2 => "diff", _ => return };
+        let paths = paths.to_vec();
+        let cwd = self.pane.cwd.clone();
+        self.open_job(ui, move || {
+            Command::new("/bin/apk").args([mode, "--gui", "--"])
+                .args(paths.iter().map(String::as_str)).spawn().err()
+                .map(|e| (errors::failed("open APK Inspector", &cwd, e), true))
+        });
+    }
+
+    fn open_job(&mut self, ui: &mut Ui<Msg>, job: impl FnOnce() -> Option<(String, bool)> + Send + 'static) {
+        if let Err(e) = self.cx.background(job, |result| Msg::Opened(
+            result.unwrap_or_else(|e| Some((format!("Open failed: {e:?}"), true)))
+        )) {
+            self.info(ui, &format!("Cannot start open operation: {e:?}"), true);
         }
     }
 
@@ -1015,76 +1020,10 @@ impl Files {
         let path = join(&self.pane.cwd, name);
         if !force_text && ty != FOLDER && name.to_ascii_lowercase().ends_with(".apk") {
             self.analyze_apks(ui, &[path]);
-            return;
-        }
-        if !force_text && ty != FOLDER && name.ends_with(vibe_rt::desktop::SUFFIX) {
-            if let Err(e) = vibe_rt::desktop::read(&path).and_then(|(k,t)| k.open(&t)) {
-                self.info(ui, &errors::failed("open shortcut", name, e), true);
-            }
-            return;
-        }
-        if ty == FOLDER && name.ends_with(".app") {
-            if let Err(e) = vibe_rt::bundle::Bundle::load(&path).and_then(|b| b.launch()) {
-                self.info(ui, &errors::failed("launch", name, e), true);
-            }
-            return;
-        }
-        if ty == FOLDER {
+        } else if ty == FOLDER && !name.ends_with(".app") {
             self.go(ui, path, true, Vec::new());
-            return;
-        }
-        let t = kinds::get(ty);
-        let how = if force_text {
-            Opener::Text
         } else {
-            match t.open {
-                Opener::Sniff => match sniff(&path) {
-                    Some(Sniffed::Elf) => Opener::Run,
-                    Some(Sniffed::Text) => Opener::Text,
-                    _ => Opener::Nothing,
-                },
-                o => o,
-            }
-        };
-        match how {
-            Opener::Run => match Command::new(&path).spawn() {
-                Ok(p) => println!("files: launched {} (pid {})", path, p.pid()),
-                Err(e) => self.info(ui, &errors::failed("open", name, e), true),
-            },
-            Opener::Html => {
-                if let Err(e) = vibe_rt::desktop::Kind::Html.open(&path) {
-                    self.info(ui, &errors::failed("open in Links", name, e), true);
-                }
-            }
-            Opener::Text => {
-                if !fs::exists(EDITOR) {
-                    self.info(
-                        ui,
-                        &format!(
-                            "{} is a text file, but no text editor is installed ({EDITOR}).",
-                            quoted(name)
-                        ),
-                        true,
-                    );
-                    return;
-                }
-                match Command::new(EDITOR).arg(&path).spawn() {
-                    Ok(_) => println!("files: opened {} with {}", path, EDITOR),
-                    Err(e) => self.info(ui, &errors::failed("open", name, e), true),
-                }
-            }
-            _ => {
-                let kind = if ty == kinds::FILE {
-                    "this kind of file"
-                } else {
-                    t.kind
-                };
-                self.info(
-                    ui,
-                    &format!("YarixOS has no app to open {} ({kind}).", quoted(name)),
-                    false,
-                );
-            }
+            self.open_job(ui, move || open_entry(&path, ty, force_text));
         }
     }
 
@@ -2405,6 +2344,8 @@ impl App for Files {
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            Msg::Opened(Some((message, error))) => self.info(ui, &message, error),
+            Msg::Opened(None) => {}
             Msg::FileClipboard(paths, cut) => {
                 let items: Vec<_> = paths.split('\0').filter(|p| !p.is_empty()).filter_map(|path| {
                     fs::metadata(path).ok().map(|m| Source { path: String::from(path), is_dir: m.is_dir() })
@@ -2557,4 +2498,39 @@ impl App for Files {
             }
         }
     }
+}
+
+
+/// Disk reads and process startup run on the Files worker. Only the result touches widgets.
+fn open_entry(path: &str, ty: u8, force_text: bool) -> Option<(String, bool)> {
+    let name = file_name(path);
+    if ty == FOLDER {
+        return vibe_rt::bundle::Bundle::load(path).and_then(|b| b.launch()).err()
+            .map(|e| (errors::failed("launch", name, e), true));
+    }
+    if !force_text && name.ends_with(vibe_rt::desktop::SUFFIX) {
+        return vibe_rt::desktop::read(path).and_then(|(k,t)| k.open(&t)).err()
+            .map(|e| (errors::failed("open shortcut", name, e), true));
+    }
+    let t = kinds::get(ty);
+    let how = if force_text { Opener::Text } else if t.open == Opener::Sniff {
+        match sniff(path) {
+            Some(Sniffed::Elf) => Opener::Run,
+            Some(Sniffed::Text) => Opener::Text,
+            _ => Opener::Nothing,
+        }
+    } else { t.open };
+    let result = match how {
+        Opener::Run => Command::new(path).spawn().map(|p| println!("files: launched {} (pid {})", path, p.pid())),
+        Opener::Html => return vibe_rt::desktop::Kind::Html.open(path).err()
+            .map(|e| (errors::failed("open in Links", name, e), true)),
+        Opener::Text if !fs::exists(EDITOR) => return Some((
+            format!("{} is a text file, but no text editor is installed ({EDITOR}).", quoted(name)), true)),
+        Opener::Text => Command::new(EDITOR).arg(path).spawn().map(|_| println!("files: opened {} with {}", path, EDITOR)),
+        _ => {
+            let kind = if ty == kinds::FILE { "this kind of file" } else { t.kind };
+            return Some((format!("YarixOS has no app to open {} ({kind}).", quoted(name)), false));
+        }
+    };
+    result.err().map(|e| (errors::failed("open", name, e), true))
 }

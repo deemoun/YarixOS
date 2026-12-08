@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.calendar",
+  "name": "Calendar",
+  "entry": "bin/calendar",
+  "kind": "gui",
+  "icon": "clock",
+  "version": "1.0",
+  "functions": "closed"
+}

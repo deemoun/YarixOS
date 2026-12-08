@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.diskutility",
+  "name": "Disk Utility",
+  "entry": "bin/diskutil",
+  "kind": "gui",
+  "icon": "drive",
+  "version": "1.0",
+  "functions": "open"
+}

@@ -461,6 +461,18 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
     s.chord(&["alt", "f4"])?;
     wait_desk(s, "alt-f4 closes", |d| d.wins.is_empty())?;
 
+    // The shell clock and the launcher both resolve the Calendar manifest ID.
+    click(s, w - 100, h - 32)?;
+    click(s, w - 100, h - 32)?;
+    wait_desk(s, "Calendar from clock", |d| d.find("Calendar").is_some())?;
+    s.chord(&["alt", "f4"])?;
+    wait_desk(s, "Calendar closed", |d| d.wins.is_empty())?;
+    s.chord(&["alt", "f1"])?;
+    wait_desk(s, "Calendar launcher", |d| d.launcher)?;
+    s.type_text("calendar")?;
+    s.chord(&["ret"])?;
+    wait_desk(s, "Calendar from launcher", |d| d.find("Calendar").is_some())?;
+
     // 8. Clean log: the only panic is the deliberate one.
     let log = s.serial_lines();
     let panics = log.iter().filter(|l| l.contains("panic in pid")).count();

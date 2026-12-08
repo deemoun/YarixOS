@@ -77,12 +77,14 @@ pub enum Icon {
     Navigator,
     Browser,
     Monitor,
+    Drive,
 }
 
 impl Icon {
     /// Identity colour for an app glyph on the current desktop palette.
     pub fn app_accent(self, dark: bool) -> Color {
         let (light, night) = match self {
+            Self::Clock => (0x006F74, 0x67DEE4),
             Self::Grid => (0x633DB2, 0xAE91FF),
             Self::Counter => (0x966000, 0xFFD34F),
             Self::Terminal => (0x267336, 0x76EC87),
@@ -90,6 +92,7 @@ impl Icon {
             Self::Folder => (0x995000, 0xFFAC53),
             Self::Edit => (0x2259A5, 0x79ACFF),
             Self::Calculator => (0x607208, 0xC9E858),
+            Self::Drive => (0x584A91, 0xCABDFF),
             Self::Monitor => (0xAC3440, 0xFF8189),
             Self::Settings => (0x425D70, 0xB8CFDF),
             Self::Navigator => (0x007454, 0x53E1AF),
@@ -159,6 +162,7 @@ impl Icon {
         Icon::Navigator,
         Icon::Browser,
         Icon::Monitor,
+        Icon::Drive,
     ];
 
     /// Stable lower-case names (kebab-case of the variant), parallel to [`Icon::ALL`]: used
@@ -221,6 +225,7 @@ impl Icon {
         "navigator",
         "browser",
         "monitor",
+        "drive",
     ];
 
     /// The icon's stable name, e.g. `"file-text"` for [`Icon::FileText`].
@@ -512,6 +517,10 @@ pub fn icon_ops(icon: Icon, ops: &mut Vec<IconOp>) {
             &[(8, 3), (16, 3), (21, 8), (21, 15), (15, 21), (8, 21), (3, 16), (3, 8), (8, 3)],
             &[(12, 3), (8, 9), (8, 15), (12, 21), (16, 15), (16, 9), (12, 3)],
             &[(3, 12), (21, 12)],
+        ],
+        Drive => &[
+            &[(3, 13), (6, 5), (18, 5), (21, 13), (21, 19), (3, 19), (3, 13), (21, 13)],
+            &[(15, 16), (18, 16)],
         ],
         Monitor => &[
             &[(3, 4), (18, 4), (21, 7), (21, 17), (3, 17), (3, 4)],

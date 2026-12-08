@@ -47,6 +47,7 @@ enum Msg {
     Menu,
     New,
     NewWindow,
+    WindowStarted(vibe_rt::Result<()>),
     Open,
     OpenChosen(Option<String>),
     Save,
@@ -1259,10 +1260,12 @@ impl Editor {
             Msg::Menu => self.menu(ui),
             Msg::New => self.guard(ui, After::New),
             Msg::NewWindow => {
-                if let Err(e) = vibe_rt::process::Command::new("/bin/editor").spawn() {
+                if let Err(e) = self.cx.background(|| vibe_rt::process::Command::new("/bin/editor").spawn().map(drop), |r| Msg::WindowStarted(r.and_then(|s| s))) {
                     self.say(ui, &format!("Cannot start a new window: {e:?}"));
                 }
             }
+            Msg::WindowStarted(Err(e)) => self.say(ui, &format!("Cannot start a new window: {e:?}")),
+            Msg::WindowStarted(Ok(())) => {}
             Msg::Open => self.guard(ui, After::Open(None)),
             Msg::OpenChosen(Some(p)) => {
                 self.load(ui, &p);

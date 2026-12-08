@@ -2,7 +2,7 @@
 #![no_std]
 
 pub use vibe_app::{Context, WindowOptions, dialogs, run};
-pub use vibe_rt::entry;
+pub use vibe_rt::{entry, launch};
 
 /// Short PCM clips for notifications and sound effects.
 pub mod audio {

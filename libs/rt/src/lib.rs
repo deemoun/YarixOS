@@ -76,6 +76,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod bundle;
+pub mod launch;
 pub mod channel;
 pub mod cli;
 pub mod desktop;

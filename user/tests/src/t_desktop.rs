@@ -20,9 +20,37 @@ use vibe_rt::{AsHandle, service};
 use crate::{Test, check, check_eq, child};
 
 pub static TESTS: &[Test] = &[Test {
+    name: "desktop::launch_by_id",
+    f: launch_by_id,
+}, Test {
     name: "desktop::hostile_clients",
     f: hostile_clients,
 }];
+
+fn launch_by_id() {
+    use vibe_rt::{fs, launch};
+    let root = "/data/Applications/LaunchFixture.app";
+    let duplicate = "/data/Applications/LaunchDuplicate.app";
+    if !fs::exists("/data") { return; }
+    fs::create_dir_all(vibe_rt::bundle::INSTALLED).unwrap();
+    fs::create_dir(root).unwrap();
+    fs::create_dir(duplicate).unwrap();
+    let document = "/data/Applications/LaunchFixture.app/document with spaces";
+    let manifest = br#"{"id":"test.launch","name":"Fixture","icon":"grid","entry":"runner","kind":"gui"}"#;
+    fs::write(&fs::path::join(root, "app.json"), manifest).unwrap();
+    fs::copy("/bin/tests", &fs::path::join(root, "runner")).unwrap();
+    check_eq!(launch::open_with("test.launch", document).unwrap().wait().unwrap(), 42);
+    let second = fs::path::join(duplicate, "app.json");
+    fs::write(&second, manifest).unwrap();
+    check!(matches!(launch::resolve("test.launch"), Err(Error::ALREADY_EXISTS)));
+    fs::write(&second, br#"{"id":"com.yarixos.calendar","name":"Shadow","icon":"grid","entry":"runner","kind":"gui"}"#).unwrap();
+    let calendar = launch::resolve("com.yarixos.calendar").unwrap();
+    check_eq!(calendar.name.as_str(), "Calendar");
+    check!(matches!(launch::resolve("../bad"), Err(Error::INVALID)));
+    check!(matches!(launch::resolve("test.missing"), Err(Error::NOT_FOUND)));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(duplicate).unwrap();
+}
 
 /// A tiny xorshift for reproducible garbage.
 struct Rng(u32);
@@ -213,6 +241,36 @@ fn closed_within(ch: &Channel, ms: u64) -> bool {
     }
 }
 
+/// The worker cannot finish until the app processes a frame on its UI thread.
+fn worker_keeps_ui_responsive() {
+    use vibe_app::Context;
+    use vibe_ui::{App, Ui};
+    #[derive(Clone)]
+    enum Msg { Frame, Done(bool) }
+    struct TestApp { cx: Context<Msg>, release: Channel }
+    impl App for TestApp {
+        type Msg = Msg;
+        fn update(&mut self, _: &mut Ui<Msg>, msg: Msg) {
+            match msg {
+                Msg::Frame => { self.release.write(b"ready", &mut Vec::new()).unwrap(); }
+                Msg::Done(ok) => self.cx.quit(if ok { 0 } else { 1 }),
+            }
+        }
+    }
+    let code = vibe_app::run(WindowOptions::new("Worker test", 200, 100), |ui, cx| {
+        let (release, gate) = Channel::create().unwrap();
+        ui.build(|b| { b.label("Working"); });
+        cx.background(move || {
+            let mut bytes = Vec::new();
+            gate.recv(&mut bytes, &mut Vec::new(), Some(Instant::after(Duration::from_millis(3000)))).is_ok()
+                && bytes == b"ready"
+        }, |result| Msg::Done(result == Ok(true))).unwrap();
+        cx.request_frame(Msg::Frame);
+        TestApp { cx: cx.clone(), release }
+    });
+    check_eq!(code, 0);
+}
+
 fn hostile_clients() {
     let (Some(d), Some(q)) = (crate::t_display::display(), crate::t_display::input()) else {
         return;
@@ -225,6 +283,7 @@ fn hostile_clients() {
         .expect("spawn compositor");
     let alive = |p: &Process| p.try_wait().ok().flatten().is_none();
     let mut probe = Probe::new();
+    worker_keeps_ui_responsive();
     let base_mem = mem_of(&comp);
 
     // 1. Garbage bytes: errors, then disconnected after too many; others unaffected.

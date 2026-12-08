@@ -13,6 +13,9 @@ use vibe_ui::Icon;
 
 use crate::AppEntry;
 
+/// Manifest target used by the panel clock and Calendar pins.
+pub const CALENDAR: &str = "app:com.yarixos.calendar";
+
 /// Built-in Settings launch command for the desktop display shortcut.
 pub const DISPLAY_SETTINGS: &str = "/bin/settings --page display";
 
@@ -96,7 +99,10 @@ pub fn parse(text: &str) -> Apps {
             a.problems.push(format!("{n}: want 'name, icon, command'"));
             continue;
         };
-        if name.is_empty() || !cmd.starts_with('/') {
+        let app_id = cmd.strip_prefix("app:");
+        let valid_id = app_id.is_some_and(|id| !id.is_empty() && !id.starts_with('.')
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')));
+        if name.is_empty() || !(cmd.starts_with('/') || valid_id) {
             a.problems.push(format!("{n}: bad entry"));
             continue;
         }
@@ -111,7 +117,9 @@ pub fn parse(text: &str) -> Apps {
                 None => a.problems.push(format!("{n}: unknown capability {cap:?}")),
             }
         }
-        if c != 0 {
+        if c != 0 && app_id.is_some() {
+            a.problems.push(format!("{n}: ID launches do not accept capability grants"));
+        } else if c != 0 {
             a.grants.push(Grant {
                 command: String::from(cmd),
                 caps: c,
@@ -150,6 +158,14 @@ mod tests {
         }
         assert_eq!(Apps::caps_of(&a.grants, "/bin/odd"), caps::SERVICES);
         assert_eq!(a.problems, ["7: unknown capability \"teleport\""]);
+    }
+
+    #[test]
+    fn id_targets_have_no_grants() {
+        let apps = parse("Calendar, clock, app:com.yarixos.calendar, power\nBad, grid, app:../bad");
+        assert_eq!(apps.entries.len(), 1);
+        assert!(apps.grants.is_empty());
+        assert_eq!(apps.problems.len(), 2);
     }
 
     #[test]

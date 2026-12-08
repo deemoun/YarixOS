@@ -33,6 +33,7 @@ enum Msg {
     Export,
     Unpack,
     OpenWorkspace,
+    WorkspaceOpened(vibe_rt::Result<()>),
     UnpackTo(Option<String>),
     Destination(Option<String>),
     Swap,
@@ -554,12 +555,15 @@ impl App for Viewer {
             }
             Msg::Finding(i) => self.goto_finding(ui, i),
             Msg::OpenWorkspace => {
-                if let Some(dir) = &self.workspace
-                    && let Err(e) = process::Command::new("/bin/files").arg(dir).spawn()
+                if let Some(dir) = self.workspace.clone()
+                    && let Err(e) = self.ctx.background(move || process::Command::new("/bin/files").arg(&dir).spawn().map(drop),
+                        |r| Msg::WorkspaceOpened(r.and_then(|result| result)))
                 {
                     ui.set_text(self.w.status, &format!("Cannot open Files: {e:?}"));
                 }
             }
+            Msg::WorkspaceOpened(Err(e)) => ui.set_text(self.w.status, &format!("Cannot open Files: {e:?}")),
+            Msg::WorkspaceOpened(Ok(())) => {}
             Msg::Pack => {
                 let mut dialog = FileDialog::folder().title("Choose unpacked APK folder");
                 if let Some(dir) = &self.workspace {

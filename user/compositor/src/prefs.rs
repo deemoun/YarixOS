@@ -98,13 +98,22 @@ impl Store {
     pub fn volume(&self) -> Option<u8> { self.doc.get("volume")?.parse().ok().filter(|v| *v <= 100) }
 
     pub fn quick_launch(&mut self) -> Vec<String> {
-        if let Some(pins) = self.doc.quick_launch() { return pins; }
-        if let Ok(text) = fs::read_to_string("/data/etc/quick-launch.conf") {
-            let pins: Vec<String> = text.lines().map(String::from).collect();
-            self.set_quick_launch(&pins, 0);
-            return pins;
+        let (mut pins, from_legacy_file) = if let Some(pins) = self.doc.quick_launch() {
+            (pins, false)
+        } else if let Ok(text) = fs::read_to_string("/data/etc/quick-launch.conf") {
+            (text.lines().map(String::from).collect(), true)
+        } else {
+            return alloc::vec!["/bin/files".into(), "/bin/terminal".into()];
+        };
+        let mut changed = from_legacy_file;
+        for command in &mut pins {
+            if command == "/bin/calendar" {
+                *command = vibe_wm::apps::CALENDAR.into();
+                changed = true;
+            }
         }
-        alloc::vec!["/bin/files".into(), "/bin/terminal".into()]
+        if changed { self.set_quick_launch(&pins, 0); }
+        pins
     }
 
     pub fn set_quick_launch(&mut self, pins: &[String], now: u64) {

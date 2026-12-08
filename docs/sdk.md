@@ -32,6 +32,16 @@ handles input delivery, repainting and desktop theme and scale changes. Keep han
 short so the window stays responsive. This first SDK builds against the same YarixOS
 checkout as the guest and targets its ARM64 userspace.
 
+## Keep the window responsive
+
+Use `Context::background(work, complete)` for blocking filesystem calls, process launches, network requests, and expensive computation. Move owned inputs into the worker. The event loop waits on the worker’s termination handle alongside input and frame events. Its completion callback creates a message for `App::update`, where the app applies the result to its widgets. Keep the returned source ID if the view may need to cancel delivery. Cancellation lets the worker finish in the background.
+
+## Launch another app
+
+Use `yarix_sdk::launch::app("com.yarixos.calendar")` to start Calendar. To open a document in an app that accepts a filename, call `yarix_sdk::launch::open_with(id, path)`. Both return a process handle or an error. Relative document paths resolve against the caller’s working directory and travel as a single argument.
+
+The ID is the bundle’s `app.json` ID. System bundles take precedence over installed bundles. Duplicate IDs within the selected directory return `ALREADY_EXISTS`. To list an ID at a specific position in the launcher, use an entry such as `Calendar, clock, app:com.yarixos.calendar` in `assets/etc/apps.conf`. ID launches receive no privileged startup handles.
+
 ## Tabs in desktop apps
 
 Keep a `yarix_sdk::ui::TabSet<Page>` in your app state, where each `Page` owns the document or navigation state for one tab. Build the strip with `b.tabs(&labels, tabs.active()).on_select(Msg::SelectTab)`. Handle a selection with `tabs.select(index)` and display the selected page.

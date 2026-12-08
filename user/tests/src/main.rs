@@ -252,6 +252,9 @@ static TESTS: &[&[Test]] = &[
 
 fn main() -> i32 {
     let args: Vec<&str> = process::args().collect();
+    if vibe_rt::env::var("YARIX_APP_ROOT").as_deref() == Some("/data/Applications/LaunchFixture.app") {
+        return if args.get(1..) == Some(&["/data/Applications/LaunchFixture.app/document with spaces"][..]) { 42 } else { 1 };
+    }
     if let Some(mode) = args.get(1).and_then(|a| a.strip_prefix("child:")) {
         return child::run(mode, &args[2..]);
     }

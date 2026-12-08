@@ -328,6 +328,15 @@ name = "directory-navigator"
 version = "1.1.21"
 
 [[package]]
+name = "diskutil"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "yarix-sdk",
+]
+
+[[package]]
 name = "dn"
 version = "0.2.0"
 dependencies = [
@@ -995,6 +1004,7 @@ dependencies = [
  "vibe-ssh",
  "vibe-term",
  "vibe-tls",
+ "vibe-ui",
 ]
 
 [[package]]

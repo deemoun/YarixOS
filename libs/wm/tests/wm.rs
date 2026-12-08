@@ -672,7 +672,7 @@ fn clock_calendar_opens_on_single_click_and_launches_on_double_click() {
         }
         r.click(x, y);
         assert!(!r.eng.menu_open());
-        assert_eq!(r.actions.pop(), Some(HostAction::Launch { command: "/bin/calendar".into() }));
+        assert_eq!(r.actions.pop(), Some(HostAction::Launch { command: "app:com.yarixos.calendar".into() }));
     }
     r.click(1180, 768);
     r.wait(500);

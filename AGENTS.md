@@ -252,6 +252,12 @@ userspace).
   integer pixels and text/icons are rasterized at the scaled size. The wire protocol and the compositor are
   physical; custom canvases scale their own lengths with `CanvasDraw::px`. At 100 % output is unchanged.
 
+Keep blocking launches, filesystem scans and long-running app work off UI threads. Toolkit apps can use `Context::background` to deliver results as UI messages.
+
+Desktop callers use `vibe_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
+
+Disk Utility (`app:com.yarixos.diskutility`) reads mounted volume statistics on a worker. It shows format, access mode, capacity and space available for new data. Refresh takes a new snapshot.
+
 Click the panel clock to see the local month. Double-click the clock or the open month grid to launch Calendar, which supports previous month, next month and Today.
 
 ## YarixScript
@@ -269,7 +275,7 @@ closed. Native apps opt in with `WindowOptions::open_functions()`. The toolkit s
 requests on its UI thread, provides generational widget selectors, and routes input
 through `Ui::dispatch`. Declare durable selectors with `WidgetRef::script_id` and
 app-specific operations with `App::script_functions` and `App::script_call`.
-Calculator, Counter, Editor, Files and Widgets are open. About is closed. The interpreter
+Calculator, Counter, Disk Utility, Editor, Files and Widgets are open. About is closed. The interpreter
 discovers the application's main toolkit window and its in-window dialogs.
 Web-only scripts can run without desktop automation authority. `web(target)` owns a
 headless Links page. A link locator resolves its exact whitespace-normalized label

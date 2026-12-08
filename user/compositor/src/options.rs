@@ -68,6 +68,7 @@ pub fn load_apps() -> (Vec<AppEntry>, Vec<Grant>) {
                     let path = vibe_rt::fs::path::join(dir, &item.name);
                     if entries.iter().any(|e| e.command == path) { continue; }
                     if let Ok(bundle) = vibe_rt::bundle::Bundle::load(&path) {
+                        if entries.iter().any(|e| e.command.strip_prefix("app:") == Some(bundle.id.as_str())) { continue; }
                         if dir == vibe_rt::bundle::SYSTEM && entries.iter().any(|e| e.name == bundle.name) { continue; }
                         let icon = vibe_ui::Icon::from_name(&bundle.icon).unwrap_or(vibe_ui::Icon::Grid);
                         entries.push(AppEntry::new(&bundle.name, icon, &path));

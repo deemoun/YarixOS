@@ -10,6 +10,7 @@ pub const INSTALLED: &str = "/data/Applications";
 pub const SETTINGS_ENV: &str = "YARIX_APP_SETTINGS";
 
 pub struct Bundle {
+    pub id: String,
     pub name: String,
     pub icon: String,
     entry: String,
@@ -17,6 +18,14 @@ pub struct Bundle {
     settings: String,
     terminal: bool,
     pub open_functions: bool,
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 impl Bundle {
@@ -37,11 +46,7 @@ impl Bundle {
                 .ok_or(Error::INVALID)
         };
         let id = get("id")?;
-        if id.starts_with('.')
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        {
+        if !valid_id(id) {
             return Err(Error::INVALID);
         }
         let entry = get("entry")?;
@@ -64,6 +69,7 @@ impl Bundle {
             _ => return Err(Error::INVALID),
         };
         Ok(Self {
+            id: id.into(),
             open_functions,
             name: get("name")?.into(),
             icon: get("icon")?.into(),
@@ -75,6 +81,10 @@ impl Bundle {
     }
 
     pub fn launch(&self) -> Result<Process> {
+        self.command().spawn()
+    }
+
+    pub(crate) fn command(&self) -> Command<'_> {
         let command = if self.terminal {
             Command::new("/bin/terminal").arg(&self.entry)
         } else {
@@ -91,6 +101,5 @@ impl Bundle {
                     "closed"
                 },
             )
-            .spawn()
     }
 }

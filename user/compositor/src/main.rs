@@ -37,6 +37,9 @@ mod options;
 mod prefs;
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use vibe_rt::thread::JoinHandle;
 use alloc::vec::Vec;
 
 use vibe_gfx::{Canvas, Font, Size};
@@ -62,7 +65,7 @@ const STATUS_PERIOD_MS: u64 = 2000;
 /// Fixed wait items before the client channels: input, listener, timer, display.
 const FIXED_ITEMS: usize = 4;
 /// Clients the glue serves: one wait slot each, within the kernel's `wait_many` limit.
-const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - FIXED_ITEMS;
+const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - FIXED_ITEMS - 2; // launch worker and desktop directory scan
 
 fn ms(ns: u64) -> u64 {
     ns / 1_000_000
@@ -146,6 +149,9 @@ struct Compositor {
     /// Capabilities `apps.conf` grants to launched commands.
     launcher_was_open: bool,
     grants: Vec<options::Grant>,
+    launch_queue: VecDeque<(Option<String>, Box<dyn FnOnce() -> vibe_rt::Result<process::Process> + Send>)>,
+    launch_worker: Option<(Option<String>, JoinHandle<vibe_rt::Result<process::Process>>)>,
+    desktop_scan: Option<JoinHandle<Vec<vibe_wm::AppEntry>>>,
     pending_apps: Vec<(process::Process, alloc::string::String)>,
     clients: Vec<Client>,
     decoder: input::Decoder,
@@ -268,7 +274,7 @@ fn main() -> i32 {
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
     let _ = vibe_rt::fs::create_dir_all(vibe_rt::desktop::DIRECTORY);
-    eng.set_desktop_links(desktop::links(eng.apps()));
+
     if let (Some(volume), Some(resource)) = (store.volume(), &root) {
         let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
     }
@@ -311,6 +317,9 @@ fn main() -> i32 {
         services,
         launcher_was_open: false,
         grants,
+        launch_queue: VecDeque::new(),
+        launch_worker: None,
+        desktop_scan: None,
         pending_apps: Vec::new(),
         clients: Vec::new(),
         decoder: input::Decoder::default(),
@@ -318,7 +327,7 @@ fn main() -> i32 {
         late_ema: 0,
         sampler: Sampler::default(),
         next_status: 0,
-        next_desktop_refresh: 2000,
+        next_desktop_refresh: 0,
         next_clock_sync: 0,
         perf: Perf::default(),
         rects: Vec::with_capacity(32),
@@ -392,7 +401,13 @@ impl Compositor {
     /// Wall clock re-sync (minute granularity) and status samples.
     fn periodic(&mut self, now: u64) {
         if now >= self.next_desktop_refresh {
-            self.eng.set_desktop_links(desktop::links(self.eng.apps()));
+            if self.desktop_scan.is_none() {
+                let apps = self.eng.apps().to_vec();
+                match vibe_rt::thread::spawn(move || desktop::links(&apps)) {
+                    Ok(worker) => self.desktop_scan = Some(worker),
+                    Err(e) => println!("compositor: desktop scan: {e:?}"),
+                }
+            }
             self.next_desktop_refresh = now + 2000;
         }
         if now >= self.next_clock_sync {
@@ -531,6 +546,12 @@ impl Compositor {
             }
             self.items.push(wait_item(&c.ch, s));
         }
+        if let Some((_, worker)) = &self.launch_worker {
+            self.items.push(wait_item(worker, signals::TERMINATED));
+        }
+        if let Some(scan) = &self.desktop_scan {
+            self.items.push(wait_item(scan, signals::TERMINATED));
+        }
         wait_many(&mut self.items, None)
     }
 
@@ -590,6 +611,27 @@ impl Compositor {
                 self.read_client(k, now);
             } else if obs & signals::PEER_CLOSED != 0 {
                 self.clients[k].dead = true;
+            }
+        }
+        let workers = FIXED_ITEMS + self.clients.len();
+        let scan_index = workers + usize::from(self.launch_worker.is_some());
+        if self.desktop_scan.is_some() && self.items[scan_index].observed & signals::TERMINATED != 0 {
+            if let Ok(links) = self.desktop_scan.take().unwrap().join() {
+                self.eng.set_desktop_links(links);
+            }
+        }
+        if self.launch_worker.is_some() && self.items[workers].observed & signals::TERMINATED != 0 {
+            let (command, worker) = self.launch_worker.take().unwrap();
+            let result = worker.join().and_then(|r| r);
+            if let Err(e) = &result {
+                println!("compositor: cannot launch {}: {e:?}", command.as_deref().unwrap_or("desktop item"));
+            }
+            if let (Some(command), Ok(process)) = (command, result) {
+                if let Some(client) = self.clients.iter().find(|c| c.pid == process.pid()) {
+                    self.eng.set_launch_command(client.id, command);
+                } else {
+                    self.pending_apps.push((process, command));
+                }
             }
         }
         if self.items[1].observed & signals::READABLE != 0 {
@@ -750,23 +792,16 @@ impl Compositor {
                 HostAction::SaveQuickLaunch(commands) => {
                     self.store.set_quick_launch(&commands, now);
                 }
-                HostAction::DeleteDesktop(path) => {
-                    if let Err(e) = Command::new("/bin/files").args(["--desktop-delete", &path]).spawn() {
-                        println!("compositor: cannot open delete confirmation: {e:?}");
-                    }
-                }
-                HostAction::PasteDesktop(folder) => {
-                    if let Err(e) = Command::new("/bin/files").args(["--desktop-paste", folder.as_deref().unwrap_or(vibe_rt::desktop::DIRECTORY)]).spawn() {
-                        println!("compositor: cannot open paste operation: {e:?}");
-                    }
-                }
-                HostAction::OpenDesktop(link) => {
-                    let result = match link {
-                        Some(path) => desktop::open(&path),
-                        None => Command::new("/bin/files").spawn(),
-                    };
-                    if let Err(e) = result { println!("compositor: cannot open desktop shortcut: {:?}", e); }
-                }
+                HostAction::DeleteDesktop(path) => self.queue_launch(None, move || {
+                    Command::new("/bin/files").args(["--desktop-delete", &path]).spawn()
+                }),
+                HostAction::PasteDesktop(folder) => self.queue_launch(None, move || {
+                    Command::new("/bin/files").args(["--desktop-paste", folder.as_deref().unwrap_or(vibe_rt::desktop::DIRECTORY)]).spawn()
+                }),
+                HostAction::OpenDesktop(link) => self.queue_launch(None, move || match link {
+                    Some(path) => desktop::open(&path),
+                    None => Command::new("/bin/files").spawn(),
+                }),
                 HostAction::TestSound => audio::preview(),
                 HostAction::SetVolume(value) => {
                     if let Some(root) = &self.root {
@@ -781,12 +816,17 @@ impl Compositor {
                 HostAction::LaunchPinned(ref command) | HostAction::Launch { ref command } => {
                     let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { command.as_str() };
                     self.pending_apps.retain(|(p, _)| matches!(p.try_wait(), Ok(None)));
-                    if matches!(a, HostAction::LaunchPinned(_)) && self.pending_apps.iter().any(|(_, cmd)| cmd == command) {
+                    if matches!(a, HostAction::LaunchPinned(_)) && (
+                        self.pending_apps.iter().any(|(_, cmd)| cmd == grant)
+                        || self.launch_queue.iter().any(|(key, _)| key.as_deref() == Some(grant))
+                        || self.launch_worker.as_ref().is_some_and(|(key, _)| key.as_deref() == Some(grant))
+                    ) {
                         continue;
                     }
-                    if let Some(p) = launch(command, self.grant(grant)) {
-                        self.pending_apps.push((p, grant.into()));
-                    }
+                    let caps = self.grant(grant);
+                    let key = Some(String::from(grant));
+                    let command = command.clone();
+                    self.queue_launch(key, move || launch(&command, caps));
                 }
                 HostAction::SettingChanged { setting } => {
                     if matches!(setting, vibe_proto::Setting::Scale(_)) {
@@ -817,7 +857,14 @@ impl Compositor {
         if self.clients.iter().any(|c| c.dead) {
             self.reap(now);
         }
-        if reload_desktop { self.eng.set_desktop_links(desktop::links(self.eng.apps())); }
+        if reload_desktop { self.next_desktop_refresh = 0; }
+        while self.launch_worker.is_none() {
+            let Some((key, job)) = self.launch_queue.pop_front() else { break };
+            match vibe_rt::thread::spawn(job) {
+                Ok(worker) => self.launch_worker = Some((key, worker)),
+                Err(e) => println!("compositor: cannot start launch worker: {e:?}"),
+            }
+        }
         if let Some(c) = self.eng.take_cursor() {
             self.upload_cursor(c);
         }
@@ -1053,27 +1100,33 @@ impl Compositor {
     }
 }
 
+impl Compositor {
+    fn queue_launch(&mut self, key: Option<String>, job: impl FnOnce() -> vibe_rt::Result<process::Process> + Send + 'static) {
+        if self.launch_queue.len() >= 32 {
+            println!("compositor: launch queue full");
+            return;
+        }
+        self.launch_queue.push_back((key, Box::new(job)));
+    }
+}
+
 /// Starts an app: `command` is a path followed by whitespace-separated arguments; `caps` are
 /// passed as startup handles.
-fn launch(command: &str, caps: Vec<Handle>) -> Option<process::Process> {
-    let result = if command.ends_with(".app") {
+fn launch(command: &str, caps: Vec<Handle>) -> vibe_rt::Result<process::Process> {
+    let result = if let Some(id) = command.strip_prefix("app:") {
+        vibe_rt::launch::app(id)
+    } else if command.ends_with(".app") {
         vibe_rt::bundle::Bundle::load(command).and_then(|b| b.launch())
     } else {
         let mut words = command.split_whitespace();
-        let mut cmd = Command::new(words.next()?).args(words);
+        let mut cmd = Command::new(words.next().ok_or(Error::INVALID)?).args(words);
         for handle in caps {
             cmd = cmd.handle(handle);
         }
         cmd.spawn()
     };
-    match result {
-        Ok(p) => {
-            println!("compositor: launched {} (pid {})", command, p.pid());
-            Some(p)
-        }
-        Err(e) => {
-            println!("compositor: cannot launch {}: {:?}", command, e);
-            None
-        }
+    if let Ok(p) = &result {
+        println!("compositor: launched {} (pid {})", command, p.pid());
     }
+    result
 }

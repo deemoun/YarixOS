@@ -1011,6 +1011,23 @@ impl Engine {
         Some(id)
     }
 
+    /// Associate a client that connected before its background launch completed.
+    pub fn set_launch_command(&mut self, client: ClientId, command: String) {
+        let Some(owner) = self.clients.iter_mut().find(|c| c.id == client) else { return };
+        let icon = self.apps.iter().find(|a| a.command == command).map_or(owner.icon, |a| a.icon);
+        owner.launch_command = Some(command);
+        for i in 0..self.wins.len() {
+            if self.wins[i].client == client && self.wins[i].icon != icon {
+                self.wins[i].icon = icon;
+                self.wins[i].title_dirty = true;
+                self.wins[i].snap_dirty = true;
+                self.damage_win(i);
+                self.dirty_switcher_win(self.wins[i].id);
+            }
+        }
+        self.relayout_panel();
+    }
+
     /// Decodes and handles one message from a client. A message that does not decode is
     /// answered with [`vibe_proto::Event::Error`] and counted; too many errors queue
     /// [`HostAction::Disconnect`]. See [`Engine::client_request`] for buffers.

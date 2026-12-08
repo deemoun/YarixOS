@@ -66,7 +66,7 @@ impl App for Calendar {
 
 fn main() -> i32 {
     run(
-        WindowOptions::new("Calendar", 420, 340).app("Calendar", Icon::Grid),
+        WindowOptions::new("Calendar", 420, 340).app("Calendar", Icon::Clock),
         |ui, cx| {
             let zone = cx.settings().map_or(0, |s| s.tz_minutes);
             let mut cal = Calendar {
