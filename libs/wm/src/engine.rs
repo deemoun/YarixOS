@@ -45,6 +45,7 @@ pub(crate) struct Client {
     /// Settings subscription: 0 none, 1 `GetSettings` (gets `Settings` events), 2
     /// `GetFullSettings` (gets `FullSettings` events).
     pub settings_sub: u8,
+    pub file_clip_sub: bool,
 }
 
 /// Counters for tests and benchmarks.
@@ -105,6 +106,7 @@ pub struct Engine {
     pub(crate) pointer: Point,
     pub(crate) buttons: u8,
     pub(crate) grab: Grab,
+    pub(crate) file_drop: Option<(ClientId, u32)>,
     pub(crate) pointer_win: Option<u32>,
     pub(crate) last_title_click: Option<(u64, Point, u32)>,
     pub(crate) cursor: Option<CursorKind>,
@@ -123,6 +125,8 @@ pub struct Engine {
     pub(crate) menu: Menu,
     pub(crate) switcher: Switcher,
     pub(crate) clipboard: String,
+    pub(crate) file_clip: String,
+    pub(crate) cut_files: bool,
 
     pub(crate) now: u64,
     /// Panel visibility at the last frame (it hides under a top fullscreen window).
@@ -240,6 +244,7 @@ impl Engine {
             pointer: Point::new(screen.w / 2, screen.h / 2),
             buttons: 0,
             grab: Grab::None,
+            file_drop: None,
             pointer_win: None,
             last_title_click: None,
             cursor: Some(CursorKind::Arrow),
@@ -257,6 +262,8 @@ impl Engine {
             menu: Menu::new(),
             switcher: Switcher::new(),
             clipboard: String::new(),
+            file_clip: String::new(),
+            cut_files: false,
             now: 0,
             panel_was_hidden: false,
             damage: Region::new(),
@@ -620,6 +627,19 @@ impl Engine {
         true
     }
 
+    pub(crate) fn set_file_clip(&mut self, paths: String, cut: bool) {
+        self.clipboard = paths.replace('\0', "\n");
+        if self.file_clip == paths && self.cut_files == cut { return; }
+        self.file_clip = paths;
+        self.cut_files = cut;
+        let clients: Vec<_> = self.clients.iter().filter(|c| c.file_clip_sub).map(|c| c.id).collect();
+        for client in clients { self.send_file_clip(client); }
+    }
+
+    pub(crate) fn send_file_clip(&mut self, client: ClientId) {
+        self.send(client, Event::FileClipboard { paths: self.file_clip.clone(), cut: self.cut_files });
+    }
+
     /// Sends the current settings to every subscribed client.
     pub(crate) fn broadcast_settings(&mut self) {
         if !self.clients.iter().any(|c| c.settings_sub > 0) {
@@ -649,7 +669,7 @@ impl Engine {
     pub fn set_desktop_links(&mut self, mut links: Vec<AppEntry>) {
         links.insert(0, AppEntry::new("Home", vibe_ui::Icon::Home, ""));
         if links == self.desktop_items { return; }
-        if matches!(self.menu.anchor, crate::shell::MenuAnchor::Shortcut(..)) && self.menu.open {
+        if matches!(self.menu.anchor, crate::shell::MenuAnchor::DesktopItem(..)) && self.menu.open {
             self.close_menu();
         }
         self.desktop_items = links;
@@ -981,7 +1001,7 @@ impl Engine {
         }
         let id = ClientId(self.next_client);
         self.next_client = self.next_client.wrapping_add(1).max(1);
-        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: vibe_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, settings_sub: 0 });
+        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: vibe_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, file_clip_sub: false, settings_sub: 0 });
         Some(id)
     }
 

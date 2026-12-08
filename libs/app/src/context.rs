@@ -3,6 +3,7 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -58,6 +59,7 @@ pub(crate) struct Inner<M> {
     theme_cb: Option<Box<dyn FnMut(bool) -> M>>,
     /// Desktop settings, once the compositor sent them (after `watch_settings`).
     pub(crate) settings: Option<Settings>,
+    pub(crate) file_clip_cb: Option<fn(String, bool) -> M>,
     pub(crate) on_settings: Option<SettingsFn<M>>,
     pub(crate) on_visibility: Option<Box<dyn FnMut(bool) -> M>>,
     /// Requests for the compositor, sent by the loop.
@@ -110,6 +112,7 @@ impl<M: Clone + 'static> Context<M> {
                 theme_cb: None,
                 settings: None,
                 on_settings: None,
+                file_clip_cb: None,
                 on_visibility: None,
                 outbox: Vec::new(),
             })),
@@ -210,6 +213,30 @@ impl<M: Clone + 'static> Context<M> {
     /// True when the desktop uses the dark theme (the toolkit theme follows automatically).
     pub fn dark(&self) -> bool {
         self.inner.borrow().dark
+    }
+
+    /// Complete a file drag from this app to another window.
+    pub fn drop_file(&self, path: String) {
+        self.inner.borrow_mut().outbox.push(Request::DropFile { path });
+    }
+
+    /// Deliver the current file selection and later changes to the application.
+    pub fn watch_file_clipboard(&self, changed: fn(String, bool) -> M) {
+        let mut inner = self.inner.borrow_mut();
+        inner.file_clip_cb = Some(changed);
+        inner.outbox.push(Request::WatchFileClipboard);
+    }
+
+    /// Publish NUL-separated paths; return false if the selection exceeds the protocol limit.
+    pub fn copy_files(&self, paths: String, cut: bool) -> bool {
+        if paths.len() > vibe_proto::MAX_CLIPBOARD { return false; }
+        self.inner.borrow_mut().outbox.push(Request::SetFileClipboard { paths, cut });
+        true
+    }
+
+    /// Release a cut selection after the move completes.
+    pub fn finish_file_cut(&self, paths: String) {
+        self.inner.borrow_mut().outbox.push(Request::FinishFileCut { paths });
     }
 
     /// Notify the desktop that shortcut records have changed.

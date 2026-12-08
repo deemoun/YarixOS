@@ -877,6 +877,20 @@ pub enum Request {
     },
     /// Asks for the clipboard; answered by [`Event::Clipboard`].
     GetClipboard,
+    /// Shared file selection. Paths are absolute and NUL-separated.
+    SetFileClipboard {
+        /// NUL-separated absolute paths.
+        paths: String,
+        /// Whether pasting moves the source entries.
+        cut: bool,
+    },
+    /// Request the current file selection and subsequent changes.
+    WatchFileClipboard,
+    /// Clear a completed cut only if it still owns the clipboard.
+    FinishFileCut {
+        /// The original NUL-separated selection that was moved.
+        paths: String,
+    },
     /// Asks for the desktop settings: answered by [`Event::Settings`], and every later change
     /// is broadcast to this client as another [`Event::Settings`].
     GetSettings,
@@ -890,6 +904,11 @@ pub enum Request {
     GetFullSettings,
     /// Re-read desktop shortcut records after Files changes them.
     RefreshDesktop,
+    /// Offer an absolute guest path after a pointer drop.
+    DropFile {
+        /// Absolute guest path.
+        path: String,
+    },
     /// Asks for a new content size (pixels; clamped to the window's limits and the screen),
     /// e.g. a terminal keeping its grid across a UI scale change. Only windows in the normal
     /// (not maximized, tiled or fullscreen) state are resized; a `Configure` answers.
@@ -906,6 +925,13 @@ pub enum Request {
 /// Compositor → client messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// A file dropped onto this window.
+    FileDropped {
+        /// Destination window.
+        window: u32,
+        /// Absolute guest path.
+        path: String,
+    },
     /// Answer to `Hello`.
     Welcome {
         /// The compositor's protocol version.
@@ -1016,6 +1042,13 @@ pub enum Event {
         window: u32,
         /// Presentation time (compositor monotonic clock, ms).
         time_ms: u64,
+    },
+    /// The file clipboard changed or a subscriber requested its initial value.
+    FileClipboard {
+        /// NUL-separated absolute paths.
+        paths: String,
+        /// Whether pasting moves the source entries.
+        cut: bool,
     },
     /// Clipboard contents (answer to `GetClipboard`).
     Clipboard {
@@ -1438,12 +1471,16 @@ impl Request {
                 w.u8(14);
                 w.str(text, MAX_CLIPBOARD)?;
             }
+            Request::SetFileClipboard { paths, cut } => { w.u8(22); w.bool(*cut); w.str(paths, MAX_CLIPBOARD)?; }
+            Request::WatchFileClipboard => w.u8(23),
+            Request::FinishFileCut { paths } => { w.u8(24); w.str(paths, MAX_CLIPBOARD)?; }
             Request::GetClipboard => w.u8(15),
             Request::GetSettings => w.u8(16),
             Request::SetSetting { setting } => {
                 w.u8(17);
                 setting.encode(&mut w)?;
             }
+            Request::DropFile { path } => { w.u8(21); w.str(path, 4096)?; }
             Request::RefreshDesktop => w.u8(20),
             Request::GetFullSettings => w.u8(18),
             Request::SetSize { window, width, height } => {
@@ -1537,10 +1574,14 @@ impl Request {
                 Request::StartResize { window, edges: Edges(e) }
             }
             14 => Request::SetClipboard { text: r.str(MAX_CLIPBOARD)? },
+            22 => Request::SetFileClipboard { cut: r.bool()?, paths: r.str(MAX_CLIPBOARD)? },
+            23 => Request::WatchFileClipboard,
+            24 => Request::FinishFileCut { paths: r.str(MAX_CLIPBOARD)? },
             15 => Request::GetClipboard,
             16 => Request::GetSettings,
             17 => Request::SetSetting { setting: Setting::decode(&mut r)? },
             18 => Request::GetFullSettings,
+            21 => Request::DropFile { path: r.str(4096)? },
             20 => Request::RefreshDesktop,
             19 => Request::SetSize { window: r.u32()?, width: r.u32()?, height: r.u32()? },
             op => return Err(DecodeError::UnknownOpcode(op)),
@@ -1554,7 +1595,8 @@ impl Event {
     /// The window this event is about, if any.
     pub fn window(&self) -> Option<u32> {
         match self {
-            Event::Configure { window, .. }
+            Event::FileDropped { window, .. }
+            | Event::Configure { window, .. }
             | Event::PointerEnter { window, .. }
             | Event::PointerLeave { window }
             | Event::PointerMotion { window, .. }
@@ -1648,6 +1690,8 @@ impl Event {
                 w.u32(*window);
                 w.u64(*time_ms);
             }
+            Event::FileDropped { window, path } => { w.u8(18); w.u32(*window); w.str(path, 4096)?; }
+            Event::FileClipboard { paths, cut } => { w.u8(19); w.bool(*cut); w.str(paths, MAX_CLIPBOARD)?; }
             Event::Clipboard { text } => {
                 w.u8(13);
                 w.str(text, MAX_CLIPBOARD)?;
@@ -1728,6 +1772,8 @@ impl Event {
             10 => Event::FocusOut { window: r.u32()? },
             11 => Event::CloseRequested { window: r.u32()? },
             12 => Event::FrameDone { window: r.u32()?, time_ms: r.u64()? },
+            18 => Event::FileDropped { window: r.u32()?, path: r.str(4096)? },
+            19 => Event::FileClipboard { cut: r.bool()?, paths: r.str(MAX_CLIPBOARD)? },
             13 => Event::Clipboard { text: r.str(MAX_CLIPBOARD)? },
             14 => Event::ThemeChanged { dark: r.bool()? },
             15 => Event::Error { code: enum_from(&ErrorCode::ALL, r.u8()?)?, window: r.u32()? },

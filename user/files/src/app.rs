@@ -38,6 +38,7 @@ const EDITOR: &str = "/bin/editor";
 pub enum Cmd {
     Open,
     OpenText,
+    AnalyzeApk,
     PackageContents,
     DesktopShortcut,
     NewFolder,
@@ -57,6 +58,9 @@ pub enum Cmd {
 
 #[derive(Clone)]
 pub enum Msg {
+    FileClipboard(String, bool),
+    TabAction(TabAction),
+    SelectTab(usize),
     Back,
     Forward,
     Up,
@@ -128,8 +132,10 @@ struct Op {
     serial: u32,
     bar: bool,
     /// The clipboard was a cut: empty it when the move succeeded.
-    clear_clip: bool,
+    cut_paths: Option<String>,
 }
+
+pub enum DesktopAction { Paste, Delete(String) }
 
 struct Clip {
     mode: Mode,
@@ -175,7 +181,20 @@ struct Sel {
     ty: u8,
 }
 
+#[derive(Default)]
+struct FolderTab {
+    cwd: String,
+    history: History,
+    filter: String,
+    selected: Vec<String>,
+    sort: Sort,
+    hidden: bool,
+}
+
+const VISIBLE_TABS: usize = 4;
+
 struct Pane {
+    tabs: TabSet<FolderTab>,
     view: view::PaneWidgets,
     cwd: String,
     /// The current folder is on a read-only filesystem.
@@ -194,6 +213,7 @@ impl Pane {
     fn new(view: view::PaneWidgets) -> Self {
         Self {
             view,
+            tabs: TabSet::new(FolderTab::default()),
             cwd: String::new(),
             ro: false,
             history: History::new(),
@@ -225,6 +245,8 @@ pub struct Files {
     typeahead_at: u64,
     sidebar: bool,
     clock: Clock,
+    desktop_action: Option<DesktopAction>,
+    desktop_operation: bool,
     quit_after_op: bool,
 }
 
@@ -265,7 +287,7 @@ fn tz_minutes() -> i32 {
 }
 
 impl Files {
-    pub fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>, start: Option<String>, home: bool) -> Files {
+    pub fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>, start: Option<String>, home: bool, action: Option<DesktopAction>) -> Files {
         let (rx, waker) = jobs::wake_channel().expect("files: wake channel");
         let clock = Clock::new(vibe_rt::time::wall_clock_ns().unwrap_or(0), tz_minutes());
         let data = fs::metadata("/data").is_ok_and(|m| m.is_dir());
@@ -298,6 +320,8 @@ impl Files {
             typeahead_at: 0,
             sidebar: true,
             clock,
+            desktop_operation: action.is_some(),
+            desktop_action: action,
             quit_after_op: false,
         };
         if cx
@@ -306,6 +330,7 @@ impl Files {
         {
             println!("files: cannot watch the worker channel");
         }
+        cx.watch_file_clipboard(Msg::FileClipboard);
         ui.on_key(|k, m, _| Some(Msg::Key(k, m)));
         cx.watch_settings(|s| Msg::Clock(s.tz_minutes, s.clock_24h));
         ui.on_focus_change(Msg::Focus);
@@ -315,7 +340,7 @@ impl Files {
         let arrow = f.model(ui).sort_arrow();
         ui.set_list_sort(f.pane.view.list, arrow);
         let mut note = None;
-        if vibe_app::files_dual_default() {
+        if !f.desktop_operation && vibe_app::files_dual_default() {
             f.toggle_dual(ui, if home { HOME } else { "/" });
         }
         let target = match start {
@@ -404,10 +429,16 @@ impl Files {
     }
 
     fn drop_selection(&mut self, ui: &mut Ui<Msg>, right: bool, pos: Point) {
-        if !self.dual || !matches!(self.dialog, Dialog::None) {
+        if !matches!(self.dialog, Dialog::None) { return; }
+        self.focus_pane(ui, right);
+        let size = ui.size();
+        if pos.x < 0 || pos.y < 0 || pos.x >= size.w || pos.y >= size.h {
+            if let [item] = self.selection(ui).as_slice() && !item.is_dir {
+                self.cx.drop_file(join(&self.pane.cwd, &item.name));
+            }
             return;
         }
-        self.focus_pane(ui, right);
+        if !self.dual { return; }
         if !ui.rect(self.other.view.container).contains(pos) || self.pane.cwd == self.other.cwd {
             return;
         }
@@ -496,8 +527,69 @@ impl Files {
         self.chrome(ui);
     }
 
-    /// Path field, title, buttons, sidebar highlight, volume info.
+    fn tab_start(&self) -> usize {
+        self.pane.tabs.active() / VISIBLE_TABS * VISIBLE_TABS
+    }
+
+    fn change_tab(&mut self, ui: &mut Ui<Msg>, action: Option<TabAction>, index: usize) {
+        if !matches!(self.dialog, Dialog::None) { return; }
+        let n = self.pane.tabs.pages().len();
+        if action.is_none() && (index >= n || index == self.pane.tabs.active())
+            || n == 1 && action.is_some() && action != Some(TabAction::New) {
+            return;
+        }
+        let cwd = self.pane.cwd.clone();
+        let selected = self.selected_names(ui);
+        let selected = if selected.is_empty() {
+            self.pane.load.as_ref().map(|l| l.select.clone()).unwrap_or_default()
+        } else { selected };
+        let saved = FolderTab {
+            cwd: cwd.clone(),
+            selected,
+            filter: String::from(ui.text(self.w.search)),
+            sort: self.model(ui).sort,
+            hidden: self.model(ui).show_hidden,
+            history: core::mem::take(&mut self.pane.history),
+        };
+        *self.pane.tabs.current_mut() = saved;
+        match action {
+            None => self.pane.tabs.select(index),
+            Some(TabAction::New) => self.pane.tabs.open(FolderTab { cwd, ..FolderTab::default() }),
+            Some(TabAction::Close) => { self.pane.tabs.close(); }
+            Some(TabAction::Next) => self.pane.tabs.cycle(true),
+            Some(TabAction::Previous) => self.pane.tabs.cycle(false),
+        }
+        let page = core::mem::take(self.pane.tabs.current_mut());
+        self.pane.cwd = page.cwd;
+        self.pane.history = page.history;
+        self.typeahead.clear();
+        self.hide_info(ui);
+        ui.set_text(self.w.search, &page.filter);
+        let mut listing = Listing::new(self.clock);
+        listing.cols = self.model(ui).cols.clone();
+        listing.sort = page.sort;
+        listing.show_hidden = page.hidden;
+        listing.set_filter(&page.filter);
+        ui.set_list_sort(self.pane.view.list, listing.sort_arrow());
+        ui.set_list_model(self.pane.view.list, listing);
+        ui.set_selection(self.pane.view.list, &[]);
+        self.start_load(ui, true, page.selected);
+        self.chrome(ui);
+        ui.focus(self.pane.view.list);
+    }
+
+    /// Update the navigation controls for the active pane.
     fn chrome(&mut self, ui: &mut Ui<Msg>) {
+        let tabs = &self.pane.tabs;
+        let start = self.tab_start();
+        let labels: Vec<&str> = tabs.pages().iter().enumerate().skip(start).take(VISIBLE_TABS)
+            .map(|(i, tab)| display_name(if i == tabs.active() { &self.pane.cwd } else { &tab.cwd }))
+            .collect();
+        ui.set_items(self.w.tabs, &labels);
+        ui.set_selected(self.w.tabs, Some(tabs.active() - start));
+        ui.set_enabled(self.w.close_tab, tabs.pages().len() > 1);
+        ui.set_visible(self.w.prev_tabs, tabs.pages().len() > VISIBLE_TABS);
+        ui.set_visible(self.w.next_tabs, tabs.pages().len() > VISIBLE_TABS);
         ui.set_text(self.w.path, &self.pane.cwd);
         if self.dual {
             ui.set_text(
@@ -904,8 +996,27 @@ impl Files {
         self.open(ui, &name, ty, false);
     }
 
+    fn analyze_apks(&mut self, ui: &mut Ui<Msg>, paths: &[String]) {
+        let mode = match paths.len() {
+            1 => "inspect",
+            2 => "diff",
+            _ => return,
+        };
+        if let Err(e) = Command::new("/bin/apk")
+            .args([mode, "--gui", "--"])
+            .args(paths.iter().map(String::as_str))
+            .spawn()
+        {
+            self.info(ui, &errors::failed("open APK Inspector", &self.pane.cwd, e), true);
+        }
+    }
+
     fn open(&mut self, ui: &mut Ui<Msg>, name: &str, ty: u8, force_text: bool) {
         let path = join(&self.pane.cwd, name);
+        if !force_text && ty != FOLDER && name.to_ascii_lowercase().ends_with(".apk") {
+            self.analyze_apks(ui, &[path]);
+            return;
+        }
         if !force_text && ty != FOLDER && name.ends_with(vibe_rt::desktop::SUFFIX) {
             if let Err(e) = vibe_rt::desktop::read(&path).and_then(|(k,t)| k.open(&t)) {
                 self.info(ui, &errors::failed("open shortcut", name, e), true);
@@ -993,6 +1104,9 @@ impl Files {
                 .shortcut("Enter")
                 .enabled(one),
         ];
+        if sel.len() <= 2 && sel.iter().all(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with(".apk")) {
+            items.push(MenuItem::new(if one { "Inspect APK" } else { "Compare APKs" }, Msg::Cmd(Cmd::AnalyzeApk)).icon(Icon::Search));
+        }
         if one && !sel[0].name.ends_with(vibe_rt::desktop::SUFFIX) {
             items.push(MenuItem::new("Add to Desktop", Msg::Cmd(Cmd::DesktopShortcut)).icon(Icon::Plus));
         }
@@ -1270,17 +1384,12 @@ impl Files {
                     .iter()
                     .map(|s| s.path.as_str())
                     .collect::<Vec<_>>()
-                    .join("\n");
-                ui.request(Request::SetClipboard(text));
+                    .join("\0");
+                if !self.cx.copy_files(text, c == Cmd::Cut) {
+                    self.info(ui, "Selection is too large for the clipboard.", true);
+                    return;
+                }
                 let n = items.len();
-                self.clip = Some(Clip {
-                    mode: if c == Cmd::Copy {
-                        Mode::Copy
-                    } else {
-                        Mode::Move
-                    },
-                    items,
-                });
                 let verb = if c == Cmd::Copy { "copy" } else { "move" };
                 let what = if n == 1 {
                     quoted(&sel[0].name)
@@ -1325,6 +1434,11 @@ impl Files {
                         .join("\n")
                 };
                 ui.request(Request::SetClipboard(text));
+            }
+            Cmd::AnalyzeApk => {
+                let selected = self.selection(ui);
+                let paths: Vec<_> = selected.iter().map(|s| join(&self.pane.cwd, &s.name)).collect();
+                self.analyze_apks(ui, &paths);
             }
             Cmd::Properties => {
                 let sel = self.selection(ui);
@@ -1393,8 +1507,9 @@ impl Files {
         if steps.is_empty() {
             return;
         }
+        let cut_paths = clear_clip.then(|| steps.iter().map(|s| s.src.as_str()).collect::<Vec<_>>().join("\0"));
         match ops::paste(steps, mode, &self.waker) {
-            Ok(job) => self.started(ui, job, clear_clip),
+            Ok(job) => self.started(ui, job, cut_paths),
             Err(e) => self.info(
                 ui,
                 &format!("Couldn\u{2019}t start: {}", errors::reason(e)),
@@ -1403,13 +1518,13 @@ impl Files {
         }
     }
 
-    fn started(&mut self, ui: &mut Ui<Msg>, job: Arc<Job<OpState>>, clear_clip: bool) {
+    fn started(&mut self, ui: &mut Ui<Msg>, job: Arc<Job<OpState>>, cut_paths: Option<String>) {
         self.op_gen += 1;
         self.op = Some(Op {
             job,
             serial: self.op_gen,
             bar: false,
-            clear_clip,
+            cut_paths,
         });
         // Quick operations finish before the bar would flash.
         ui.after(300, Msg::ShowOpBar(self.op_gen));
@@ -1469,7 +1584,7 @@ impl Files {
         let (bytes, items_done, top) = (st.bytes_done, st.items_done, st.top);
         let ms = (st.ended_ns - st.started_ns) / 1_000_000;
         drop(st);
-        let clear = op.clear_clip;
+        let cut_paths = op.cut_paths.clone();
         self.cx.refresh_desktop();
         self.op = None;
         ui.set_visible(self.w.opbar, false);
@@ -1493,7 +1608,7 @@ impl Files {
                 .map(|(e, p)| format!(" at {p}: {e:?}"))
                 .unwrap_or_default()
         );
-        if let Some((e, p)) = error {
+        if let Some((e, ref p)) = error {
             let mut msg = errors::failed(kind.verb(), file_name(&p), e);
             if top > 1 {
                 msg.push_str(&format!(" ({} of {top} done.)", finished.len()));
@@ -1505,8 +1620,8 @@ impl Files {
                 &format!("Canceled. {} of {top} items were done.", finished.len()),
                 false,
             );
-        } else if clear {
-            self.clip = None;
+        } else if let Some(paths) = cut_paths {
+            self.cx.finish_file_cut(paths);
         }
         let select: Vec<String> = if kind == OpKind::Delete {
             Vec::new()
@@ -1539,7 +1654,7 @@ impl Files {
             self.swap();
             self.status(ui);
         }
-        if self.quit_after_op {
+        if self.quit_after_op || (self.desktop_operation && error.is_none() && !canceled) {
             self.cx.quit(0);
         }
     }
@@ -1745,13 +1860,14 @@ impl Files {
         };
         ui.focus(self.pane.view.list);
         if k != Some(0) {
+            if self.desktop_operation { self.cx.quit(0); }
             return;
         }
         let n = items.len();
         match ops::delete(items, &self.waker) {
             Ok(job) => {
                 println!("files: deleting {n} items");
-                self.started(ui, job, false);
+                self.started(ui, job, None);
             }
             Err(e) => self.info(
                 ui,
@@ -2077,6 +2193,10 @@ impl Files {
             self.focus_pane(ui, !self.right);
         }
         let in_list = focus.is_none() || focus == Some(self.pane.view.list);
+        if let Some(action) = TabAction::shortcut(k, m) {
+            self.change_tab(ui, Some(action), 0);
+            return;
+        }
         let plain = !m.ctrl && !m.alt && !m.logo;
         match k {
             Key::Char(c) if m.ctrl && !m.alt => match (c, m.shift) {
@@ -2285,6 +2405,25 @@ impl App for Files {
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            Msg::FileClipboard(paths, cut) => {
+                let items: Vec<_> = paths.split('\0').filter(|p| !p.is_empty()).filter_map(|path| {
+                    fs::metadata(path).ok().map(|m| Source { path: String::from(path), is_dir: m.is_dir() })
+                }).collect();
+                self.clip = (!items.is_empty()).then_some(Clip { items, mode: if cut { Mode::Move } else { Mode::Copy } });
+                match self.desktop_action.take() {
+                    Some(DesktopAction::Paste) => self.paste(ui),
+                    Some(DesktopAction::Delete(path)) => match fs::metadata(&path) {
+                        Ok(m) => self.delete_dialog(ui, vec![Sel {
+                            name: String::from(file_name(&path)), is_dir: m.is_dir(), size: m.size,
+                            ty: if m.is_dir() { FOLDER } else { kinds::FILE },
+                        }]),
+                        Err(e) => self.info(ui, &errors::failed("delete", file_name(&path), e), true),
+                    },
+                    None => {}
+                }
+            }
+            Msg::TabAction(action) => self.change_tab(ui, Some(action), 0),
+            Msg::SelectTab(index) => self.change_tab(ui, None, self.tab_start() + index),
             Msg::Back => {
                 if let Some(p) = self.pane.history.back(&self.pane.cwd) {
                     let from = String::from(file_name(&self.pane.cwd));

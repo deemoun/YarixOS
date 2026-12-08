@@ -630,7 +630,6 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
     } else {
         Display::Window
     };
-    let mut cfg = qemu_config(o, kernel, display, "");
     let dir = if let Some(path) = &o.share {
         let base = std::env::var_os("YARIX_LAUNCH_DIR").map(PathBuf::from).unwrap_or_default();
         base.join(path)
@@ -641,6 +640,7 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
     };
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     if !dir.is_dir() { return Err(format!("{} is not a directory", dir.display())); }
+    let mut cfg = qemu_config(o, kernel, display, "");
     cfg.share_directory(&dir)?;
     eprintln!("xtask: {} mounted in guest at /shared", dir.display());
     eprintln!(

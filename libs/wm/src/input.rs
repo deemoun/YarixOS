@@ -275,6 +275,7 @@ impl Engine {
             if self.buttons & bit != 0 {
                 return;
             }
+            self.file_drop = None;
             self.buttons |= bit;
             self.press(button);
         } else {
@@ -357,8 +358,8 @@ impl Engine {
             }
             Hit::Desktop if button == Button::Right => {
                 let anchor = match desktop_item {
-                    Some(i) if i > 0 => MenuAnchor::Shortcut(p, i),
-                    _ => MenuAnchor::Desktop(p),
+                    Some(i) if i > 0 => MenuAnchor::DesktopItem(p, i, !self.file_clip.is_empty() && self.desktop_items[i].icon == vibe_ui::Icon::Folder && !self.desktop_items[i].command.ends_with(".ylink")),
+                    _ => MenuAnchor::Desktop(p, !self.file_clip.is_empty()),
                 };
                 self.open_menu(anchor);
             }
@@ -453,6 +454,9 @@ impl Engine {
                     let o = self.content_origin(i);
                     let (c, cid) = (self.wins[i].client, self.wins[i].cid);
                     let mods = self.kbd.mods();
+                    if button == Button::Left && let Hit::Window(target, Zone::Content(_)) = self.hit(p) && target != win {
+                        self.file_drop = Some((c, target));
+                    }
                     self.send(c, Event::PointerButton { window: cid, x: p.x - o.x, y: p.y - o.y, button, pressed: false, mods });
                 }
                 if self.buttons == 0 {
@@ -704,13 +708,24 @@ impl Engine {
                 self.close_menu();
                 self.close_launcher();
             }
-            Some(MenuItem::RemoveShortcut) => {
-                if let MenuAnchor::Shortcut(_, i) = self.menu.anchor
+            Some(action @ (MenuItem::DesktopCopy | MenuItem::DesktopDelete)) => {
+                if let MenuAnchor::DesktopItem(_, i, _) = self.menu.anchor
                     && let Some(item) = self.desktop_items.get(i) {
-                    self.actions.push_back(HostAction::RemoveShortcut(item.command.clone()));
+                    let path = item.command.clone();
+                    if action == MenuItem::DesktopCopy { self.set_file_clip(path, false); }
+                    else { self.actions.push_back(HostAction::DeleteDesktop(path)); }
                 }
                 self.close_menu();
             }
+            Some(MenuItem::DesktopPaste) => {
+                let folder = match self.menu.anchor {
+                    MenuAnchor::DesktopItem(_, i, true) => Some(self.desktop_items[i].command.clone()),
+                    _ => None,
+                };
+                self.close_menu();
+                if !self.file_clip.is_empty() { self.actions.push_back(HostAction::PasteDesktop(folder)); }
+            }
+            Some(MenuItem::RefreshDesktop) => { self.close_menu(); self.actions.push_back(HostAction::RefreshDesktop); }
             Some(MenuItem::TestSound) => { self.close_menu(); self.actions.push_back(HostAction::TestSound); }
             Some(MenuItem::Terminal) => {
                 self.close_menu();

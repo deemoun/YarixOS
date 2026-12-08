@@ -135,6 +135,8 @@ impl FileFilter {
 pub enum FileMode {
     /// Choose an existing file.
     Open,
+    /// Choose an existing folder.
+    Folder,
     /// Choose a name to save under (the file may not exist yet).
     Save,
 }
@@ -159,6 +161,11 @@ impl FileDialog {
             name: String::new(),
             filters: Vec::new(),
         }
+    }
+
+    /// Select a folder in the list, or choose the current directory.
+    pub fn folder() -> FileDialog {
+        FileDialog { mode: FileMode::Folder, title: "Choose folder".into(), ..Self::open() }
     }
 
     /// Choose where to save, suggesting `name` (e.g. "Untitled.txt").
@@ -532,6 +539,7 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
             (k.logical(size.h) - 40).clamp(260, 480),
         );
         let save = s.opts.mode == FileMode::Save;
+        let folder = s.opts.mode == FileMode::Folder;
         let filter_names: Vec<String> = s.filters.iter().map(|f| f.name.clone()).collect();
         let names: Vec<&str> = filter_names.iter().map(String::as_str).collect();
         // Columns as wide as their widest text: they never elide.
@@ -622,7 +630,7 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
                     .insets(Insets::new(14, 8, 14, 14))
                     .spacing(8)
                     .children(|b| {
-                        b.dropdown(&names, 0).width(150).on_select(on_filter::<M>);
+                        if !folder { b.dropdown(&names, 0).width(150).on_select(on_filter::<M>); }
                         b.label("").small().dim().fill().bind(&mut st.status);
                         b.label("")
                             .small()
@@ -633,7 +641,7 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
                         b.button("Cancel")
                             .cancel_button()
                             .on_click(m(Inner::Cancel));
-                        b.button(if save { "Save" } else { "Open" })
+                        b.button(if save { "Save" } else if folder { "Choose folder" } else { "Open" })
                             .primary()
                             .default_button()
                             .on_click(m(Inner::Accept))
@@ -731,6 +739,7 @@ impl<M: Clone + From<DialogMsg> + 'static> FileState<M> {
                 mtime: e.mtime,
             })
             .collect();
+        if self.opts.mode == FileMode::Folder { v.retain(|e| e.dir); }
         arrange_entries(&mut v, Some(self.filter()));
         self.dir = String::from(dir);
         *LAST_DIR.lock() = Some(self.dir.clone());
@@ -806,6 +815,7 @@ impl<M: Clone + From<DialogMsg> + 'static> FileState<M> {
                         self.navigate(ui, &p);
                         ui.focus(self.list);
                     }
+                    Ok(_) if self.opts.mode == FileMode::Folder => self.show_error(ui, "Choose a folder."),
                     Ok(_) if !save => return Some((self.done)(Some(p))),
                     Ok(_) | Err(_) if save => {
                         // A full path for the new file: its folder must exist.
@@ -917,6 +927,15 @@ impl<M: Clone + From<DialogMsg> + 'static> FileState<M> {
     }
 
     fn accept(&mut self, ui: &mut Ui<M>) -> Option<M> {
+        if self.opts.mode == FileMode::Folder {
+            let typed = ui.text(self.path).trim();
+            let path = if typed != self.dir { fs::path::resolve(&self.dir, typed) }
+                else if let Some(entry) = ui.selected(self.list).and_then(|i| self.entries.get(i)) { self.chosen(&entry.name) }
+                else { self.dir.clone() };
+            if fs::metadata(&path).is_ok_and(|m| m.is_dir()) { return Some((self.done)(Some(path))); }
+            self.show_error(ui, "Choose an existing folder.");
+            return None;
+        }
         if self.opts.mode == FileMode::Open {
             let sel = ui
                 .selected(self.list)

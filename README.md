@@ -1,8 +1,7 @@
 # YarixOS
 
 YarixOS is Dmitry Yarygin’s personal fork of vibeOS, an ARM64 operating system written in Rust.
-It boots to a graphical desktop on QEMU’s `virt` machine. The kernel, compositor, file manager,
-terminal and shell are all part of this workspace.
+It boots to a graphical desktop on QEMU’s `virt` machine and includes tools for APK inspection, desktop automation and network analysis.
 
 ![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
@@ -31,7 +30,7 @@ On first launch the script expands the archive beside the download. Subsequent l
 In the **Draft YarixOS release** workflow, the default **latest** choice uses the highest version in the workspace, Git tags, or GitHub releases. If a tag or release already occupies that version, it selects the next free patch. Rerunning a job that already created its draft reuses that draft. You can also select **patch**, **minor**, or **major** explicitly.
 
 Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
-run `./run.sh` to compile the kernel and userspace, assemble the system image and open the desktop.
+run `./run.sh` to build the system image and open the desktop.
 Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 
 ```sh
@@ -66,37 +65,81 @@ choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS
 PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
 `qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
 
+## Inspect and compare Android APKs
+
+To try the inspector with two builds of the same Android app, start YarixOS with the fixture directory mounted:
+
+```sh
+./run.sh --share "$PWD/libs/apk/tests/fixtures"
+```
+
+In the guest shell, run:
+
+```sh
+apk inspect /shared/qa-1.apk
+apk diff /shared/qa-1.apk /shared/qa-2.apk
+apk diff --json /shared/qa-1.apk /shared/qa-2.apk
+```
+
+Run a findings-only scan with `apk scan /shared/app.apk`. The desktop inspector opens this same report first. The sidebar opens **Manifest** or **APK contents** for further inspection. Each finding records the rule ID, category, description, APK entry and exact matched evidence. DEX matches identify method-table references. They do not establish that a method executes at runtime. Unsupported DEX inputs appear under `scanNotes`.
+
+The [default rule file](assets/etc/apk-rules.json) is installed at `/etc/apk-rules.json`. Copy it to your shared folder, edit it, and run:
+
+```sh
+apk scan --rules /shared/team-rules.json --json /shared/app.apk
+apk gui --rules /shared/team-rules.json
+```
+
+A pack has `"version": 1` and a `rules` array. Rule IDs must be unique. For `match_type: "manifest"`, `key` and `value` match a decoded manifest field exactly. For `"dex_method"`, they match the declaring class descriptor and method name in the same DEX method ID. Decoded invokes report the enclosing method and a zero-based offset in 16-bit DEX code units. A table-only match has no instruction location. Custom packs replace the defaults. The format is specific to YarixOS and accepts up to 256 rules.
+
+Open **APK Inspector** from Start or run `apk gui`. Click **Browse…** to pick an APK, or drag one file from Files onto the inspector window. The report includes explicit manifest declarations for debugging, backup, cleartext traffic, test builds and network security configuration.
+
+Both commands accept `--json`. In Files, open `/shared` and right-click an APK for **Inspect APK**. Select two APKs and right-click for **Compare APKs**. **Swap** reverses the comparison.
+
+The read-only report shows package and version metadata, SDK declarations, requested permissions, declared components, and whether the manifest explicitly sets their exported attribute. It groups file changes into DEX, native libraries, and other entries. Each entry is identified by its uncompressed SHA-256. Comparing `qa-1.apk` with `qa-1-repacked.apk` shows the same entry contents and a different whole-file SHA-256. These fingerprints do not verify the publisher's signature.
+
+Future analysis milestones include native ELF inspection and comparison of saved network captures.
+
+### Read DEX code as Smali
+
+In **Smali explorer**, double-click a DEX or package folder to open it. Double-click a `.smali` file or press Enter to read the class in the same pane. The up arrow returns to the listing, and the `..` entry opens the parent folder. Double-click an instruction-backed finding (or press Enter) to open its class and highlight the matching instruction. **Export Smali…** writes the class files to a new directory. Manifest and method-table-only findings have no bytecode address.
+
+```sh
+apk smali /shared/app.apk
+apk smali --class 'Ldev/yarix/qa/Main;' /shared/app.apk
+apk smali --rules /shared/team-rules.json --finding 1 /shared/app.apk
+apk smali --out /data/new-smali-directory /shared/app.apk
+```
+
+Finding numbers start at one and follow scan order for the same APK and rule file. Export creates a new directory with separate trees for each DEX, for example `classes.dex/dev/yarix/qa/Main.smali`. The portable Rust decoder in `libs/apk` accepts positional reads and has no YarixOS filesystem or UI dependency.
+
+The Smali listing is for analysis. It omits annotations, encoded static initializers and debug metadata. Unsupported instructions stop that method and produce a warning. DEX inputs above 32 MiB are skipped and the combined listing has a 12 MiB budget.
+
+### Unpack and rebuild an APK
+
+In YarixOS, open **APK contents → Unpack APK…** or run:
+
+```sh
+apk unpack /shared/apidemos.apk --out /shared/demo-work
+```
+
+Open the workspace in Files and edit `files/assets/read_asset.txt`. The workspace includes `original.apk`, the extracted files, and readable XML and Smali under `decoded/`. Check `decoded/warnings.txt` for partial results. The new APK uses the current contents of `files/`, including additions, changes and deletions. Supply compiled Android XML, resources and DEX when replacing those entries. The files under `decoded/` are for inspection.
+
+Choose **Pack APK…** inside the inspector and select the unpacked workspace or the folder containing the compiled `AndroidManifest.xml`. The original APK is optional. Choose **Debug key**, **Unsigned**, or **My keystore…**. Choose the output path. For a custom signature, select a JKS v2 or modern PBES2/PBKDF2 PKCS #12 file, then enter the key alias and passwords. The guest reads the workspace, aligns ZIP entries and signs the package locally. The debug identity is a test key stored on the guest data disk. The current packer supports ZIP32 APKs up to 96 MiB, RSA and P-256 identities, and SHA-256 JAR/v2 signatures.
+
+```sh
+apk pack /data/demo-work --out /data/demo-debug.apk
+apk pack /data/demo-work --out /data/demo-unsigned.apk --unsigned
+apk pack /data/demo-work --out /data/demo-release.apk --ks /data/my.jks --ks-key-alias release < /data/passwords.txt
+```
+
+The first line of the redirected file supplies the keystore password. Add a second line if the key has a different password. The GUI accepts these passwords directly in masked fields.
+
 ## Write a desktop app
 
 Build a native Rust window with the [YarixOS SDK](docs/sdk.md). The Counter app is a working starter.
 
-## How light it is
-
-Upstream vibeOS measurements on the release build, QEMU with HVF on Apple Silicon, 1 CPU, 512 MiB of RAM:
-
-| | |
-|---|---|
-| Kernel image | 739 KiB |
-| Whole system image (42 programs, fonts, CA roots) | 10.8 MiB |
-| Kernel entry to the first desktop frame on screen | 10 ms |
-| RAM in use, idle desktop | 11 MiB |
-| RAM in use with terminal, system monitor and calculator open | 30 MiB |
-| Third-party crates | 0 |
-| Lines of Rust | about 259,000 (kernel 34k, libraries 141k, programs 68k, build tool 14k) |
-
-Nothing polls and nothing spins: idle CPUs sleep in `wfi`, the scheduler is tickless, and
-I/O is driven by interrupts and events. The compositor redraws only damaged rectangles.
-
 ## What is inside
-
-**Kernel** — a small monolithic kernel with a handle-based object model (processes, threads,
-memory objects, channels, files, sockets; rights on every handle).
-- Preemptive SMP scheduler with per-CPU run queues, fair-share virtual runtime and work
-  stealing.
-- Virtual memory with W^X everywhere, a buddy allocator and a slab heap with per-CPU caches.
-- Hardware found through the device tree: PL011, GICv2/v3, ARM generic timer, PSCI, PL031,
-  virtio (gpu, input, blk, net, rng) over MMIO or PCI with MSI-X.
-- Two boot paths: QEMU `-kernel`, or UEFI with its own loader on a GPT disk image.
 
 **Terminal browser**
 
@@ -145,21 +188,18 @@ protected secret store that no path-taking system call can reach.
 ## Tests
 
 ```sh
-cargo xtask test      # boot headless: kernel self-tests, then the userspace suite
+cargo xtask test      # run the system tests in a headless guest
 cargo xtask e2e       # boot headless: check screen pixels and injected input end to end
 cargo xtask fstest    # persistence across reboots and power cuts
 cargo test -p vibe-gfx    # host unit tests of a pure library (same for the others)
 ```
 
-There are about 1,000 host unit tests, 150 kernel self-tests, a userspace suite that runs in
-the guest and end-to-end tests that drive the desktop with injected mouse and keyboard input
-and compare pixels. All of it is hermetic: the network tests talk to small servers that the
+The test suite includes host unit tests, guest tests and desktop tests that inject mouse and keyboard input and compare rendered pixels. All of it is hermetic: the network tests talk to small servers that the
 build tool starts on the host's loopback address, and nothing reaches the Internet.
 
 ## Working on YarixOS
 
-Start in `user/files/` for the file manager, `libs/wm/` for desktop behaviour, or `kernel/`
-for the kernel. The [contributor guide](AGENTS.md) maps the rest of the workspace and documents
+Start in `user/files/` for the file manager, `libs/ui/` for shared widgets or `libs/wm/` for desktop behaviour. The [contributor guide](AGENTS.md) maps the rest of the workspace and documents
 the ABI, build commands and tests.
 
 ## Limits
@@ -243,7 +283,11 @@ expect page.url().ends_with("/keys.html")
 
 `web()` accepts HTTP(S) addresses and guest files. Link locators use the rendered label with whitespace normalized and resolve against the current page on each click. Missing or ambiguous matches fail the script. For ordinary HTML forms, use `page.fill("q", "YarixOS")` to set the text control named `q` and `page.submit("Search")` to activate the submit control with value `Search`. GET and URL-encoded POST are supported. `page.text()` returns the rendered page, including HTTP error pages. `page.status()` returns the final HTTP status as text. `page.requests()` lists the method, URL and response status for each hop of the latest navigation. Both return empty text for local files. The desktop panel’s up and down arrows light up when the guest network interface sends or receives packets during a sampling interval. Links processes static HTML; JavaScript-driven applications, cookies, file uploads, and multipart forms are outside this backend.
 
-### Dual-pane Files
+### Files tabs and split panes
+
+Use **Ctrl+T** to open the current folder in a new tab, **Ctrl+W** to close a tab, and **Ctrl+Tab** or **Ctrl+Shift+Tab** to cycle through tabs. Each pane has its own tabs. Each tab remembers its folder, navigation history, filter, sorting and selection.
+
+Apps can use `vibe_ui::TabSet<T>` for per-tab state, `Builder::tabs` for the tab strip and `TabAction::shortcut` for the same keyboard controls.
 
 Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.
 
@@ -253,4 +297,4 @@ The Y-chip Start button opens the launcher. Right-click an app there to pin it b
 
 Search in **Settings** by feature, such as “volume”, “DNS”, or “dual pane”. **Sound** and the panel speaker control share the same output volume. Desktop preferences, including volume and ordered Quick Launch pins, are saved in `/data/etc/desktop.conf`. Files saves its default layout under `/data/AppSettings/com.yarixos.files/`. Earlier pin lists and Files preferences are read automatically.
 
-Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click the icon and choose **Remove Shortcut** to remove just the link. Custom shortcuts are saved in `/data/home/Desktop/` and survive reboot.
+Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click a desktop file, folder or shortcut to **Copy** it or choose **Delete…**. Deletion asks for confirmation. Deleting a shortcut removes the link itself. Use **Paste** on the desktop background or in Files to copy the selection there. Files, folders and shortcuts in `/data/home/Desktop/` appear on the desktop automatically. Right-click the background and choose **Refresh** for an immediate update.

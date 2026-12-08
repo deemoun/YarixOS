@@ -32,6 +32,12 @@ handles input delivery, repainting and desktop theme and scale changes. Keep han
 short so the window stays responsive. This first SDK builds against the same YarixOS
 checkout as the guest and targets its ARM64 userspace.
 
+## Tabs in desktop apps
+
+Keep a `yarix_sdk::ui::TabSet<Page>` in your app state, where each `Page` owns the document or navigation state for one tab. Build the strip with `b.tabs(&labels, tabs.active()).on_select(Msg::SelectTab)`. Handle a selection with `tabs.select(index)` and display the selected page.
+
+Use `tabs.open(page)` to insert a tab beside the active one, `tabs.cycle(forward)` to switch, and `tabs.close()` to remove the current tab. Closing the final tab returns `None`, so the app can keep its window open or run its normal close handler. After each change, update the strip with `ui.set_items` and `ui.set_selected`. In your key handler, `TabAction::shortcut(key, modifiers)` maps Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab to these actions.
+
 ## Static C command-line programs
 
 With Clang and the project's pinned Rust toolchain installed, run from the checkout:

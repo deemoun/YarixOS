@@ -118,6 +118,17 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
     r.check(n > 150, || format!("sidebar: only {n} dark pixels"));
     r.check(ch > 300, || format!("window content only {ch} px high"));
 
+    // Navigate a second tab independently, cycle in both directions, then close it.
+    s.chord(&["ctrl", "t"])?;
+    s.wait_serial("files: listed /data/e2e (", t)?;
+    goto(s, "/data/e2e/sub")?;
+    s.chord(&["ctrl", "tab"])?;
+    s.wait_serial("files: listed /data/e2e (", t)?;
+    s.chord(&["ctrl", "shift", "tab"])?;
+    s.wait_serial("files: listed /data/e2e/sub (", t)?;
+    s.chord(&["ctrl", "w"])?;
+    s.wait_serial("files: listed /data/e2e (", t)?;
+
     // New folder, then rename it.
     s.chord(&["ctrl", "shift", "n"])?;
     sleep(300);

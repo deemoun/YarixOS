@@ -287,8 +287,10 @@ pub enum HostAction {
     RefreshDesktop,
     /// Open Home (None) or a desktop link record.
     OpenDesktop(Option<String>),
-    /// Remove a link record, leaving its target intact.
-    RemoveShortcut(String),
+    /// Ask Files to confirm deletion of the desktop entry.
+    DeleteDesktop(String),
+    /// Paste into the desktop or a folder icon.
+    PasteDesktop(Option<String>),
     /// Persist the ordered Quick Launch commands.
     SaveQuickLaunch(Vec<String>),
     /// Start a pinned app unless its previous launch is still opening.

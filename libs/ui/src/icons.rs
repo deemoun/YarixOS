@@ -94,6 +94,7 @@ impl Icon {
             Self::Settings => (0x425D70, 0xB8CFDF),
             Self::Navigator => (0x007454, 0x53E1AF),
             Self::Browser => (0x006E9C, 0x60D2FF),
+            Self::Search => (0x963E14, 0xFFA47D),
             _ => return if dark { crate::ACCENT_DARK } else { crate::ACCENT_LIGHT },
         };
         Color::hex(if dark { night } else { light })

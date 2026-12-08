@@ -67,6 +67,8 @@ pub trait App {
     ) -> Result<String, &'static str> {
         Err("unknown function")
     }
+    /// Accept a file released onto this window.
+    fn file_dropped(&mut self, _ui: &mut Ui<Self::Msg>, _path: String) {}
     /// Handles one message; may read and change widgets through `ui`.
     fn update(&mut self, ui: &mut Ui<Self::Msg>, msg: Self::Msg);
 }
@@ -521,7 +523,10 @@ impl<M: Clone + 'static> Ui<M> {
 
     /// The text of a label, button, checkbox, text field or text area ("" otherwise).
     pub fn text(&self, id: WidgetId) -> &str {
-        self.kind(id).and_then(Kind::text).unwrap_or("")
+        match self.kind(id) {
+            Some(Kind::TextField(f)) => f.buf.text(),
+            kind => kind.and_then(Kind::text).unwrap_or(""),
+        }
     }
 
     /// Empties a text field or area, overwriting its text and undo history first

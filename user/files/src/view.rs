@@ -12,6 +12,10 @@ pub const DIVIDER_W: i32 = 9;
 
 #[derive(Default)]
 pub struct W {
+    pub tabs: WidgetId,
+    pub close_tab: WidgetId,
+    pub prev_tabs: WidgetId,
+    pub next_tabs: WidgetId,
     pub back: WidgetId,
     pub forward: WidgetId,
     pub up: WidgetId,
@@ -67,6 +71,13 @@ pub fn build(
     ui.build(|b| {
         b.stack().fill().children(|b| {
             b.column().fill().children(|b| {
+                b.row().spacing(4).style(PanelStyle::Toolbar).children(|b| {
+                    b.icon_button(Icon::ChevronLeft).tooltip("Previous tabs").on_click(Msg::TabAction(TabAction::Previous)).bind(&mut w.prev_tabs);
+                    b.tabs(&["Home"], 0).fill().on_select(Msg::SelectTab).bind(&mut w.tabs);
+                    b.icon_button(Icon::ChevronRight).tooltip("Next tabs").on_click(Msg::TabAction(TabAction::Next)).bind(&mut w.next_tabs);
+                    b.icon_button(Icon::Plus).tooltip("New tab (Ctrl+T)").on_click(Msg::TabAction(TabAction::New));
+                    b.icon_button(Icon::Close).tooltip("Close tab (Ctrl+W)").on_click(Msg::TabAction(TabAction::Close)).bind(&mut w.close_tab);
+                });
                 // Toolbar.
                 b.row()
                     .insets(Insets::xy(10, 8))

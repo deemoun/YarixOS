@@ -635,3 +635,26 @@ fn pinned_terminal_and_agent_control_their_own_windows() {
     r.eng.set_quick_launch(vec!["/bin/terminal".into()]);
     assert!(r.eng.taskbar_button(windows[1], 1).unwrap().w > agent.w);
 }
+
+#[test]
+fn desktop_copy_updates_files_and_invalidates_an_older_cut() {
+    let mut r = Raw::new();
+    let files = r.client();
+    r.req(files, Request::WatchFileClipboard);
+    r.take(files);
+    r.req(files, Request::SetFileClipboard { paths: "/data/old".into(), cut: true });
+    r.take(files);
+    let path = "/data/home/Desktop/New note.txt";
+    r.eng.set_desktop_links(vec![AppEntry::new("New note.txt", Icon::File, path)]);
+    r.eng.pointer_motion(r.now, 55, 120);
+    for pressed in [true, false] {
+        r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+    }
+    r.click(110, 144);
+    assert!(r.take(files).contains(&Event::FileClipboard { paths: path.into(), cut: false }));
+    r.req(files, Request::FinishFileCut { paths: "/data/old".into() });
+    r.req(files, Request::GetClipboard);
+    assert!(r.take(files).contains(&Event::Clipboard { text: path.into() }));
+    r.req(files, Request::SetClipboard { text: "ordinary text".into() });
+    assert!(r.take(files).contains(&Event::FileClipboard { paths: String::new(), cut: false }));
+}

@@ -154,6 +154,7 @@ struct Compositor {
     late_ema: u64,
     sampler: Sampler,
     next_status: u64,
+    next_desktop_refresh: u64,
     next_clock_sync: u64,
     perf: Perf,
     // Reused buffers (no per-frame allocation).
@@ -266,6 +267,7 @@ fn main() -> i32 {
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
+    let _ = vibe_rt::fs::create_dir_all(vibe_rt::desktop::DIRECTORY);
     eng.set_desktop_links(desktop::links(eng.apps()));
     if let (Some(volume), Some(resource)) = (store.volume(), &root) {
         let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
@@ -316,6 +318,7 @@ fn main() -> i32 {
         late_ema: 0,
         sampler: Sampler::default(),
         next_status: 0,
+        next_desktop_refresh: 2000,
         next_clock_sync: 0,
         perf: Perf::default(),
         rects: Vec::with_capacity(32),
@@ -388,6 +391,10 @@ impl Compositor {
 
     /// Wall clock re-sync (minute granularity) and status samples.
     fn periodic(&mut self, now: u64) {
+        if now >= self.next_desktop_refresh {
+            self.eng.set_desktop_links(desktop::links(self.eng.apps()));
+            self.next_desktop_refresh = now + 2000;
+        }
         if now >= self.next_clock_sync {
             let local = vibe_rt::time::wall_clock_ns()
                 .ok()
@@ -482,6 +489,8 @@ impl Compositor {
             .eng
             .next_deadline()
             .map(|t| t.saturating_mul(1_000_000));
+        let refresh = self.next_desktop_refresh * 1_000_000;
+        deadline = Some(deadline.map_or(refresh, |d| d.min(refresh)));
         if self.eng.panel_visible() {
             let s = self.next_status * 1_000_000;
             deadline = Some(deadline.map_or(s, |d| d.min(s)));
@@ -741,15 +750,19 @@ impl Compositor {
                 HostAction::SaveQuickLaunch(commands) => {
                     self.store.set_quick_launch(&commands, now);
                 }
-                HostAction::RemoveShortcut(path) => {
-                    if let Err(e) = vibe_rt::fs::remove_file(&path).and_then(|_| vibe_rt::fs::sync()) {
-                        println!("compositor: cannot remove shortcut: {:?}", e);
+                HostAction::DeleteDesktop(path) => {
+                    if let Err(e) = Command::new("/bin/files").args(["--desktop-delete", &path]).spawn() {
+                        println!("compositor: cannot open delete confirmation: {e:?}");
                     }
-                    reload_desktop = true;
+                }
+                HostAction::PasteDesktop(folder) => {
+                    if let Err(e) = Command::new("/bin/files").args(["--desktop-paste", folder.as_deref().unwrap_or(vibe_rt::desktop::DIRECTORY)]).spawn() {
+                        println!("compositor: cannot open paste operation: {e:?}");
+                    }
                 }
                 HostAction::OpenDesktop(link) => {
                     let result = match link {
-                        Some(path) => vibe_rt::desktop::read(&path).and_then(|(kind, target)| kind.open(&target)),
+                        Some(path) => desktop::open(&path),
                         None => Command::new("/bin/files").spawn(),
                     };
                     if let Err(e) = result { println!("compositor: cannot open desktop shortcut: {:?}", e); }

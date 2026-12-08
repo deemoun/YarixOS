@@ -607,6 +607,12 @@ impl<'a, M: Clone + 'static> WidgetRef<'a, M, marker::TextField> {
         }
     }
 
+    /// Mask input and suppress clipboard copying and automation readback.
+    pub fn password(mut self) -> Self {
+        self.field().masked = true;
+        self
+    }
+
     /// Grey hint shown while empty.
     pub fn placeholder(mut self, s: &str) -> Self {
         self.field().placeholder = String::from(s);

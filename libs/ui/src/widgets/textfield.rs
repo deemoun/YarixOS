@@ -39,6 +39,8 @@ pub(crate) struct TextField {
     pub placeholder: String,
     /// Enter emits `Submit` (otherwise Enter falls through to the default button).
     pub submits: bool,
+    pub masked: bool,
+    mask: String,
     pub blink_start: u64,
     scroll_x: i32,
     inner_w: i32,
@@ -57,6 +59,8 @@ impl TextField {
             buf: EditBuffer::new(text, false),
             placeholder: String::new(),
             submits: false,
+            masked: false,
+            mask: String::new(),
             blink_start: 0,
             scroll_x: 0,
             inner_w: 0,
@@ -76,7 +80,16 @@ impl TextField {
     /// Recomputes glyph boundaries after the text changed.
     pub fn text_changed(&mut self, t: &Theme) {
         let st = self.role.style(t, t.colors.text);
-        boundaries(&st, self.buf.text(), &mut self.xs, &mut self.offs);
+        if self.masked {
+            self.mask.clear();
+            self.mask.extend(self.buf.text().chars().map(|_| '•'));
+            boundaries(&st, &self.mask, &mut self.xs, &mut self.offs);
+            self.offs.clear();
+            self.offs.extend(self.buf.text().char_indices().map(|(i, _)| i as u32));
+            self.offs.push(self.buf.text().len() as u32);
+        } else {
+            boundaries(&st, self.buf.text(), &mut self.xs, &mut self.offs);
+        }
         self.valid = true;
         self.reveal_caret();
     }
@@ -163,7 +176,7 @@ impl TextField {
             }
         } else {
             let col = if s.enabled { c.text } else { c.text_disabled };
-            p.text(role, x0, b, self.buf.text(), col);
+            p.text(role, x0, b, if self.masked { &self.mask } else { self.buf.text() }, col);
         }
         if active && blink_on(self.blink_start, p.now) {
             let x = x0 + iround(self.x_of(self.buf.caret()));
@@ -202,7 +215,7 @@ impl TextField {
             Key::Char(ch) if mods.ctrl => match ch {
                 'a' => b.select_all(),
                 'c' | 'x' => {
-                    if b.has_selection() {
+                    if !self.masked && b.has_selection() {
                         cx.request(Request::SetClipboard(String::from(b.selected_text())));
                         if ch == 'x' {
                             edited = b.delete_selection();
@@ -280,4 +293,8 @@ impl TextField {
             _ => false,
         }
     }
+}
+
+impl Drop for TextField {
+    fn drop(&mut self) { if self.masked { self.buf.wipe(); } }
 }

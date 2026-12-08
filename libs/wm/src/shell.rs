@@ -737,9 +737,12 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
+    RefreshDesktop,
     Pin,
     Unpin,
-    RemoveShortcut,
+    DesktopCopy,
+    DesktopPaste,
+    DesktopDelete,
     DisplaySettings,
     TestSound,
     Terminal,
@@ -769,8 +772,8 @@ const M_PAD: i32 = 6;
 pub(crate) enum MenuAnchor {
     Sound(Rect),
     Power(Rect),
-    Desktop(Point),
-    Shortcut(Point, usize),
+    Desktop(Point, bool),
+    DesktopItem(Point, usize, bool),
     Quick(Point, usize, bool),
 }
 
@@ -781,8 +784,10 @@ impl MenuAnchor {
             Self::Quick(_, _, false) => &[Some(MenuItem::Pin)],
             Self::Sound(_) => &[Some(MenuItem::TestSound)],
             Self::Power(_) => &MENU,
-            Self::Shortcut(..) => &[Some(MenuItem::RemoveShortcut)],
-            Self::Desktop(_) => &[Some(MenuItem::Terminal), Some(MenuItem::Settings), Some(MenuItem::DisplaySettings)],
+            Self::DesktopItem(_, _, true) => &[Some(MenuItem::DesktopCopy), Some(MenuItem::DesktopPaste), Some(MenuItem::DesktopDelete)],
+            Self::DesktopItem(_, _, false) => &[Some(MenuItem::DesktopCopy), Some(MenuItem::DesktopDelete)],
+            Self::Desktop(_, false) => &[Some(MenuItem::Terminal), Some(MenuItem::Settings), Some(MenuItem::DisplaySettings), Some(MenuItem::RefreshDesktop)],
+            Self::Desktop(_, true) => &[Some(MenuItem::DesktopPaste), None, Some(MenuItem::Terminal), Some(MenuItem::Settings), Some(MenuItem::DisplaySettings), Some(MenuItem::RefreshDesktop)],
         }
     }
 }
@@ -835,7 +840,7 @@ impl Menu {
         let m = scale.px(4);
         let (x, y) = match anchor {
             MenuAnchor::Power(r) | MenuAnchor::Sound(r) => (r.right() - s.w, r.y - scale.px(10) - s.h),
-            MenuAnchor::Quick(p, ..) | MenuAnchor::Desktop(p) | MenuAnchor::Shortcut(p, _) => (p.x, p.y),
+            MenuAnchor::Quick(p, ..) | MenuAnchor::Desktop(p, _) | MenuAnchor::DesktopItem(p, ..) => (p.x, p.y),
         };
         self.rect = Rect::new(
             x.clamp(m, (screen.w - s.w - m).max(m)),
@@ -899,13 +904,16 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         let (icon, label) = match item {
             MenuItem::Pin => (Icon::Star, "Pin to Quick Launch"),
             MenuItem::Unpin => (Icon::Close, "Unpin from Quick Launch"),
-            MenuItem::RemoveShortcut => (Icon::Close, "Remove Shortcut"),
+            MenuItem::DesktopCopy => (Icon::Copy, "Copy"),
+            MenuItem::DesktopPaste => (Icon::Download, "Paste"),
+            MenuItem::DesktopDelete => (Icon::Trash, "Delete…"),
             MenuItem::TestSound => (Icon::Volume, "Test Sound"),
+            MenuItem::RefreshDesktop => (Icon::Refresh, "Refresh"),
             MenuItem::Terminal => (Icon::Terminal, "Terminal"),
             MenuItem::Dark => (if st.dark { Icon::Moon } else { Icon::Sun }, "Dark appearance"),
             MenuItem::Layout => (Icon::More, "Keyboard layout"),
             MenuItem::Motion => (Icon::Eye, "Reduce motion"),
-            MenuItem::Settings => (Icon::Settings, if matches!(m.anchor, MenuAnchor::Desktop(_)) { "Settings" } else { "All settings\u{2026}" }),
+            MenuItem::Settings => (Icon::Settings, if matches!(m.anchor, MenuAnchor::Desktop(..)) { "Settings" } else { "All settings\u{2026}" }),
             MenuItem::DisplaySettings => (Icon::Grid, "Display Settings"),
             MenuItem::Restart => (Icon::Refresh, "Restart"),
             MenuItem::PowerOff => (Icon::Power, "Shut down"),

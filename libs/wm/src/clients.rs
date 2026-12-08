@@ -214,7 +214,20 @@ impl Engine {
                     let cut = (0..=MAX_CLIPBOARD).rev().find(|&k| t.is_char_boundary(k)).unwrap_or(0);
                     t.truncate(cut);
                 }
+                self.set_file_clip(String::new(), false);
                 self.clipboard = t;
+            }
+            Request::WatchFileClipboard => {
+                self.clients[ci].file_clip_sub = true;
+                self.send_file_clip(client);
+            }
+            Request::SetFileClipboard { paths, cut } => {
+                if paths.len() <= MAX_CLIPBOARD && paths.split('\0').all(|p| p.starts_with('/')) {
+                    self.set_file_clip(paths, cut);
+                }
+            }
+            Request::FinishFileCut { paths } => {
+                if self.cut_files && self.file_clip == paths { self.set_file_clip(String::new(), false); }
             }
             Request::GetClipboard => {
                 let text = self.clipboard.clone();
@@ -230,6 +243,14 @@ impl Engine {
                 self.clients[ci].settings_sub = 2;
                 let settings = self.settings();
                 self.send_settings(client, settings);
+            }
+            Request::DropFile { path } => {
+                if let Some((source, target)) = self.file_drop && source == client {
+                    self.file_drop = None;
+                    if path.starts_with('/') && !path.contains('\0') && let Some(i) = self.idx(target) {
+                        self.send(self.wins[i].client, Event::FileDropped { window: self.wins[i].cid, path });
+                    }
+                }
             }
             Request::RefreshDesktop => self.actions.push_back(HostAction::RefreshDesktop),
             Request::SetSetting { setting } => {

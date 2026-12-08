@@ -213,6 +213,11 @@ impl<'a> Entries<'a> {
     pub fn new(data: &'a [u8], count: u64) -> Self {
         Entries { data, left: count }
     }
+
+    /// Bytes remaining after the declared central directory records.
+    pub fn remaining_bytes(&self) -> usize {
+        self.data.len()
+    }
 }
 
 impl<'a> Iterator for Entries<'a> {

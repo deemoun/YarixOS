@@ -1,0 +1,16 @@
+[package]
+name = "apk"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "apk"
+test = false
+bench = false
+
+[dependencies]
+yarix-apk = { path = "../../libs/apk" }
+vibe-rt.workspace = true
+vibe-app.workspace = true
+vibe-ui.workspace = true
+zeroize = { version = "1", default-features = false, features = ["alloc"] }

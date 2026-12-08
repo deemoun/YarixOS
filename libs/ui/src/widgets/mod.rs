@@ -536,7 +536,7 @@ impl Kind {
             Kind::Label(l) => Some(&l.text),
             Kind::Button(b) => Some(&b.text),
             Kind::Check(c) => Some(&c.text),
-            Kind::TextField(f) => Some(f.buf.text()),
+            Kind::TextField(f) if !f.masked => Some(f.buf.text()),
             Kind::TextArea(a) => Some(a.buf.text()),
             _ => None,
         }

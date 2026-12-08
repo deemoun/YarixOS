@@ -21,6 +21,7 @@ use vibe_rt::time::{Duration, Instant};
 use crate::{Test, check, check_eq};
 
 pub static TESTS: &[Test] = &[
+    Test { name: "archive::apk_comparison", f: apk_comparison },
     Test {
         name: "archive::gzip_tools",
         f: gzip_tools,
@@ -90,6 +91,29 @@ fn run(line: &str, code: i64) -> String {
         text(&c)
     );
     String::from(text(&c))
+}
+
+fn apk_comparison() {
+    let dir = scratch("apk");
+    let old = format!("{dir}/old.apk");
+    let new = format!("{dir}/new.apk");
+    fs::write(&old, include_bytes!("../../../libs/apk/tests/fixtures/qa-1.apk")).unwrap();
+    fs::write(&new, include_bytes!("../../../libs/apk/tests/fixtures/qa-2.apk")).unwrap();
+    let inspect = run(&format!("apk inspect {old}"), 0);
+    check!(inspect.contains("dev.yarix.qa") && inspect.contains("classes.dex"));
+    let rules = format!("{dir}/rules.json");
+    fs::write(&rules, br#"{"version":1,"rules":[{"id":"QA-1","category":"fixture","description":"Activity constructor reference","match_type":"dex_method","key":"Landroid/app/Activity;","value":"<init>"}]}"#).unwrap();
+    let scan = run(&format!("apk scan --json --rules {rules} {old}"), 0);
+    check!(scan.contains("QA-1") && scan.contains("Landroid/app/Activity;-><init>") && scan.contains("classes.dex"));
+    let jump=run(&format!("apk smali --rules {rules} --finding 1 {old}"),0);
+    check!(jump.contains("# finding 1") && jump.contains("invoke-direct {v0}, Landroid/app/Activity;-><init>()V"));
+    run(&format!("apk smali --out {dir}/smali {old}"),0);
+    check!(fs::exists(&format!("{dir}/smali/classes.dex/dev/yarix/qa/Main.smali")));
+    let diff = run(&format!("apk diff --json {old} {new}"), 0);
+    for expected in ["android.permission.INTERNET", "lib/arm64-v8a/libsample.so", "omitted", "exported"] {
+        check!(diff.contains(expected), "missing {expected} in APK report");
+    }
+    run(&format!("apk inspect {dir}/missing.apk"), 1);
 }
 
 fn read(p: &str) -> Vec<u8> {

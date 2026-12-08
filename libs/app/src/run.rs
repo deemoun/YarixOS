@@ -301,6 +301,10 @@ impl<M: Clone + 'static> Looper<M> {
                 continue;
             }
             match ev {
+                PEvent::FileClipboard { paths, cut } => {
+                    if let Some(f) = self.cx.inner.borrow().file_clip_cb { self.msgs.push(f(paths, cut)); }
+                }
+                PEvent::FileDropped { path, .. } => app.file_dropped(ui, path),
                 PEvent::FocusIn { .. } | PEvent::FocusOut { .. } => {
                     self.cx.inner.borrow_mut().focused = matches!(ev, PEvent::FocusIn { .. });
                     to_ui_events(&ev, |e| ui.dispatch(app, e, now));

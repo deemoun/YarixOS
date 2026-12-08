@@ -11,14 +11,9 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
     let mut links = Vec::new();
     if let Ok(entries) = fs::read_dir(desktop::DIRECTORY) {
         for entry in entries.flatten() {
-            let Some(label) = entry.name.strip_suffix(desktop::SUFFIX) else {
-                continue;
-            };
-            if entry.is_dir() || label.is_empty() {
-                continue;
-            }
             let path = fs::path::join(desktop::DIRECTORY, &entry.name);
-            if let Ok((kind, target)) = desktop::read(&path) {
+            if !entry.is_dir() && let Some(label) = entry.name.strip_suffix(desktop::SUFFIX)
+                && let Ok((kind, target)) = desktop::read(&path) {
                 let icon = match kind {
                     Kind::Folder => Icon::Folder,
                     Kind::Bundle => vibe_rt::bundle::Bundle::load(&target)
@@ -31,9 +26,30 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
                     Kind::Reveal => Icon::File,
                 };
                 links.push(AppEntry::new(label, icon, &path));
+            } else {
+                let icon = if entry.is_dir() { Icon::Folder } else { Icon::File };
+                links.push(AppEntry::new(&entry.name, icon, &path));
             }
         }
     }
     links.sort_by(|a, b| a.name.cmp(&b.name));
     links
+}
+
+pub fn open(path: &str) -> vibe_rt::Result<vibe_rt::process::Process> {
+    if fs::metadata(path)?.is_dir() {
+        return Kind::Folder.open(path);
+    }
+    if path.ends_with(desktop::SUFFIX) && let Ok((kind, target)) = desktop::read(path) {
+        return kind.open(&target);
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".apk") {
+        return vibe_rt::process::Command::new("/bin/apk").args(["inspect", "--gui", "--", path]).spawn();
+    }
+    if lower.ends_with(".html") || lower.ends_with(".htm") { return Kind::Html.open(path); }
+    if [".txt", ".md", ".rs", ".json", ".xml", ".log", ".sh", ".toml", ".smali"].iter().any(|ext| lower.ends_with(ext)) {
+        return Kind::Text.open(path);
+    }
+    Kind::Reveal.open(path)
 }

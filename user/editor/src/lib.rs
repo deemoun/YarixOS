@@ -9,5 +9,5 @@ extern crate alloc;
 extern crate std;
 
 pub mod doc;
-pub mod find;
+pub use vibe_ui::find;
 pub mod save;

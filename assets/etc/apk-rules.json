@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "MAN-001",
+      "category": "build",
+      "description": "Debugging explicitly enabled",
+      "match_type": "manifest",
+      "key": "application.debuggable",
+      "value": "true"
+    },
+    {
+      "id": "MAN-002",
+      "category": "backup",
+      "description": "Backup explicitly allowed",
+      "match_type": "manifest",
+      "key": "application.allowBackup",
+      "value": "true"
+    },
+    {
+      "id": "MAN-003",
+      "category": "network",
+      "description": "Cleartext traffic explicitly allowed",
+      "match_type": "manifest",
+      "key": "application.usesCleartextTraffic",
+      "value": "true"
+    },
+    {
+      "id": "MAN-004",
+      "category": "build",
+      "description": "Marked as a test build",
+      "match_type": "manifest",
+      "key": "application.testOnly",
+      "value": "true"
+    },
+    {
+      "id": "DEX-001",
+      "category": "database",
+      "description": "Raw query API referenced",
+      "match_type": "dex_method",
+      "key": "Landroid/database/sqlite/SQLiteDatabase;",
+      "value": "rawQuery"
+    },
+    {
+      "id": "DEX-002",
+      "category": "database",
+      "description": "SQL execution API referenced",
+      "match_type": "dex_method",
+      "key": "Landroid/database/sqlite/SQLiteDatabase;",
+      "value": "execSQL"
+    },
+    {
+      "id": "DEX-003",
+      "category": "device_identifiers",
+      "description": "Device ID API referenced",
+      "match_type": "dex_method",
+      "key": "Landroid/telephony/TelephonyManager;",
+      "value": "getDeviceId"
+    },
+    {
+      "id": "DEX-004",
+      "category": "webview",
+      "description": "JavaScript bridge API referenced",
+      "match_type": "dex_method",
+      "key": "Landroid/webkit/WebView;",
+      "value": "addJavascriptInterface"
+    }
+  ]
+}

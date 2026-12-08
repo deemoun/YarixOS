@@ -201,6 +201,13 @@ impl Segmented {
                 self.spans.push((x, x + w));
                 x += w;
             }
+            // Keep every tab reachable when long titles exceed the available width.
+            if x > r.w {
+                for (k, span) in self.spans.iter_mut().enumerate() {
+                    let k = k as i32;
+                    *span = (r.w * k / n, r.w * (k + 1) / n);
+                }
+            }
         } else {
             let i = self.inset;
             let inner = r.w - 2 * i;
