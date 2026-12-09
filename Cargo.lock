@@ -119,6 +119,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-flate",
+ "vibe-gfx",
+ "vibe-html",
+ "vibe-rt",
+ "vibe-webclient",
+ "yarix-sdk",
+ "yarix-webp",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "calc"
 version = "0.2.0"
 dependencies = [
@@ -569,14 +584,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "links"
-version = "0.2.0"
-dependencies = [
- "vibe-http",
- "vibe-rt",
-]
 
 [[package]]
 name = "monitor"
@@ -1228,6 +1235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-webclient"
+version = "0.2.0"
+dependencies = [
+ "vibe-http",
+ "vibe-rt",
+]
+
+[[package]]
 name = "vibe-wm"
 version = "0.2.0"
 dependencies = [
@@ -1339,6 +1354,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yarix-webp"
+version = "0.1.0"
+
+[[package]]
 name = "yes"
 version = "0.2.0"
 dependencies = [
@@ -1349,9 +1368,9 @@ dependencies = [
 name = "ys"
 version = "0.2.0"
 dependencies = [
- "links",
  "vibe-json",
  "vibe-rt",
+ "vibe-webclient",
 ]
 
 [[package]]
@@ -1367,3 +1386,18 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+
+[[package]]
+name = "zune-core"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+dependencies = [
+ "zune-core",
+]

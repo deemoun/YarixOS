@@ -23,7 +23,7 @@ pub static TESTS: &[Test] = &[
         name: "shell::awk_port",
         f: awk_port,
     },
-    Test { name: "shell::links_browser", f: links_browser },
+    Test { name: "shell::browser_install", f: browser_install },
     Test { name: "shell::file_workflow", f: file_workflow },
     Test {
         name: "shell::unix_utilities",
@@ -692,10 +692,9 @@ fn awk_port() {
     fs::remove_dir_all(&d).unwrap();
 }
 
-fn links_browser() {
-    let c = sh("links -dump /share/links/keys.html");
-    check!(c.code == 0 && text(&c).contains("Open selected link"), "Links output: {:?}", text(&c));
-    expect("links -dump /missing-links-document 2>/dev/null", "", 1);
+fn browser_install() {
+    check!(fs::exists("/bin/browser"), "missing graphical browser");
+    check!(!fs::exists("/bin/links"), "obsolete terminal browser installed");
 }
 
 fn file_workflow() {

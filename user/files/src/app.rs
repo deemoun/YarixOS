@@ -2522,8 +2522,9 @@ fn open_entry(path: &str, ty: u8, force_text: bool) -> Option<(String, bool)> {
     } else { t.open };
     let result = match how {
         Opener::Run => Command::new(path).spawn().map(|p| println!("files: launched {} (pid {})", path, p.pid())),
-        Opener::Html => return vibe_rt::desktop::Kind::Html.open(path).err()
-            .map(|e| (errors::failed("open in Links", name, e), true)),
+        Opener::Html => return vibe_rt::desktop::Kind::Html.open(path)
+            .map(|_| println!("files: opened {} with /bin/browser", path)).err()
+            .map(|e| (errors::failed("open in Browser", name, e), true)),
         Opener::Text if !fs::exists(EDITOR) => return Some((
             format!("{} is a text file, but no text editor is installed ({EDITOR}).", quoted(name)), true)),
         Opener::Text => Command::new(EDITOR).arg(path).spawn().map(|_| println!("files: opened {} with {}", path, EDITOR)),

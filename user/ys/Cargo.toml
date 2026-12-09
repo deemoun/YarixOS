@@ -11,4 +11,4 @@ bench = false
 [dependencies]
 vibe-rt = { workspace = true }
 vibe-json = { workspace = true }
-links = { path = "../links" }
+vibe-webclient.workspace = true

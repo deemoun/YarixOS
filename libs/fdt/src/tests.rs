@@ -260,3 +260,18 @@ fn hostile_blobs_never_panic() {
     assert_eq!(Tree::from_blob(&blob).err(), Some(DtbError::TooDeep));
     assert!(Fdt::new(&blob).unwrap().nodes().count() <= crate::MAX_DEPTH);
 }
+
+#[test]
+fn bus_ranges_require_full_register_window() {
+    let mut t = sample();
+    t.root.set_u32("#address-cells", 2);
+    let bus = t.ensure("/soc");
+    bus.set_prop("ranges", &cells(&[0x7e000000, 0, 0x3f000000, 0x01000000]));
+    let blob = t.to_blob();
+    let f = Fdt::new(&blob).unwrap();
+    let soc = f.find_path("/soc").unwrap();
+    assert_eq!(soc.translate_range(0x7e201000, 0x1000), Some(0x3f201000));
+    assert_eq!(soc.translate_range(0x7effffff, 2), None);
+    assert_eq!(soc.translate_range(0x7dffffff, 1), None);
+    assert_eq!(soc.translate_range(u64::MAX, 1), None);
+}

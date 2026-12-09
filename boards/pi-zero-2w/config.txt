@@ -1,0 +1,10 @@
+[all]
+arm_64bit=1
+kernel=kernel8.img
+kernel_address=0x200000
+initramfs system.img 0x08000000
+enable_uart=1
+dtoverlay=disable-bt
+uart_2ndstage=1
+framebuffer_depth=32
+framebuffer_ignore_alpha=1

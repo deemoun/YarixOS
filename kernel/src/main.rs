@@ -25,6 +25,8 @@ mod net;
 mod object;
 mod panic;
 mod percpu;
+#[cfg(feature = "pi-zero-2w")]
+mod pi_zero_2w;
 mod proc;
 mod random;
 mod sched;
@@ -46,6 +48,11 @@ extern "C" fn kmain(dtb_pa: usize, kernel_pa: usize, entry_ticks: u64, entry_el:
     // SAFETY: the boot page tables map the 1 GiB block holding the DTB through the direct map;
     // the blob is reserved from the frame allocator and never modified.
     let fdt = unsafe { dtb::init((DIRECT_MAP_BASE + dtb_pa) as *const u8) };
+    // Never fall back to the virt UART address inside Pi RAM.
+    #[cfg(feature = "pi-zero-2w")]
+    if !fdt.as_ref().is_ok_and(|f| pi_zero_2w::uart(f).is_some()) {
+        cpu::halt();
+    }
     console::early_init(fdt.as_ref().ok().copied());
     let fdt = fdt.unwrap_or_else(|e| panic!("invalid device tree at {dtb_pa:#x}: {e:?}"));
     bootargs::init(fdt.bootargs());
@@ -76,6 +83,10 @@ extern "C" fn kmain(dtb_pa: usize, kernel_pa: usize, entry_ticks: u64, entry_el:
     }
 
     mm::init(fdt, kernel_pa);
+    #[cfg(feature = "pi-zero-2w")]
+    if pi_zero_2w::matches_board(fdt) {
+        pi_zero_2w::check(fdt);
+    }
     proc::usercopy::init();
     if cpu::enable_dit(bootargs::has("nodit")) {
         info!("cpu: data-independent timing (PSTATE.DIT) on for the kernel and user threads");
@@ -83,7 +94,7 @@ extern "C" fn kmain(dtb_pa: usize, kernel_pa: usize, entry_ticks: u64, entry_el:
     irq::init(fdt);
     time::timer::init(fdt);
     if !psci::init(fdt) {
-        warn!("no PSCI node: power off / SMP unavailable");
+        warn!("no PSCI node: PSCI power off unavailable");
     }
     info!(
         "cpu0: MIDR {:#x}, timer {} Hz, PSCI via {}",
@@ -96,6 +107,9 @@ extern "C" fn kmain(dtb_pa: usize, kernel_pa: usize, entry_ticks: u64, entry_el:
     sched::init_cpu(boot_cpu, None);
     percpu::mark_online(boot_cpu);
     sched::start();
+    #[cfg(feature = "pi-zero-2w")]
+    sched::spawn("pi-check", pi_zero_2w::scheduler_check).expect("Pi: cannot start scheduler check");
+    #[cfg(not(feature = "pi-zero-2w"))]
     sched::spawn("init", init::init_thread_main).expect("cannot spawn init thread");
     info!(
         "sched: scheduler running ({} us after kernel entry)",

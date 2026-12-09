@@ -195,15 +195,14 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
     s.chord(&["alt", "f4"])?;
     sleep(400);
 
-    // Activating HTML opens a terminal running Links and paints the rendered document.
-    goto(s, "/share/links")?;
-    pick(s, "index")?;
+    // HTML documents launch the graphical browser directly.
+    goto(s, "/examples")?;
+    pick(s, "post")?;
     s.chord(&["ret"])?;
-    s.wait_serial("terminal: first output painted", t)?;
-    sleep(300);
-    s.chord(&["ctrl", "shift", "f11"])?;
-    s.wait_serial("Use Tab to select", t)?;
-    s.type_text("q")?;
+    s.wait_serial("opened /examples/post.html with /bin/browser", t)?;
+    sleep(500);
+    shot(s, "files-html-browser", out)?;
+    s.chord(&["alt", "f4"])?;
     sleep(400);
 
     // A text file goes to the editor (or a clear message when there is none).

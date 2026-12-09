@@ -1,0 +1,22 @@
+[package]
+name = "browser"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "browser"
+test = false
+bench = false
+
+[target.'cfg(target_os = "none")'.dependencies]
+yarix-sdk.workspace = true
+vibe-rt.workspace = true
+vibe-app.workspace = true
+vibe-webclient.workspace = true
+
+[dependencies]
+vibe-html.workspace = true
+vibe-gfx.workspace = true
+vibe-flate.workspace = true
+zune-jpeg = { version = "0.5.15", default-features = false }
+yarix-webp = { path = "../../ports/webp" }

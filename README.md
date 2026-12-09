@@ -5,6 +5,8 @@ It boots to a graphical desktop on QEMU’s `virt` machine and includes tools fo
 
 ![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
+An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and optional SDHCI storage. QEMU `virt` remains the desktop target.
+
 ## Run a prebuilt image
 
 Download `run-img.sh` and the matching `.img.gz` from the release assets into the same writable folder. The image already contains YarixOS and its apps.
@@ -141,9 +143,23 @@ Build a native Rust window with the [YarixOS SDK](docs/sdk.md). The Counter app 
 
 ## What is inside
 
-**Terminal browser**
+**Desktop browser**
 
-Open **Links Browser** from the launcher or double-click an HTML document in Files. Run `links` for the built-in start page, `links URL` to browse, or `links -dump FILE` to write formatted text to stdout. Tab selects a link, Enter opens it, and **b** goes back. The Links 2.25 text renderer supports HTML tables and relative links. The native frontend uses YarixOS HTTP and TLS.
+Open **Browser** or run `browser` to visit [Dmitry Yarygin Tech](https://yarygintech.com/). Home returns there. Double-click an HTML file in Files to open it in Browser. Use `browser URL` or `browser FILE` to start elsewhere. Click underlined links directly. Hover to preview a destination. Scroll with the wheel or focus the page and use the arrow keys, Page Up, Page Down, Home and End. Toggle **Text** to select and copy page text.
+
+The lightweight reader wraps proportional text, headings and lists to the window width. It accepts up to 1 MiB per document and displays up to 8,192 blocks and 2,048 links. JPEG, non-interlaced 8-bit PNG, static WebP (lossy, lossless and alpha) and simple SVG images fit the page width and keep their proportions. Missing or unsupported images use alt text. The reader handles inline styles, style blocks and linked stylesheets in document order. Selectors include tags, classes, IDs and combinations like `p.notice`. Supported styles include block and link colors (named, hex and RGB), backgrounds, px/rem font sizes, pixel line heights, maximum widths, alignment, underlines, image widths and `display: none`. Simple descendant and child selectors, root variables, RGBA colors, monospace text, unitless line heights and ASCII uppercase are supported. Gradients use a representative solid color. Search placeholders are static. Scripts and interactive forms are unsupported.
+
+The browser evaluates width breakpoints and viewport-based `clamp()` lengths when loading the page. Reload after resizing to update these rules. Text and percentage widths reflow on resize. Grid supports mixed tracks such as `minmax(0, 1.08fr) minmax(320px, .92fr)`.
+
+The browser supports percentage widths, maximum widths, image widths, margins and padding. Percentage heights need a parent with a definite height. Percentages are capped at 100%. Boxes default to content sizing and support `box-sizing: border-box`, automatic horizontal margins, solid borders and a single corner radius. Content can expand the specified height.
+
+Grid reserves explicitly placed cells and fills remaining slots across rows. Use up to 16 explicit tracks per axis with px, rem, percentages, `fr` or `repeat(3, 1fr)`. Responsive cards can use `repeat(auto-fit, minmax(160px, 1fr))` or `auto-fill`. Use `grid-row` and `grid-column` with numbered lines, `span 2` or `1 / -1`. The reader supports `grid-auto-rows`, separate gaps, `justify-items`, `justify-self`, `place-items` and `place-self`. Placement stays within the column template. A row with no space for an item with an automatic column falls back to automatic placement. Named areas and dense packing are unsupported.
+
+Flex containers support rows and columns, reverse directions, row wrapping, growth, row shrink weights, `flex-basis`, `justify-content`, `align-items` and `align-self`. Grid and flex items support integer `order`. Text mode keeps the original reading order. Links include padded areas in their click targets. The reader omits margin collapsing and clipping images to rounded corners.
+
+Inline SVG and SVG image files support viewBox fitting, groups, flat fills and strokes, basic shapes, polygons and M/L/H/V/C/Q/Z paths (absolute or relative). SVG text, transforms on elements, gradients, arc commands, animation and external references are unsupported. SVG is rasterized at load time with a one-megapixel limit.
+
+Images and stylesheets share ten requests and a four-second fetch deadline per page. Web pages can load same-origin resources without redirects. Local pages load local resources. Each file is limited to 1 MiB, stylesheets to 192 KiB and decoded images to 2.1 million pixels each and 3 million pixels total.
 
 **Storage and network**
 - A persistent copy-on-write filesystem, tested with power cuts at random moments.
@@ -272,16 +288,16 @@ For app authors, set `"functions": "open"` in the bundle's `app.json` and add `.
 
 ### Web automation with YarixScript
 
-Run `ys /examples/web.ys` in the guest to follow a local link, then POST the sample message “Hello from YarixScript” to https://httpbin.org/post and print the request, HTTP status and rendered echo response. The second step requires networking. Left-click the panel’s network arrows or choose **Show requests** in Network settings to open System Monitor’s live Network tab. Recent packets shows the latest 32 incoming, outgoing and loopback packets, including ping requests and replies. Select a packet to inspect retained traffic for that exchange. Previous and Next page through captured HTTP/1 text and the complete packet bytes in hexadecimal and ASCII. TLS packets show their encrypted wire bytes. In **HTTP and HTTPS exchanges**, click **Start capture** before running a built-in HTTP client, then select its exchange to see **Request** and **Response** side by side. Each pane pages independently. Capture includes sensitive headers and bodies in memory, retains eight exchanges and up to 1 MiB per side, and marks truncation. **Stop and clear** erases these records. Response capture includes the body bytes the client actually reads. The tab also keeps the latest 12 HTTP client events and lists current connected sockets. A web script uses a headless Links page. Opening a page, clicking a link, and submitting a form each wait for redirects, the response body, and rendering before the next line runs.
+Run `ys /examples/web.ys` in the guest to follow a local link, then POST the sample message “Hello from YarixScript” to https://httpbin.org/post and print the request, HTTP status and rendered echo response. The second step requires networking. Left-click the panel’s network arrows or choose **Show requests** in Network settings to open System Monitor’s live Network tab. Recent packets shows the latest 32 incoming, outgoing and loopback packets, including ping requests and replies. Select a packet to inspect retained traffic for that exchange. Previous and Next page through captured HTTP/1 text and the complete packet bytes in hexadecimal and ASCII. TLS packets show their encrypted wire bytes. In **HTTP and HTTPS exchanges**, click **Start capture** before running a built-in HTTP client, then select its exchange to see **Request** and **Response** side by side. Each pane pages independently. Capture includes sensitive headers and bodies in memory, retains eight exchanges and up to 1 MiB per side, and marks truncation. **Stop and clear** erases these records. Response capture includes the body bytes the client actually reads. The tab also keeps the latest 12 HTTP client events and lists current connected sockets. A web script uses an isolated HTML formatter. Opening a page, clicking a link, and submitting a form each wait for redirects, the response body, and rendering before the next line runs.
 
 ```text
-let page = web("/share/links/index.html")
-page.link("Keyboard shortcuts").click()
-page.should_see("Open selected link")
-expect page.url().ends_with("/keys.html")
+let page = web("/examples/web.html")
+page.link("sample form").click()
+page.should_see("Message")
+expect page.url().ends_with("/post.html")
 ```
 
-`web()` accepts HTTP(S) addresses and guest files. Link locators use the rendered label with whitespace normalized and resolve against the current page on each click. Missing or ambiguous matches fail the script. For ordinary HTML forms, use `page.fill("q", "YarixOS")` to set the text control named `q` and `page.submit("Search")` to activate the submit control with value `Search`. GET and URL-encoded POST are supported. `page.text()` returns the rendered page, including HTTP error pages. `page.status()` returns the final HTTP status as text. `page.requests()` lists the method, URL and response status for each hop of the latest navigation. Both return empty text for local files. The desktop panel’s up and down arrows light up when the guest network interface sends or receives packets during a sampling interval. Links processes static HTML; JavaScript-driven applications, cookies, file uploads, and multipart forms are outside this backend.
+`web()` accepts HTTP(S) addresses and guest files. Link locators use the rendered label with whitespace normalized and resolve against the current page on each click. Missing or ambiguous matches fail the script. For ordinary HTML forms, use `page.fill("q", "YarixOS")` to set the text control named `q` and `page.submit("Search")` to activate the submit control with value `Search`. GET and URL-encoded POST are supported. `page.text()` returns the rendered page, including HTTP error pages. `page.status()` returns the final HTTP status as text. `page.requests()` lists the method, URL and response status for each hop of the latest navigation. Both return empty text for local files. The desktop panel’s up and down arrows light up when the guest network interface sends or receives packets during a sampling interval. The formatter processes static HTML; JavaScript-driven applications, cookies, file uploads, and multipart forms are outside this backend.
 
 ### Files tabs and split panes
 

@@ -232,8 +232,8 @@ impl LinearFb {
         }
     }
 
-    /// A fixed-mode display over `fb` (self-tests: a fake firmware framebuffer).
-    pub fn fake(fb: Framebuffer, clean: bool) -> LinearFb {
+    /// A fixed-mode display over a firmware or test framebuffer.
+    pub fn fixed(fb: Framebuffer, clean: bool) -> LinearFb {
         LinearFb::new(Source::Simplefb, fb, clean)
     }
 }
@@ -452,7 +452,7 @@ mod tests {
         fn linear_fb_fake_device_and_display_object() {
             let fb = Framebuffer::new(320, 200, PixelFormat::Xrgb8888).unwrap();
             let px = fb.as_ptr();
-            let d: &'static LinearFb = crate::drivers::virtio::leak(LinearFb::fake(fb, true));
+            let d: &'static LinearFb = crate::drivers::virtio::leak(LinearFb::fixed(fb, true));
             assert_eq!(d.name(), "simplefb");
             assert!(!d.has_hw_cursor() && d.fixed_mode() && d.direct_scanout());
             let m = d.mode();

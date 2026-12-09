@@ -1,11 +1,8 @@
 [package]
-name = "links"
+name = "vibe-webclient"
 version.workspace = true
 edition.workspace = true
-[[bin]]
-name = "links"
-test = false
-bench = false
+
 [dependencies]
 vibe-rt.workspace = true
 vibe-http.workspace = true

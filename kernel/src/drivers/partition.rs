@@ -136,24 +136,28 @@ pub fn find(disk: &dyn BlockDevice, ty: &[u8; 16]) -> Option<vec::Vec<(usize, u6
 /// Late-init stage: registers the vibeOS partitions of every disk.
 pub fn init() {
     for disk in block::devices() {
-        let Some(parts) = find(&*disk, &VIBE_DATA_TYPE) else {
-            continue;
-        };
-        for (idx, start, blocks) in parts {
-            let name = alloc::format!("{}{}", disk.name(), idx);
-            info!(
-                "partition: {} = vibeOS data, {} MiB at block {}",
-                name,
-                (blocks * disk.block_size() as u64) >> 20,
-                start
-            );
-            block::register(Arc::new(Partition {
-                disk: disk.clone(),
-                name,
-                start,
-                blocks,
-            }));
-        }
+        register_data(disk);
+    }
+}
+
+pub fn register_data(disk: Arc<dyn BlockDevice>) {
+    let Some(parts) = find(&*disk, &VIBE_DATA_TYPE) else {
+        return;
+    };
+    for (idx, start, blocks) in parts {
+        let name = alloc::format!("{}{}", disk.name(), idx);
+        info!(
+            "partition: {} = vibeOS data, {} MiB at block {}",
+            name,
+            (blocks * disk.block_size() as u64) >> 20,
+            start
+        );
+        block::register(Arc::new(Partition {
+            disk: disk.clone(),
+            name,
+            start,
+            blocks,
+        }));
     }
 }
 

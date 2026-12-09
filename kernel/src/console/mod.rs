@@ -843,6 +843,10 @@ fn install(regs: MmioRegion) {
 
 /// Physical address of the console UART from `/chosen/stdout-path`.
 pub fn uart_from_dtb(fdt: &Fdt) -> Option<(usize, usize)> {
+    #[cfg(feature = "pi-zero-2w")]
+    if crate::pi_zero_2w::matches_board(fdt) {
+        return crate::pi_zero_2w::uart(fdt);
+    }
     let path = fdt.chosen()?.prop_str("stdout-path")?;
     let path = path.split(':').next()?;
     let node = if path.starts_with('/') {

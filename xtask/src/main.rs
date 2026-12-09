@@ -24,6 +24,7 @@ mod fstest;
 mod gpt;
 mod image;
 mod netserve;
+mod pi;
 mod qemu;
 mod qmp;
 mod relay;
@@ -61,6 +62,7 @@ usage: cargo xtask <command> [options]
 commands:
   build                 build the kernel image (target/vibeos/<profile>/kernel.bin) and the
                         system image (system.img)
+  pi-zero-2w            stage experimental Pi boot files [--release] [--radios] [--kernel-only|--system-only]
   image                 build the UEFI-bootable disk image target/vibeos/<profile>/vibeos.img
                         (GPT: FAT32 ESP with EFI/BOOT/BOOTAA64.EFI, the kernel, system.img and
                         cmdline.txt from --append and the desktop options; a blank vibeOS
@@ -343,13 +345,16 @@ fn profile(o: &Opts) -> &'static str {
     if o.release { "release" } else { "debug" }
 }
 
-/// Builds the kernel and returns the path of the bootable image.
-fn build(o: &Opts) -> Result<PathBuf, String> {
+/// Build a flat ARM64 image. Pi feature builds use their own Cargo output tree.
+fn kernel_image(o: &Opts, pi_target: Option<&Path>) -> Result<Vec<u8>, String> {
     let root = root();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(&root)
         .args(["build", "-p", "vibe-kernel", "--target", KERNEL_TARGET]);
+    if let Some(dir) = pi_target {
+        cmd.arg("--target-dir").arg(dir).args(["--features", "pi-zero-2w"]);
+    }
     if o.release {
         cmd.arg("--release");
     }
@@ -360,13 +365,19 @@ fn build(o: &Opts) -> Result<PathBuf, String> {
     if !st.success() {
         return Err("kernel build failed".into());
     }
-    let elf_path = root
-        .join("target")
+    let elf_path = pi_target
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.join("target"))
         .join(KERNEL_TARGET)
         .join(profile(o))
         .join("vibe-kernel");
     let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-    let flat = image::elf_to_flat(&elf)?;
+    image::elf_to_flat(&elf)
+}
+
+fn build(o: &Opts) -> Result<PathBuf, String> {
+    let root = root();
+    let flat = kernel_image(o, None)?;
     let out_dir = root.join("target").join("vibeos").join(profile(o));
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let out = out_dir.join(if selftest() {
@@ -991,6 +1002,7 @@ fn main() -> ExitCode {
         "e2e" => Some(e2e::main(&args[1..])),
         "fstest" => Some(fstest::main(&args[1..])),
         "disk" => Some(disk::main(&args[1..])),
+        "pi-zero-2w" => Some(pi::stage(&args[1..])),
         "image" => Some(image_cmd(&args[1..])),
         "relay" => Some(relay::main(&args[1..])),
         _ => None,

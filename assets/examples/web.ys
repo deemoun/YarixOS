@@ -1,8 +1,8 @@
-let page = web("/share/links/index.html")
-page.should_see("Links on YarixOS")
-page.link("Keyboard shortcuts").click()
-page.should_see("Open selected link")
-expect page.url().ends_with("/keys.html")
+let page = web("/examples/web.html")
+page.should_see("YarixScript web example")
+page.link("sample form").click()
+page.should_see("Message")
+expect page.url().ends_with("/post.html")
 page.url()
 
 let response = web("/examples/post.html")

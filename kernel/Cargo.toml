@@ -13,6 +13,7 @@ bench = false
 # In-kernel self-tests (`test` boot argument), virtio loopback tests, the kernel `gfxdemo`
 # boot mode. Enabled by `cargo xtask test` / `e2e` / `fstest`, not by `run` / `build`.
 selftest = []
+pi-zero-2w = []
 
 [dependencies]
 vibe-abi = { workspace = true }

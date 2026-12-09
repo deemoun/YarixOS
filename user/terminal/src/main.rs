@@ -710,7 +710,6 @@ fn main() -> i32 {
     let (app_name, icon) = match path.as_str() {
         "/bin/agent" => ("Agent", Icon::Agent),
         "/bin/dn" => ("Directory Navigator", Icon::Navigator),
-        "/bin/links" => ("Links Browser", Icon::Browser),
         _ => (TITLE, Icon::Terminal),
     };
     vibe_app::run(

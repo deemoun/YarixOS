@@ -2,9 +2,10 @@
 #![no_main]
 extern crate alloc;
 mod lang;
+mod web;
 use alloc::rc::Rc;
 use core::cell::RefCell;
-type WebPage = Rc<RefCell<links::Page>>;
+type WebPage = Rc<RefCell<web::Page>>;
 use alloc::{
     collections::BTreeMap,
     format,
@@ -213,10 +214,10 @@ impl Engine {
                 (None, "web") => {
                     let target = one()?;
                     let page =
-                        links::open_web(target).map_err(|e| format!("opening {target}: {e}"))?;
+                        web::open_web(target).map_err(|e| format!("opening {target}: {e}"))?;
                     Value::Page(Rc::new(RefCell::new(page)))
                 }
-                (Some(Value::Page(p)), "link") => Value::Link(p, links::normalize(one()?)),
+                (Some(Value::Page(p)), "link") => Value::Link(p, web::normalize(one()?)),
                 (Some(Value::Link(p, label)), "click") => {
                     none()?;
                     let url = {
@@ -233,7 +234,7 @@ impl Engine {
                         }
                         first.url.clone()
                     };
-                    let next = links::open_web(&url)
+                    let next = web::open_web(&url)
                         .map_err(|e| format!("click {label:?} → {url}: {e}"))?;
                     *p.borrow_mut() = next;
                     Value::Page(p)
@@ -270,9 +271,9 @@ impl Engine {
                     Value::Text(p.borrow().text.clone())
                 }
                 (Some(Value::Page(p)), "should_see") => {
-                    let wanted = links::normalize(one()?);
+                    let wanted = web::normalize(one()?);
                     let page = p.borrow();
-                    if wanted.is_empty() || !links::normalize(&page.text).contains(&wanted) {
+                    if wanted.is_empty() || !web::normalize(&page.text).contains(&wanted) {
                         return Err(format!(
                             "{}: expected visible text {wanted:?}",
                             page.doc.url

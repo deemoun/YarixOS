@@ -165,6 +165,11 @@ fn collect_assets(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> Re
 
 /// Builds all user programs and packs the system image; returns its path.
 pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
+    build_to(root, release, image_path(root, release))
+}
+
+pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(out.parent().expect("image directory")).map_err(|e| e.to_string())?;
     let profile = if release { "release" } else { "debug" };
     let mut progs = programs(root)?;
     if !crate::selftest() {
@@ -245,7 +250,7 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
     let elf = std::fs::read(renderer).map_err(|e| format!("reading Links formatter: {e}"))?;
     files.push(("bin/links-render".into(), strip_elf(&elf)?));
     collect_assets(&root.join("assets"), "", &mut files)?;
-    let list = image_path(root, release).with_file_name(if crate::selftest() {
+    let list = out.with_file_name(if crate::selftest() {
         "roots-selftest.txt"
     } else {
         "roots.txt"
@@ -260,8 +265,6 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
         }
     }
     let img = pack(&files);
-    let out = image_path(root, release);
-    std::fs::create_dir_all(out.parent().expect("dir")).map_err(|e| e.to_string())?;
     std::fs::write(&out, &img).map_err(|e| e.to_string())?;
     eprintln!(
         "xtask: system image {} ({} files, {} KiB)",

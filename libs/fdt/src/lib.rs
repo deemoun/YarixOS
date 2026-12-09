@@ -13,8 +13,8 @@
 //!     let irq = node.interrupts().next().unwrap(); // IrqSpec { intid, trigger }
 //! }
 //! ```
-//! `reg` addresses are as written in the node (parent bus `ranges` are not applied — all QEMU
-//! `virt` devices sit on the root bus with identity mapping).
+//! `reg` addresses are as written in the node (call `Node::translate_range` on the
+//! parent bus to apply one level of `ranges`).
 
 #![no_std]
 
@@ -340,6 +340,31 @@ impl<'a> Node<'a> {
             off += stride;
             Some((a, s))
         })
+    }
+
+    /// Translate a complete child register window one bus toward the CPU.
+    /// An absent ranges property gives no mapping. An empty one is identity.
+    pub fn translate_range(&self, address: u64, len: u64) -> Option<u64> {
+        address.checked_add(len)?;
+        let ranges = self.prop("ranges")?;
+        if ranges.is_empty() { return Some(address); }
+        let (child, size) = self.child_cells();
+        let parent = self.parent_cells.0;
+        if [child, parent, size].iter().any(|n| !(1..=2).contains(n)) {return None}
+        let stride = 4 * (child + parent + size) as usize;
+        if ranges.len() % stride != 0 {return None}
+        for row in ranges.chunks_exact(stride) {
+            let base = read_cells(row, 0, child)?;
+            let dest = read_cells(row, 4 * child as usize, parent)?;
+            let span = read_cells(row, 4 * (child + parent) as usize, size)?;
+            if let Some(offset) = address.checked_sub(base)
+                && offset < span && len <= span - offset {
+                let pa = dest.checked_add(offset)?;
+                pa.checked_add(len)?;
+                return Some(pa);
+            }
+        }
+        None
     }
 
     /// Decoded `interrupts` (assumes a GIC parent with 3 cells, as on every arm64 platform we

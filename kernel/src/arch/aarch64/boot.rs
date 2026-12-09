@@ -34,15 +34,16 @@ unsafe impl Sync for BootStack {}
 
 pub static BOOT_STACK: BootStack = BootStack(UnsafeCell::new([0; BOOT_STACK_SIZE]));
 
-/// Four page-table pages: L0, shared L1 (identity + direct map), kernel L1, kernel L2.
+const BOOT_PAGES: usize = 4 + cfg!(feature = "pi-zero-2w") as usize;
+/// L0, shared L1 (identity + direct map), kernel L1 and L2, plus a low L2 on Pi.
 #[repr(C, align(4096))]
-pub struct BootPageTables(UnsafeCell<[u64; 4 * 512]>);
+pub struct BootPageTables(UnsafeCell<[u64; BOOT_PAGES * 512]>);
 
 // SAFETY: written only by the boot CPU with the MMU off, read afterwards by the MMU only.
 unsafe impl Sync for BootPageTables {}
 
 #[unsafe(link_section = ".boot_pt")]
-pub static BOOT_PT: BootPageTables = BootPageTables(UnsafeCell::new([0; 4 * 512]));
+pub static BOOT_PT: BootPageTables = BootPageTables(UnsafeCell::new([0; BOOT_PAGES * 512]));
 
 /// Handed to a secondary CPU through PSCI CPU_ON's context argument (physical address).
 #[repr(C)]
@@ -139,7 +140,7 @@ el2_to_el1:
 // Build the early tables in .boot_pt. Inputs: x19 = DTB PA, x21 = kernel PA. Clobbers x0-x15.
 boot_build_tables:
     adrp    x0, {boot_pt}
-    add     x3, x0, #(4 * 4096)
+    add     x3, x0, #({pages} * 4096)
     mrs     x4, ctr_el0             // x5 = smallest D-cache line
     ubfx    x4, x4, #16, #4
     mov     x5, #4
@@ -174,11 +175,28 @@ boot_build_tables:
     lsl     x7, x7, #30
     orr     x7, x7, x6
     str     x7, [x1, x4, lsl #3]
+    // The Pi console lives in the top 16 MiB of the low GiB. Split this
+    // block so UART accesses are Device and low RAM remains cacheable.
+    .if {pages} == 5
+    add     x10, x0, #(4 * 4096)
+    orr     x7, x10, #3
+    str     x7, [x1]
+    mov     x4, #0
+    ldr     x11, ={device_block}
+6:  cmp     x4, #504
+    csel    x7, x6, x11, lo
+    orr     x7, x7, x4, lsl #21
+    str     x7, [x10, x4, lsl #3]
+    add     x4, x4, #1
+    cmp     x4, #512
+    b.lo    6b
+    .else
     // L1 shared[0]: device block for the earliest console (only if RAM does not live there)
     lsr     x7, x21, #30
     cbz     x7, 3f
     ldr     x7, ={device_block}
     str     x7, [x1]
+    .endif
 3:  // L0[511] -> L1 kernel; L1 kernel[510] -> L2 kernel
     orr     x7, x2, #3
     str     x7, [x0, #(511 * 8)]
@@ -199,7 +217,7 @@ boot_build_tables:
     // Make the tables visible to the (cacheable) table walker.
     dsb     sy
     adrp    x2, {boot_pt}
-    add     x3, x2, #(4 * 4096)
+    add     x3, x2, #({pages} * 4096)
 5:  dc      ivac, x2
     add     x2, x2, x5
     cmp     x2, x3
@@ -325,6 +343,7 @@ secondary_high:
     bl      secondary_main
     b       boot_hang
 "#,
+    pages = const BOOT_PAGES,
     boot_pt = sym BOOT_PT,
     boot_stack = sym BOOT_STACK,
     boot_stack_size = const BOOT_STACK_SIZE,

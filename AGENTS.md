@@ -105,6 +105,21 @@ only on context switch between user threads.
 
 ## Platform
 
+- `cargo xtask pi-zero-2w` stages separate Pi boot files in
+  `target/pi-zero-2w/<profile>/boot`. Only this target enables the kernel
+  `pi-zero-2w` feature. The boot CPU uses BCM2836 local interrupts for
+  mailbox 0 and the virtual timer. After validating the system image it runs
+  kernel thread wakeup and scheduling checks, releases secondary CPUs through the firmware spin table unless `nosmp` is set, then starts the desktop on
+  simplefb or a VideoCore mailbox framebuffer. The BCM2836 peripheral IRQ
+  path handles the ARM basic mailbox, DWC2 boot HID (`nousb` disables it) and opt-in SDHCI (`pi-sd`, dedicated GPT data partitions only). Without a display the
+  Pi stays at the serial diagnostic. The optional `--radios` profile
+  routes Bluetooth H4 through the AUX UART for passive BLE diagnostics
+  and probes Broadcom SDIO without network registration. `pi-sd` takes
+  precedence over `pi-wifi`. Keep the default PL011 console intact. The GIC
+  remains the virt backend. Keep the default virt outputs
+  independent. Run `python3 xtask/tests/pi_zero_2w.py` for the synthetic Pi
+  firmware handoff on QEMU raspi3ap. See `boards/pi-zero-2w/README.md`.
+
 - QEMU `virt`, 1+ CPUs, RAM from the device tree (never hard-code RAM size). HVF acceleration on Apple
   Silicon (`-accel hvf -cpu host`), TCG fallback (`-cpu cortex-a72`) — the kernel must work under both.
 - Hardware discovery through the **device tree** passed by QEMU. No hard-coded MMIO addresses outside
@@ -280,7 +295,7 @@ app-specific operations with `App::script_functions` and `App::script_call`.
 Calculator, Counter, Disk Utility, Editor, Files and Widgets are open. About is closed. The interpreter
 discovers the application's main toolkit window and its in-window dialogs.
 Web-only scripts can run without desktop automation authority. `web(target)` owns a
-headless Links page. A link locator resolves its exact whitespace-normalized label
+headless page formatted by the isolated Links engine. A link locator resolves its exact whitespace-normalized label
 on the current rendered page when clicked. HTML form controls come from the same
 formatter. Fetch, redirects, complete body reads and rendering finish before a
 navigation or submission returns. Test desktop and web flows, including delayed
@@ -329,12 +344,11 @@ HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.p
   32 bytes. The worker signals readiness and awaits a start message on a dedicated
   channel. The caller publishes stdout only on success (64 KiB maximum, 10 s deadline).
   Errors go to stderr and return status 1. Invalid invocation returns 2.
-- **Links** (`user/links`, `ports/links`): terminal browser with Links 2.25's upstream
-  HTML, charset, table and text formatting code. The frontend handles fetch and navigation.
-  The launcher starts Links in a terminal. Files opens .html and .htm documents in Links.
-  The formatter runs once per document with bounded memory and a deadline.
-  `links [-dump] [URL|FILE]` defaults to the bundled home page. Exercise local navigation
-  and HTTP over IPv4 and IPv6 with `python3 xtask/tests/links_browser.py`.
+- **Browser** (`user/browser`) is an open toolkit app. It defaults to https://yarygintech.com/. A worker loads pages through `vibe_webclient::document`, tokenizes HTML and lays out proportional text. The same worker processes simple CSS, PNG, JPEG, static WebP and SVG with bounded same-origin or local resource loads. Grid uses 16-bit occupancy masks and measures spanning items before positioning rows. Grid and flex containers share vertical alignment and retain box geometry for layout, rounded backgrounds, solid borders and padded links. The canvas uses a sorted run list with prefix bottom edges to find visible text and images across rows. Keep grid templates in the page table, capped at 16 tracks per axis. Resolve percentages against physical parent dimensions once. Test rendering with `cargo test -p browser --lib` and `cargo test -p yarix-webp`, and navigation with `python3 xtask/tests/yarixscript.py`.
+  HTML files and desktop HTML shortcuts open directly in /bin/browser.
+- **Web loading** (`libs/webclient`) is shared by Browser and YarixScript. Only
+  YarixScript uses the isolated Links 2.25 formatter (`ports/links`, /bin/links-render)
+  for headless text, links and form controls. No terminal browser is installed.
 - **awk** (`user/awk`, `ports/eawk`) installs the eawk interpreter as `/bin/awk`.
   CLI and shebang coverage runs in the guest as `tests shell::awk_port`.
 - **Environment** (`vibe_rt::env`): the working directory and variables travel in the startup argument blob

@@ -138,9 +138,9 @@ impl Page {
         match b.method {
             0 => {
                 let base = b.action.split(['?', '#']).next().unwrap_or(&b.action);
-                navigate(&format!("{base}?{body}"), 80, None, true)
+                navigate(&format!("{base}?{body}"), None)
             }
-            1 => navigate(&b.action, 80, Some(body.into_bytes()), true),
+            1 => navigate(&b.action, Some(body.into_bytes())),
             _ => Err("multipart submission is unsupported".into()),
         }
     }

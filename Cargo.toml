@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/apk", "libs/text", "libs/rt", "libs/app", "libs/sdk", "sdk/c", "user/*"]
+members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/webclient", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/apk", "libs/text", "libs/rt", "libs/app", "libs/sdk", "sdk/c", "user/*"]
 default-members = ["xtask"]
 
 [workspace.package]
@@ -19,6 +19,7 @@ vibe-fs = { path = "libs/fs" }
 vibe-fdt = { path = "libs/fdt" }
 vibe-http = { path = "libs/http" }
 vibe-html = { path = "libs/html" }
+vibe-webclient = { path = "libs/webclient" }
 vibe-json = { path = "libs/json" }
 vibe-agent = { path = "libs/agent" }
 vibe-net = { path = "libs/net" }

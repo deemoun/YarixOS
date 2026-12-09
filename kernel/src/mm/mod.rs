@@ -227,6 +227,8 @@ pub fn init(fdt: &Fdt, kernel_pa: usize) {
             align_up(e as usize, PAGE_SIZE),
         )
     };
+    #[cfg(feature = "pi-zero-2w")]
+    reserved.push_reserved(0, PAGE_SIZE); // Firmware parking code and CPU release slots.
     reserved.push_reserved(kernel_pa, kernel_end_pa);
     let dtb_pa = fdt.as_ptr() as usize - DIRECT_MAP_BASE;
     let (s, e) = page_out(dtb_pa as u64, (dtb_pa + fdt.total_size()) as u64);

@@ -26,12 +26,12 @@ def boot(wire, mac, bootargs=""):
        stderr=subprocess.STDOUT)
 
 
-def wait_for(guest, marker):
+def wait_for(guest, marker, *additional):
     data = bytearray()
     deadline = time.monotonic() + 45
-    while marker not in data:
+    while not all(item in data for item in (marker, *additional)):
         if time.monotonic() > deadline:
-            raise RuntimeError(f"waiting for {marker!r}: {data[-3000:].decode(errors='replace')}")
+            raise RuntimeError(f"waiting for {(marker, *additional)!r}: {data[-3000:].decode(errors='replace')}")
         if select.select([guest.stdout], [], [], 1)[0]:
             chunk = os.read(guest.stdout.fileno(), 4096)
             if not chunk:
