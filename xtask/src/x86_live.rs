@@ -228,6 +228,12 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
             "true",
             "-p",
             "false",
+            "-p",
+            "init",
+            "-p",
+            "sh",
+            "-p",
+            "sshd",
         ])
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", flags)
@@ -237,12 +243,13 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
     if !status.success() {
         return Err("native userspace build failed".into());
     }
-    for name in ["true", "false"] {
-        fs::copy(
-            dest.join(target).join("release").join(name),
-            dest.join(name),
-        )
-        .map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for name in ["true", "false", "init", "sh", "sshd"] {
+        files.push((
+            format!("bin/{name}"),
+            fs::read(dest.join(target).join("release").join(name)).map_err(|e| e.to_string())?,
+        ));
     }
+    fs::write(dest.join("system.img"), crate::userland::pack(&files)).map_err(|e| e.to_string())?;
     Ok(())
 }

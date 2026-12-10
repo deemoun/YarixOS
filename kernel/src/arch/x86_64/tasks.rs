@@ -4,12 +4,17 @@ use crate::{
     memory::{self, NX, Root, USER, WRITE},
     rq::RunQueue,
 };
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
+#[path = "channel.rs"]
+mod channel;
+#[path = "userspace.rs"]
+mod userspace;
 use core::{
     arch::{asm, global_asm},
     cell::UnsafeCell,
     sync::atomic::{AtomicU64, Ordering},
 };
+use userspace::{Object, ProcessState};
 #[path = "../../proc/elf_header.rs"]
 mod elf;
 const CODE: usize = 0x1000000000;
@@ -26,6 +31,7 @@ impl FpState {
     }
 }
 pub struct Thread {
+    process: UnsafeCell<ProcessState>,
     fp: UnsafeCell<FpState>,
     pub vruntime: AtomicU64,
     root: Root,
@@ -70,6 +76,10 @@ struct Scheduler {
     current: Arc<Thread>,
     switches: usize,
     exited: usize,
+    retired: Option<Arc<Thread>>,
+    image: usize,
+    parked: Vec<Arc<Thread>>,
+    next_pid: usize,
     ticks: u64,
     faulted: bool,
 }
@@ -90,14 +100,15 @@ unsafe extern "C" {
     fn double_fault();
     fn default_fault();
 }
-fn thread(image: usize, id: usize) -> Arc<Thread> {
+fn thread(
+    image: usize,
+    id: usize,
+    program: Option<&[u8]>,
+    args: &[u8],
+    handles: Vec<Object>,
+) -> Arc<Thread> {
     let root = Root::kernel(image);
-    let entry = if id == 3 || id == 4 {
-        let data: &[u8] = if id == 3 {
-            include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"), "/true"))
-        } else {
-            include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"), "/false"))
-        };
+    let entry = if let Some(data) = program {
         let parsed = elf::parse(
             &|offset, out| {
                 out.copy_from_slice(&data[offset..offset + out.len()]);
@@ -147,8 +158,19 @@ fn thread(image: usize, id: usize) -> Arc<Thread> {
         root.map(CODE, code, USER);
         CODE
     };
-    root.map(STACK, memory::pages(0), USER | WRITE | NX);
+    let size = if id >= 6 { 256 * 1024 } else { 4096 };
+    for off in (0..size).step_by(4096) {
+        root.map(STACK + off, memory::pages(0), USER | WRITE | NX);
+    }
+    let info = if id >= 6 {
+        userspace::startup(&root, id, STACK, size, args, handles.len());
+        STACK
+    } else {
+        0
+    };
+
     Arc::new(Thread {
+        process: UnsafeCell::new(ProcessState::new(handles)),
         fp: UnsafeCell::new(FpState::initial()),
         id,
         root,
@@ -157,9 +179,9 @@ fn thread(image: usize, id: usize) -> Arc<Thread> {
             rip: entry as _,
             cs: 0x23,
             ss: 0x1b,
-            rsp: (STACK + 4096 - 8) as _,
+            rsp: (STACK + size - 8) as _,
             flags: 0x202,
-            rdi: if entry == CODE { id as _ } else { 0 },
+            rdi: if entry == CODE { id as _ } else { info as _ },
             ..Frame::default()
         }),
     })
@@ -170,12 +192,22 @@ struct Pointer {
     base: u64,
 }
 pub fn boot(image: usize) -> ! {
-    let first = thread(image, 1);
-    let second = thread(image, 2);
+    let first = thread(image, 1, None, &[], Vec::new());
+    let second = thread(image, 2, None, &[], Vec::new());
     let mut queue = RunQueue::new();
     queue.insert(second);
     for id in 3..=5 {
-        queue.insert(thread(image, id));
+        queue.insert(thread(
+            image,
+            id,
+            match id {
+                3 => userspace::program(b"/bin/true"),
+                4 => userspace::program(b"/bin/false"),
+                _ => None,
+            },
+            &[],
+            Vec::new(),
+        ));
     }
     let root = first.root.0;
     let frame = first.context.get();
@@ -188,6 +220,10 @@ pub fn boot(image: usize) -> ! {
             current: first,
             switches: 0,
             exited: 0,
+            retired: None,
+            image,
+            parked: Vec::new(),
+            next_pid: 7,
             ticks: 0,
             faulted: false,
         });
@@ -256,10 +292,15 @@ pub fn boot(image: usize) -> ! {
     crate::platform::abort()
 }
 #[unsafe(no_mangle)]
+static NESTED_TICKS: AtomicU64 = AtomicU64::new(0);
+#[unsafe(no_mangle)]
 extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     // SAFETY: only this boot CPU enters through interrupt gates, with IF clear.
     let s = unsafe { (&mut *CPU.0.get()).as_mut().unwrap() };
+    s.ticks += NESTED_TICKS.swap(0, Ordering::Relaxed);
+    drop(s.retired.take());
     let mut exited = false;
+    let mut parked = false;
     match f.vector {
         32 => {
             // SAFETY: acknowledge the PIC master timer interrupt.
@@ -278,13 +319,25 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
             vibe_abi::sys::PROCESS_EXIT => {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
-                assert_eq!(f.rdi, u64::from(s.current.id == 4));
+                if s.current.id < 6 {
+                    assert_eq!(f.rdi, u64::from(s.current.id == 4));
+                }
+                userspace::finish(s, f.rdi as i64);
                 exited = true;
                 s.exited += 1
             }
             _ => {
-                f.rax = (-vibe_abi::err::UNSUPPORTED) as u64;
-                return s.current.root.0;
+                match userspace::call(s, f) {
+                    Ok(Some(result)) => f.rax = result as u64,
+                    Err(e) => f.rax = (-e) as u64,
+                    Ok(None) => {
+                        f.rip -= 2;
+                        parked = true;
+                    }
+                }
+                if !parked {
+                    return s.current.root.0;
+                }
             }
         },
         other => {
@@ -294,11 +347,17 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                 f.rip,
                 f.cs
             );
-            if other != 14 || f.cs & 3 != 3 || s.current.id != 5 || f.error & 7 != 7 {
+            if f.cs & 3 != 3
+                || (s.current.id < 6 && (other != 14 || s.current.id != 5 || f.error & 7 != 7))
+            {
                 crate::platform::abort()
             }
             exited = true;
-            s.faulted = true;
+            if s.current.id == 5 {
+                s.faulted = true;
+            } else {
+                userspace::finish(s, 128 + other as i64);
+            }
         }
     }
     if !exited {
@@ -307,7 +366,30 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             *s.current.context.get() = *f;
             *s.current.fp.get() = *fp;
         };
-        s.queue.insert(s.current.clone());
+        if !parked {
+            s.queue.insert(s.current.clone());
+        }
+    }
+    if s.current.id < 6 && s.exited == 4 && s.faulted && s.queue.is_empty() {
+        assert!(s.switches >= 2 && s.ticks >= 3);
+        crate::warn!(
+            "PASS native x86-64: ring3, address spaces, timer preemption, syscalls ({} switches)",
+            s.switches
+        );
+        crate::console::init();
+        s.queue.insert(thread(
+            s.image,
+            6,
+            userspace::program(b"/bin/init"),
+            b"/bin/init\0console=direct",
+            alloc::vec![Object::Console],
+        ));
+    }
+    userspace::wake(s);
+    while s.queue.is_empty() && !s.parked.is_empty() {
+        crate::console::idle(s.parked.iter().any(|t| userspace::has_deadline(t)));
+        s.ticks += NESTED_TICKS.swap(0, Ordering::Relaxed);
+        userspace::wake(s);
     }
     if let Some(next) = s.queue.pop_front() {
         if next.id != s.current.id {
@@ -318,15 +400,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             *f = *next.context.get();
             *fp = *next.fp.get();
         }
+        if exited {
+            s.retired = Some(s.current.clone());
+        }
         s.current = next;
         s.current.root.0
     } else {
-        assert!(s.switches >= 2 && s.exited == 4 && s.faulted && s.ticks >= 3);
-        crate::warn!(
-            "PASS native x86-64: ring3, address spaces, timer preemption, syscalls ({} switches)",
-            s.switches
-        );
-        crate::console::shell()
+        crate::platform::abort()
     }
 }
 global_asm!(include_str!("traps.S"),nop=const vibe_abi::sys::NOP,clock=const vibe_abi::sys::CLOCK_GET,exit=const vibe_abi::sys::PROCESS_EXIT);

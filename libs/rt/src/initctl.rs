@@ -6,9 +6,10 @@
 //! init creates one channel, the *connector*, and keeps its read end. Holding a write end
 //! is the whole authority: a duplicate with exactly [`CAP_RIGHTS`] (`TRANSFER | WRITE |
 //! WAIT`: no `READ`, so a holder cannot see other clients' connections, no `DUPLICATE`)
-//! goes to the desktop session (the compositor, which passes it on only to `apps.conf`
-//! entries flagged `services`, i.e. Settings) and, in test boots, to `/bin/tests`. sshd, the
-//! programs it starts, the console shell and every other app never get one.
+//! goes to the local console shell and, in test boots, to `/bin/tests`. The desktop
+//! session holds a duplicable copy and grants reduced handles to Settings and Terminal.
+//! Terminal passes its handle to the default interactive shell. SSH sessions and
+//! arbitrary child commands do not inherit it.
 //!
 //! What it does *not* protect: any program can write `/data/etc/sshd.conf` and
 //! `/data/etc/ssh/authorized_keys` (vibeOS has no permission bits yet), and such a change
@@ -29,7 +30,7 @@
 //!   sees `PEER_CLOSED`, or no snapshot within a moment (callers choose the deadline; the
 //!   Settings page uses 2 s in its event loop), is not managed here (init full, or no init
 //!   service at all).
-//! * Client → init: one byte, the operation ([`RELOAD_SSHD`]). Each operation names what it
+//! * Client → init: one byte for start, stop, restart or settings reload. Each operation names what it
 //!   does, so a later service never changes the meaning of an existing one. Unknown
 //!   operations are ignored; other messages count against the client.
 //! * init → client: [`SshdState`] ([`STATE_LEN`] bytes), a full snapshot: the latest one
@@ -60,6 +61,9 @@ pub const CAP_RIGHTS: u32 = rights::TRANSFER | rights::WRITE | rights::WAIT;
 /// Client → init: re-read `/data/etc/sshd.conf` and the boot argument now: stop sshd if it
 /// runs (ending its sessions) and start it again; it exits at once when disabled.
 pub const RELOAD_SSHD: u8 = 1;
+pub const START_SSHD: u8 = 2;
+pub const STOP_SSHD: u8 = 3;
+pub const RESTART_SSHD: u8 = 4;
 
 /// Where the SSH server is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -72,7 +76,7 @@ pub enum Phase {
     Starting = 1,
     /// Listening on [`SshdState::port`] (0: running, port not reported).
     Running = 2,
-    /// Being stopped to apply new settings; it starts again right after.
+    /// Stopping after a stop, restart or settings reload request.
     Stopping = 3,
     /// Refused to start ([`SshdState::reason`]): bad settings (exit 2) or no entropy source,
     /// host key or port (exit 3). Not restarted.
@@ -434,6 +438,18 @@ impl Client {
     /// Asks init to apply the SSH server's settings now ([`RELOAD_SSHD`]).
     pub fn reload_sshd(&self) -> Result<()> {
         self.ch.write(&[RELOAD_SSHD], &mut Vec::new())
+    }
+
+    pub fn restart_sshd(&self) -> Result<()> {
+        self.ch.write(&[RESTART_SSHD], &mut Vec::new())
+    }
+
+    pub fn start_sshd(&self) -> Result<()> {
+        self.ch.write(&[START_SSHD], &mut Vec::new())
+    }
+
+    pub fn stop_sshd(&self) -> Result<()> {
+        self.ch.write(&[STOP_SSHD], &mut Vec::new())
     }
 
     /// The raw channel (tests send malformed messages through it).

@@ -40,7 +40,7 @@ extern "efiapi" fn efi_main(image: crate::efi::Handle, st: *mut crate::efi::Syst
         }
         let base = (*(loaded as *const LoadedImage)).image_base as usize;
         let mut arena = u32::MAX as u64;
-        let pages = 4096;
+        let pages = 8192;
         if (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, 2, pages, &mut arena) != SUCCESS {
             return OUT_OF_RESOURCES;
         }

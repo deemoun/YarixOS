@@ -13,7 +13,7 @@ use crate::Shell;
 /// Every builtin (for Tab completion; `run` is a prefix, not a command).
 pub const NAMES: &[&str] = &[
     "cat", "cd", "clear", "cp", "date", "df", "echo", "exit", "export", "help", "history", "jobs",
-    "kill", "ls", "mem", "mkdir", "mv", "poweroff", "shutdown", "ps", "pwd", "reboot", "rm",
+    "kill", "ls", "mem", "svc", "mkdir", "mv", "poweroff", "shutdown", "ps", "pwd", "reboot", "rm",
     "rmdir", "run", "shift", "stat", "sync", "threads", "touch", "uname", "unset", "uptime",
     "write", ":", ".", "[", "break", "continue", "false", "local", "printf", "read", "return",
     "set", "source", "test", "true", "wait", "basename", "command", "dirname", "mktemp", "seq",
@@ -71,6 +71,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "the same (also for a name a builtin has)",
     ),
     ("", "jobs, kill <pid>", "list / stop background jobs"),
+    ("", "svc [list | status | start|stop|restart sshd]", "inspect and control services managed by init"),
     ("System", "ps, threads", "processes, threads"),
     ("", "mem, uptime", "memory and CPU use; time since boot"),
     ("", "uname [-a], date", "system name; date and time"),

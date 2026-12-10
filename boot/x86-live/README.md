@@ -108,17 +108,21 @@ It uses GOP for drawing and waits on input events and a one-shot timer.
 About is an in-process window. Full app launching, filesystem access, the
 ARM64 kernel and userspace, networking and Bluetooth are outside this build.
 
-## Native kernel preview
+## Native x86-64 userspace
 
 Build with `./build-x86.sh --native --both`. The ISO, raw GPT image and EFI
-executable are in `target/x86-native/`. Start the serial diagnostic console
-with `./run-x86.sh --native --no-build` (UEFI) or add `--bios`. Type `status`
-or `help` at the prompt. QEMU exits with Ctrl-A followed by X.
+executable are in `target/x86-native/`. Run `./run-x86.sh --native --no-build`
+for UEFI, or add `--bios`. The native shell uses COM1 (115200 8N1). In QEMU
+the terminal is connected automatically. Press Ctrl-A then X to quit QEMU.
 
-This single-CPU target leaves firmware, starts the PC timer, runs isolated
-ring-3 workloads, and loads the ordinary YarixOS true and false ELF programs.
-The automated boot test also checks fault containment and sends a console
-command. Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat
-with `--bios`. The graphical live desktop still uses the default x86-live
-target. Native init, the userspace shell, compositor, and device services
-require further porting. Output uses debugcon for boot and COM1 for commands.
+The native kernel starts the shared YarixOS init and shell from a read-only
+system image. Try `ls /bin`, `echo $((6*7))`, or `/bin/false; echo $?`.
+Type `svc` to see managed services. Init handles start, stop and restart
+requests. For example, run `svc start sshd` and then `svc status sshd`.
+The native image currently has no entropy or network driver. SSH startup
+reports the missing entropy source and keeps remote login closed.
+
+Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
+`--bios`. The tests enter commands through the serial port. The graphical
+desktop continues to use the default x86-live build. Native graphics,
+persistent storage, and networking are still pending.

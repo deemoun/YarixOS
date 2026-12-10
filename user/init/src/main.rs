@@ -36,7 +36,8 @@
 //!
 //! **Service control** (`vibe_rt::initctl`): init owns a capability channel. The session gets
 //! a write-only duplicate it may duplicate again (the compositor hands one to apps flagged
-//! `services` in `apps.conf`: Settings), the test suite gets one, nothing else does. Through
+//! `services` in `apps.conf`: Settings and Terminal). Init also grants reduced handles to
+//! the local console shell and the test suite. Through
 //! it a client learns the server's state as it changes and asks init to apply the settings
 //! now (`RELOAD_SSHD`: stop, start again, backoff reset). init never blocks on a client and
 //! bounds the work each one can cause per wake-up (see the manager's docs).
@@ -400,6 +401,9 @@ fn main() {
         Some(c) if vibe_rt::fs::stat("/bin/sh").is_ok() => {
             let out = c.duplicate(rights::SAME);
             let mut cmd = Command::new("/bin/sh").handle(c);
+            if value(&args, "console") == Some("direct") {
+                cmd = cmd.arg("--direct-console").env("TERM", "dumb");
+            }
             if let Ok(o) = out {
                 cmd = cmd.handle(o);
             }
@@ -410,6 +414,9 @@ fn main() {
                 .and_then(|r| r.duplicate(CONSOLE_ROOT_RIGHTS).ok())
             {
                 cmd = cmd.handle(r);
+            }
+            if let Some(cap) = sshd.as_ref().and_then(|m| m.capability(0).ok()) {
+                cmd = cmd.handle(cap);
             }
             cmd.spawn().ok()
         }

@@ -1,0 +1,124 @@
+//! Single-CPU channel endpoints. Queue access happens with interrupts masked.
+use super::userspace::Object;
+use alloc::{
+    collections::VecDeque,
+    rc::{Rc, Weak},
+    vec::Vec,
+};
+use core::{
+    cell::RefCell,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+static CHARGED: AtomicUsize = AtomicUsize::new(0);
+const QUEUE_BUDGET: usize = 1 << 20;
+struct Message(Vec<u8>, Vec<Object>);
+impl Message {
+    fn charge(&self) -> usize {
+        64 + self.0.len() + self.1.len() * size_of::<Object>()
+    }
+}
+impl Drop for Message {
+    fn drop(&mut self) {
+        CHARGED.fetch_sub(self.charge(), Ordering::Relaxed);
+    }
+}
+use vibe_abi::{limits, signals};
+
+type Queue = RefCell<VecDeque<Message>>;
+#[derive(Clone)]
+pub(super) struct Endpoint {
+    inbox: Rc<Queue>,
+    peer: Weak<Queue>,
+    pub rights: u32,
+}
+impl Endpoint {
+    pub fn pair() -> (Self, Self) {
+        use vibe_abi::rights;
+        let inbox = Rc::new(Queue::default());
+        let other = Rc::new(Queue::default());
+        let rights = rights::BASIC | rights::READ | rights::WRITE;
+        (
+            Self {
+                peer: Rc::downgrade(&other),
+                inbox: inbox.clone(),
+                rights,
+            },
+            Self {
+                peer: Rc::downgrade(&inbox),
+                inbox: other,
+                rights,
+            },
+        )
+    }
+    pub fn related(&self, b: &Self) -> bool {
+        Rc::ptr_eq(&self.inbox, &b.inbox) || self.peer.ptr_eq(&Rc::downgrade(&b.inbox))
+    }
+    pub fn signals(&self) -> u32 {
+        let mut s = if self.inbox.borrow().is_empty() {
+            0
+        } else {
+            signals::READABLE
+        };
+        if let Some(p) = self.peer.upgrade() {
+            if p.borrow().len() < limits::CHANNEL_QUEUE_MAX {
+                s |= signals::WRITABLE;
+            }
+        } else {
+            s |= signals::PEER_CLOSED;
+        }
+        s
+    }
+    pub fn send(&self, data: Vec<u8>, objects: Vec<Object>) -> Result<(), i64> {
+        use vibe_abi::err;
+        let other = self.peer.upgrade().ok_or(err::PEER_CLOSED)?;
+        // A transferred endpoint owns its inbox. Refuse ownership cycles across
+        // multiple channel pairs as well as direct self-transfers.
+        let mut pending: Vec<_> = objects
+            .iter()
+            .filter_map(|obj| match obj {
+                Object::Channel(ch) => Some(ch.inbox.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut visited = alloc::collections::BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            if Rc::ptr_eq(&node, &other) {
+                return Err(err::INVALID);
+            }
+            if visited.insert(Rc::as_ptr(&node)) {
+                for msg in node.borrow().iter() {
+                    for handle in &msg.1 {
+                        if let Object::Channel(ch) = handle {
+                            pending.push(ch.inbox.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let mut q = other.borrow_mut();
+        if q.len() >= limits::CHANNEL_QUEUE_MAX {
+            return Err(err::SHOULD_WAIT);
+        }
+        if q.iter().map(|m| m.0.len()).sum::<usize>() + data.len() > 65536 {
+            return Err(err::LIMIT);
+        }
+        let charge = 64 + data.len() + objects.len() * size_of::<Object>();
+        if CHARGED.load(Ordering::Relaxed) + charge > QUEUE_BUDGET {
+            return Err(err::LIMIT);
+        }
+        CHARGED.fetch_add(charge, Ordering::Relaxed);
+        q.push_back(Message(data, objects));
+        Ok(())
+    }
+    pub fn front<T>(&self, f: impl FnOnce(&[u8], &[Object]) -> Result<T, i64>) -> Result<T, i64> {
+        let mut q = self.inbox.borrow_mut();
+        let Message(data, handles) = q.front().ok_or(if self.peer.strong_count() == 0 {
+            vibe_abi::err::PEER_CLOSED
+        } else {
+            vibe_abi::err::SHOULD_WAIT
+        })?;
+        let r = f(data, handles)?;
+        q.pop_front();
+        Ok(r)
+    }
+}

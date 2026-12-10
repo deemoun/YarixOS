@@ -111,3 +111,8 @@ pub mod vmo;
 pub use error::{Error, Result};
 pub use handle::{AsHandle, Handle};
 pub use vibe_abi as abi;
+
+// The hosted ELF target supplies core offline. Its compiler-generated calls
+// require the System V memory primitives even when linked without libc.
+#[cfg(all(yarix_freestanding, target_os = "linux", target_arch = "x86_64"))]
+core::arch::global_asm!(include_str!("elf64_memory.S"));

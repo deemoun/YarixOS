@@ -39,6 +39,15 @@ serial_irq:
  iretq
 .globl legacy_irq
 legacy_irq:
+ test byte ptr [rsp+8],3
+ jnz 5f
+ inc qword ptr [rip+NESTED_TICKS]
+ push rax
+ mov al,0x20
+ out 0x20,al
+ pop rax
+ iretq
+5:
  push 0
  push 32
  jmp capture

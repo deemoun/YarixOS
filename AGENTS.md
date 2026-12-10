@@ -178,7 +178,10 @@ in kernel/src/arch/x86_64 and shares the ELF header validator, buddy allocator,
 boot information and fair run queue. Keep the standalone x64 live desktop independent.
 Build native media with `./build-x86.sh --native --both`. Verify both firmware
 paths with `python3 xtask/tests/x86_live.py --native --no-build` and `--bios`.
-After the userspace boot checks, COM1 provides a diagnostic prompt.
+After the boot checks, the native kernel runs the shared /bin/init as PID 1.
+Init launches the shared /bin/sh on COM1 with console=direct. The read-only
+system image uses the standard Yarix image format. Exercise process spawn,
+wait, directory listing and service control in the native QEMU media tests.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
 context switch mechanics under `kernel/src/arch/<target_arch>/`.
@@ -353,6 +356,17 @@ on the current rendered page when clicked. HTML form controls come from the same
 formatter. Fetch, redirects, complete body reads and rendering finish before a
 navigation or submission returns. Test desktop and web flows, including delayed
 HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.py`.
+
+## Service control
+
+Init owns service supervision. The `svc` shell builtin uses initctl from the
+local serial shell and the desktop Terminal. `svc` or `svc list` lists
+managed services. `svc status init` checks that the supervisor responds.
+`svc status sshd` shows the SSH server state and any startup failure. `svc start sshd`,
+`svc stop sshd` and `svc restart sshd` submit runtime requests. Explicit
+sshd boot arguments take precedence. Settings controls persistent remote
+login preferences and its Apply operation reloads them. The shell never
+passes its service capability to arbitrary commands or SSH sessions.
 
 ## Command line
 
@@ -583,7 +597,8 @@ HTTP responses and URL-encoded GET/POST, with `python3 xtask/tests/yarixscript.p
   **Service control** (`vibe_rt::initctl`, init's side `initctl::manager`): init runs sshd inside its one wait
   set and owns a capability channel; holding a write-only duplicate (rights exactly `TRANSFER|WRITE|WAIT`) is
   the authority. The session gets one it may duplicate (the compositor hands it to `services` apps only), test
-  boots give one to `/bin/tests`; sshd, its children, the console shell and other apps never get one. A client
+  boots give one to `/bin/tests`. The local console shell and the default desktop Terminal
+  shell receive reduced copies. SSH sessions and arbitrary commands do not inherit them. A client
   connects (`CONNECT_MAGIC` + its channel end), receives a state snapshot (`SshdState`: phase, port, open
   sessions, refusal reason as a code, the `sshd=` override) at once and after every change (coalesced per
   client: what waits is bounded by the channel's queue, the newest last), and sends `RELOAD_SSHD` (stop, start

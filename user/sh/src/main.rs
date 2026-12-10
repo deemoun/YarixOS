@@ -44,14 +44,14 @@
 //! pipeline or in the background a builtin runs as `sh --builtin <name> <args>`, a process
 //! of its own (so `cd` there changes nothing, as in a POSIX subshell).
 
-#![cfg_attr(target_os = "none", no_std)]
-#![cfg_attr(target_os = "none", no_main)]
+#![cfg_attr(any(target_os = "none", yarix_freestanding), no_std)]
+#![cfg_attr(any(target_os = "none", yarix_freestanding), no_main)]
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 extern crate alloc;
 
 /// Formatted output to the shell's (or the running builtin's) output.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 macro_rules! out {
     ($sh:expr, $($arg:tt)*) => {{
         let _ = core::fmt::Write::write_fmt(&mut $sh.out, format_args!($($arg)*));
@@ -61,7 +61,7 @@ macro_rules! out {
 
 /// A message (an error, a warning, a `set -x` trace) to the error stream of what runs in the
 /// shell, which is its output unless redirected apart.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 macro_rules! eout {
     ($sh:expr, $($arg:tt)*) => {{
         let _ = core::fmt::Write::write_fmt($sh.eout(), format_args!($($arg)*));
@@ -70,45 +70,45 @@ macro_rules! eout {
 }
 
 /// An error message from a builtin: printed like [`eout!`], and the builtin's status is 1.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 macro_rules! err {
     ($sh:expr, $($arg:tt)*) => {{ $sh.failed = true; eout!($sh, $($arg)*) }};
 }
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod builtins;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod compound;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod console;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod exec;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod files;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod input;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod lang;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod out;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod shell;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod term;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod tools;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod vars;
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 use shell::Shell;
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 vibe_rt::entry!(shell::main);
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 const DEFAULT_USER: &str = "yarix";
 
 /// Host builds (`cargo test -p sh`) only exercise the library.
-#[cfg(not(target_os = "none"))]
+#[cfg(not(any(target_os = "none", yarix_freestanding)))]
 fn main() {}

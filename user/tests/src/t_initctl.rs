@@ -43,6 +43,10 @@ pub static TESTS: &[Test] = &[
         f: start_that_hangs_settles,
     },
     Test {
+        name: "initctl::manual_stop_and_start",
+        f: manual_stop_and_start,
+    },
+    Test {
         name: "initctl::reload_during_stop_starts_once",
         f: reload_during_stop_starts_once,
     },
@@ -435,6 +439,28 @@ fn start_that_hangs_settles() {
         check!(m.starts() == 2, "{mode}: {} starts", m.starts());
         m.shutdown();
     }
+}
+
+fn manual_stop_and_start() {
+    let mut m = Manager::new(fake(&["ready", "2201"])).unwrap();
+    let c = Client::connect(&m.capability(0).unwrap()).unwrap();
+    c.start_sshd().unwrap();
+    pump(&mut m, Duration::from_secs(5), |m| {
+        m.state().phase == Phase::Running
+    });
+    c.start_sshd().unwrap();
+    c.stop_sshd().unwrap();
+    pump(&mut m, Duration::from_secs(5), |m| {
+        m.state().phase == Phase::Off
+    });
+    check_eq!(m.starts(), 1);
+    c.stop_sshd().unwrap();
+    c.start_sshd().unwrap();
+    pump(&mut m, Duration::from_secs(5), |m| {
+        m.state().phase == Phase::Running
+    });
+    check_eq!(m.starts(), 2);
+    m.shutdown();
 }
 
 /// Reloads during a stop: one start follows the stop, not two; also when the settings now

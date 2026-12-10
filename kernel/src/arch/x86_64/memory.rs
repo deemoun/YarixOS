@@ -66,12 +66,33 @@ pub fn pages(order: usize) -> usize {
 pub const WRITE: u64 = 2;
 pub const USER: u64 = 4;
 pub const NX: u64 = 1 << 63;
-pub struct Root(pub usize);
+pub fn available() -> usize {
+    FRAMES.access(|b| b.as_ref().unwrap().free_count())
+}
+fn release(frame: usize) {
+    FRAMES.access(|b| b.as_mut().unwrap().free(frame >> 12, 0));
+}
+pub struct FramePage(pub usize);
+impl Drop for FramePage {
+    fn drop(&mut self) {
+        release(self.0);
+    }
+}
+pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>);
 impl Root {
     pub fn new() -> Self {
-        Self(pages(0))
+        {
+            let page = pages(0);
+            Self(page, core::cell::RefCell::new(alloc::vec![FramePage(page)]))
+        }
     }
     pub fn map(&self, va: usize, pa: usize, flags: u64) {
+        if flags & USER != 0 {
+            self.1.borrow_mut().push(FramePage(pa));
+        }
+        self.map_borrowed(va, pa, flags);
+    }
+    pub fn map_borrowed(&self, va: usize, pa: usize, flags: u64) {
         assert_eq!((va | pa) & 4095, 0);
         let mut page = self.0;
         for shift in [39, 30, 21, 12] {
@@ -83,7 +104,9 @@ impl Root {
                 return;
             }
             if *e == 0 {
-                *e = pages(0) as u64 | WRITE | 1
+                let table = pages(0);
+                self.1.borrow_mut().push(FramePage(table));
+                *e = table as u64 | WRITE | 1
             }
             *e |= flags & USER;
             page = (*e & 0x000f_ffff_ffff_f000) as usize;
@@ -101,6 +124,9 @@ impl Root {
             let u32at = |p: usize| core::ptr::read_unaligned(p as *const u32) as usize;
             let pe = image + u32at(image + 60);
             assert_eq!(u32at(pe), 0x4550);
+            for offset in (0..u32at(pe + 84)).step_by(4096) {
+                root.map(image + offset, image + offset, NX);
+            }
             let sections = pe + 24 + u16at(pe + 20);
             for i in 0..u16at(pe + 6) {
                 let h = sections + 40 * i;
@@ -118,5 +144,72 @@ impl Root {
             }
         }
         root
+    }
+}
+
+impl Root {
+    /// Translate a userspace address through this process's four-level tables.
+    fn user_byte(&self, va: usize, writable: bool) -> Result<usize, i64> {
+        if va >= 1 << 47 {
+            return Err(vibe_abi::err::FAULT);
+        }
+        let mut table = self.0;
+        for shift in [39, 30, 21, 12] {
+            // SAFETY: all present intermediate tables are owned, identity-mapped frames.
+            let entry = unsafe { *((table as *const u64).add((va >> shift) & 511)) };
+            if entry & (USER | 1) != USER | 1 || writable && entry & WRITE == 0 {
+                return Err(vibe_abi::err::FAULT);
+            }
+            table = (entry & 0x000f_ffff_ffff_f000) as usize;
+        }
+        Ok(table + (va & 4095))
+    }
+
+    pub fn copy_in(&self, va: usize, out: &mut [u8]) -> Result<(), i64> {
+        let mut n = 0;
+        while n < out.len() {
+            let pa = self.user_byte(va.checked_add(n).ok_or(vibe_abi::err::FAULT)?, false)?;
+            let count = (4096 - (pa & 4095)).min(out.len() - n);
+            // SAFETY: translated readable frame and disjoint bounded kernel buffer.
+            unsafe {
+                core::ptr::copy_nonoverlapping(pa as *const u8, out.as_mut_ptr().add(n), count);
+            }
+            n += count;
+        }
+        Ok(())
+    }
+
+    pub fn copy_out(&self, va: usize, data: &[u8]) -> Result<(), i64> {
+        let mut n = 0;
+        while n < data.len() {
+            let pa = self.user_byte(va.checked_add(n).ok_or(vibe_abi::err::FAULT)?, true)?;
+            let count = (4096 - (pa & 4095)).min(data.len() - n);
+            // SAFETY: translated writable user frame and disjoint bounded kernel buffer.
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.as_ptr().add(n), pa as *mut u8, count);
+            }
+            n += count;
+        }
+        Ok(())
+    }
+}
+
+impl Root {
+    pub fn unmap_user(&self, va: usize) {
+        let mut table = self.0;
+        for shift in [39, 30, 21, 12] {
+            // SAFETY: this exclusively owned address space has a present mapping here.
+            let e = unsafe { &mut *((table as *mut u64).add((va >> shift) & 511)) };
+            assert_ne!(*e & USER, 0);
+            if shift == 12 {
+                *e = 0;
+                // SAFETY: invalidates the removed user mapping on the only active CPU.
+                unsafe {
+                    core::arch::asm!("invlpg [{}]",in(reg)va,options(nostack));
+                }
+                return;
+            }
+            table = (*e & 0x000f_ffff_ffff_f000) as usize;
+        }
     }
 }

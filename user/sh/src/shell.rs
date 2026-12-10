@@ -61,6 +61,7 @@ pub struct Shell {
     /// Command substitutions being collected, innermost last.
     pub sinks: Vec<Sink>,
     pub root: Option<Handle>,
+    services: Option<Handle>,
     pub jobs: Vec<Job>,
     /// `$!`.
     pub last_job: Option<u64>,
@@ -167,16 +168,18 @@ pub fn main() -> i32 {
     };
     let root = process::take_startup_handle_of_type(obj::RESOURCE);
     let args: Vec<&str> = process::args().skip(1).collect();
+    let services = vibe_rt::initctl::take_startup();
     let ctl = Control::from_startup();
     let on_console = input
         .handle()
         .info()
         .is_ok_and(|i| i.obj_type == obj::CONSOLE);
     if args.is_empty() && ctl.is_none() && on_console {
-        return crate::console::relay(input, out, root);
+        return crate::console::relay(input, out, root, services);
     }
     let mode = match args.first() {
         None => Mode::Interactive,
+        Some(&"--direct-console") if on_console && args.len() == 1 => Mode::Interactive,
         Some(&"--builtin") => Mode::Stage,
         Some(_) => Mode::Script,
     };
@@ -200,6 +203,7 @@ pub fn main() -> i32 {
             }),
         sinks: Vec::new(),
         root,
+        services,
         jobs: Vec::new(),
         last_job: None,
         term: term::Term::new(ctl, mode),
@@ -344,6 +348,7 @@ impl Shell {
     /// Process and system builtins; `false` if `cmd` is not one.
     pub fn proc_builtin(&mut self, cmd: &str, args: &[&str]) -> bool {
         match cmd {
+            "svc" => self.services(args),
             "ps" => self.ps(),
             "threads" => self.threads(),
             "mem" => self.mem(),
@@ -377,6 +382,77 @@ impl Shell {
             _ => return false,
         }
         true
+    }
+
+    fn services(&mut self, args: &[&str]) {
+        use vibe_rt::initctl::Client;
+        use vibe_rt::time::{Duration, Instant};
+        let op = match args {
+            [] | ["list"] | ["status"] | ["status", "sshd"] => "status",
+            ["status", "init"] => "init",
+            [op @ ("start" | "stop" | "restart"), "sshd"] => *op,
+            _ => {
+                err!(
+                    self,
+                    "usage: svc [list | status [init|sshd] | start|stop|restart sshd]\n"
+                );
+                return;
+            }
+        };
+        let Some(cap) = self.services.as_ref() else {
+            err!(self, "svc: service control unavailable in this shell\n");
+            return;
+        };
+        let result = Client::connect(cap).and_then(|client| {
+            let state = client.next(Some(Instant::after(Duration::from_secs(3))))?;
+            match op {
+                "init" => {
+                    out!(self, "init  Running  service manager responding\n");
+                    return Ok(());
+                }
+                "start" => client.start_sshd()?,
+                "stop" => client.stop_sshd()?,
+                "restart" => client.restart_sshd()?,
+                _ => {
+                    out!(
+                        self,
+                        "sshd  {:?}  port={}  connections={}  restarts={}\n",
+                        state.phase,
+                        state.port,
+                        state.conns,
+                        state.restarts
+                    );
+                    if state.phase == vibe_rt::initctl::Phase::Failed {
+                        use vibe_rt::initctl::reason;
+                        let why = match state.reason {
+                            reason::NO_ENTROPY => "no entropy source",
+                            reason::PORT_IN_USE => "port in use",
+                            reason::CONF_LINE => "invalid configuration line",
+                            reason::CONF_UNREADABLE => "configuration unreadable",
+                            reason::BOOT_ARG => "invalid boot argument",
+                            reason::HOST_KEY_WRITE => "cannot save host key",
+                            reason::HOST_KEY_UNREADABLE => "cannot read host key",
+                            reason::HOST_KEY_CORRUPT => "invalid host key",
+                            reason::LISTEN_FAILED => "cannot listen",
+                            _ => "service refused startup",
+                        };
+                        out!(
+                            self,
+                            "  {} (detail {}, exit {})\n",
+                            why,
+                            state.reason_arg,
+                            state.exit_code
+                        );
+                    }
+                    return Ok(());
+                }
+            }
+            out!(self, "sshd: {} requested\n", op);
+            Ok(())
+        });
+        if let Err(e) = result {
+            err!(self, "svc: {}\n", e);
+        }
     }
 
     fn ps(&mut self) {

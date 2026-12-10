@@ -112,6 +112,8 @@ pub struct Manager {
     restarts: u32,
     started: Instant,
     restart_at: Option<Instant>,
+    stopped: bool,
+    manual_start: bool,
     reload: bool,
     pending_reload: bool,
     starts: u32,
@@ -144,6 +146,8 @@ impl Manager {
             restarts: 0,
             started: Instant::now(),
             restart_at: None,
+            stopped: false,
+            manual_start: false,
             reload: false,
             pending_reload: false,
             starts: 0,
@@ -312,6 +316,9 @@ impl Manager {
         if let Some((mine, theirs)) = status {
             cmd = cmd.arg("--report").handle(theirs);
             status_mine = Some(mine);
+        }
+        if self.manual_start && self.program.boot.is_none() {
+            cmd = cmd.arg("--boot").arg("on");
         }
         if let Some(v) = &self.program.boot {
             cmd = cmd.arg("--boot").arg(v);
@@ -502,6 +509,12 @@ impl Manager {
         self.state.port = 0;
         self.state.conns = 0;
         self.state.host_key = None;
+        if self.stopped {
+            self.state.phase = Phase::Off;
+            self.state.reason = reason::NONE;
+            self.state.reason_arg = 0;
+            return;
+        }
         if r.killing {
             // This start reads the settings as they are now: it is the reload asked during
             // the stop too.
@@ -560,8 +573,21 @@ impl Manager {
                 match c.ch.read(&mut self.buf, &mut self.handles) {
                     Ok(()) => {
                         if self.buf.len() == 1 && self.handles.is_empty() {
-                            if self.buf[0] == RELOAD_SSHD {
-                                self.reload = true;
+                            match self.buf[0] {
+                                RELOAD_SSHD | super::RESTART_SSHD => {
+                                    self.manual_start = self.buf[0] == super::RESTART_SSHD;
+                                    self.stopped = false;
+                                    self.reload = true;
+                                }
+                                super::START_SSHD => {
+                                    self.manual_start = true;
+                                    self.stopped = false;
+                                    if self.run.is_none() {
+                                        self.reload = true;
+                                    }
+                                }
+                                super::STOP_SSHD => self.stop(),
+                                _ => {}
                             }
                             // Unknown operations are ignored (a newer client).
                         } else {
@@ -592,6 +618,25 @@ impl Manager {
             }
         }
         self.buf = Vec::new();
+    }
+
+    fn stop(&mut self) {
+        self.manual_start = false;
+        self.stopped = true;
+        self.reload = false;
+        self.pending_reload = false;
+        self.restart_at = None;
+        self.state.retry_secs = 0;
+        if let Some(r) = &mut self.run {
+            if r.killing || r.proc.kill().is_ok() {
+                r.killing = true;
+                self.state.phase = Phase::Stopping;
+            }
+        } else {
+            self.state.phase = Phase::Off;
+            self.state.reason = reason::NONE;
+            self.state.reason_arg = 0;
+        }
     }
 
     fn apply_reload(&mut self) {

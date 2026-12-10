@@ -28,15 +28,21 @@ const SIZE: WinSize = WinSize {
     height_px: 0,
 };
 
-pub fn relay(mut console: Stream, mut out: Stream, root: Option<Handle>) -> i32 {
+pub fn relay(
+    mut console: Stream,
+    mut out: Stream,
+    root: Option<Handle>,
+    services: Option<Handle>,
+) -> i32 {
     let cmd = Command::new("/bin/sh").env("TERM", "dumb");
-    let mut s = match Session::spawn_with(cmd, Some(SIZE), root.into_iter().collect()) {
-        Ok(s) => s,
-        Err(e) => {
-            vibe_rt::println!("sh: cannot start the console shell: {}", e);
-            return 2;
-        }
-    };
+    let mut s =
+        match Session::spawn_with(cmd, Some(SIZE), root.into_iter().chain(services).collect()) {
+            Ok(s) => s,
+            Err(e) => {
+                vibe_rt::println!("sh: cannot start the console shell: {}", e);
+                return 2;
+            }
+        };
     let mut buf = [0u8; 512];
     let mut input_open = true;
     let mut items: Vec<WaitItem> = Vec::with_capacity(5);

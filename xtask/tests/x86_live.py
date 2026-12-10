@@ -66,24 +66,42 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(subprocess.call(args + ["-serial", "mon:stdio"]))
         serial = Path(tmp) / "serial.log"
         args.extend(["-serial", "stdio", "-monitor", "none"])
-        sent = False
+        checks = [
+            (b"echo $((6*7))", b"\n42\n"),
+            (b"ls /bin", b"sshd"),
+            (b"/bin/false; echo exit=$?", b"\nexit=1\n"),
+            (b"svc status init", b"service manager responding"),
+            (b"svc status sshd", b"sshd  Off"),
+            (b"svc start sshd", b"sshd: start requested"),
+            (b"svc status", b"no entropy source"),
+            (b"svc stop sshd", b"sshd: stop requested"),
+            (b"svc status", b"sshd  Off"),
+        ]
+        step, offset, sent = 0, 0, False
         with serial.open("wb") as output, subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output) as vm:
             try:
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline and vm.poll() is None:
                     log = report.read_text() if report.exists() else ""
                     console = serial.read_bytes()
-                    if not sent and b"yarix> " in console:
-                        vm.stdin.write(b"status\r")
-                        vm.stdin.flush()
-                        sent = True
-                    if "PASS native x86-64:" in log and b"ring-3 boot checks passed" in console:
+                    response = console[offset:].replace(b"\r", b"")
+                    if b"yarix:/$ " in response:
+                        if sent:
+                            assert checks[step][1] in response, (checks[step], response)
+                            step += 1
+                        if step < len(checks):
+                            offset = len(console)
+                            vm.stdin.write(checks[step][0] + b"\r")
+                            vm.stdin.flush()
+                            sent = True
+                    if step == len(checks) and "PASS native x86-64:" in log:
                         print(log, end="")
+                        assert b"init: pid 1," in console
                         for marker in ("ACPI MADT=true", "process 3 exit 0", "process 4 exit 1", "exception 14 error=0x7"):
                             assert marker in log, marker
                         raise SystemExit(0)
                     time.sleep(0.1)
-                raise SystemExit("Native boot failed\n" + report.read_text())
+                raise SystemExit("Native boot failed\n" + report.read_text() + serial.read_text(errors="replace"))
             finally:
                 vm.terminate()
     if options.interactive:

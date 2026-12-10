@@ -700,7 +700,11 @@ fn main() -> i32 {
     } else {
         vibe_rt::secret::take_for_launch()
     };
-    let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), extra.into_iter().collect()) {
+    let mut grants: Vec<_> = extra.into_iter().collect();
+    if args.is_empty() {
+        grants.extend(vibe_rt::initctl::take_startup());
+    }
+    let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), grants) {
         Ok(s) => s,
         Err(e) => {
             println!("terminal: cannot start {}: {}", path, e);

@@ -32,6 +32,7 @@ mod efi;
 #[cfg(target_os = "windows")]
 #[path = "../../../../boot/x86-live/src/freestanding.rs"]
 mod freestanding;
+mod image;
 mod memory;
 mod platform;
 mod tasks;
@@ -76,5 +77,6 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
         )
     }
     memory::init(info);
+    crate::image::mount();
     tasks::boot(image)
 }
