@@ -76,6 +76,7 @@ impl Firmware {
             80 => Input::Key(2, 0),
             77 => Input::Key(3, 0),
             75 => Input::Key(4, 0),
+            61..=64 => Input::Key(key as u16 - 48, 0),
             59 => Input::Key(11, 0),
             60 => Input::Key(12, 0),
             68 => Input::Key(20, 0),
@@ -127,4 +128,43 @@ extern "efiapi" fn efi_main(fb: usize) -> ! {
         });
     }
     abort()
+}
+
+impl Firmware {
+    pub fn devices(&self, list: &mut crate::inspector::Inventory) {
+        fn read(addr: u32) -> u32 {
+            let value: u32;
+            // SAFETY: single boot CPU owns PCI mechanism 1. IRQ stubs never access PCI.
+            unsafe {
+                asm!("out dx,eax",in("dx")0xcf8u16,in("eax")addr);
+                asm!("in eax,dx",in("dx")0xcfcu16,out("eax")value)
+            }
+            value
+        }
+        let mut buses = [false; 256];
+        buses[0] = true;
+        for bus in 0..256 {
+            if !buses[bus] {
+                continue;
+            }
+            for slot in 0..32 {
+                for f in 0..8 {
+                    let addr = 0x80000000 | (bus as u32) << 16 | slot << 11 | f << 8;
+                    let ids = read(addr);
+                    if ids as u16 != 0xffff {
+                        let class = read(addr + 8) >> 8;
+                        list.pci(alloc::format!("{bus:02x}:{slot:02x}.{f}"), ids, class);
+                        if class >> 8 == 0x0604 {
+                            buses[((read(addr + 24) >> 8) & 255) as usize] = true;
+                        }
+                    } else if f == 0 {
+                        break;
+                    }
+                    if f == 0 && read(addr + 12) & 0x800000 == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }

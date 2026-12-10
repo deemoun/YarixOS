@@ -15,7 +15,7 @@ or `./build-x86.sh --both` for both formats. The separate **Build x86-64
 live media** GitHub Actions workflow runs manually.
 Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
 This experimental BIOS/UEFI session runs the shared desktop engine in memory.
-It includes an About window and theme controls. The ARM64 kernel and apps
+Press F3 for Hardware Inspector and F6 to export a report in QEMU. The ARM64 kernel and apps
 remain separate. See the [live boot guide](boot/x86-live/README.md).
 
 ## Run a prebuilt image

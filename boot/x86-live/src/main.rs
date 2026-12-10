@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(not(feature = "bios"))]
 #[path = "../../efi/src/efi.rs"]
 mod efi;
+mod inspector;
 #[cfg_attr(feature = "bios", path = "bios.rs")]
 mod platform;
 use alloc::{format, vec, vec::Vec};
@@ -60,7 +61,7 @@ fn welcome(wm: &mut Engine, fonts: Fonts, now: u64) -> Option<ClientId> {
             181,
             15.,
             Color::rgb(62, 80, 98),
-            "F1  About     F2  Theme     F10  Shut down",
+            "F1  About     F2  Theme     F3  Hardware     F10  Off",
         ),
     ] {
         draw_text(
@@ -71,12 +72,22 @@ fn welcome(wm: &mut Engine, fonts: Fonts, now: u64) -> Option<ClientId> {
             text,
         );
     }
+    window(wm, now, "About YarixOS", w, h, pixels)
+}
+fn window(
+    wm: &mut Engine,
+    now: u64,
+    title: &str,
+    w: usize,
+    h: usize,
+    pixels: Pixels,
+) -> Option<ClientId> {
     let id = wm.client_connected()?;
     let (w, h) = (w as u32, h as u32);
     for request in [
         Request::Hello {
             version: vibe_proto::VERSION,
-            app_name: "About".into(),
+            app_name: title.into(),
             icon: 0,
         },
         Request::CreateWindow {
@@ -84,7 +95,7 @@ fn welcome(wm: &mut Engine, fonts: Fonts, now: u64) -> Option<ClientId> {
             kind: WindowKind::Normal,
             parent: 0,
             flags: WindowFlags(0),
-            title: "About YarixOS".into(),
+            title: title.into(),
             width: w,
             height: h,
             min_width: w,
@@ -117,8 +128,9 @@ fn desktop(fw: &mut Firmware) -> Option<()> {
         ))?,
     };
     let (w, h) = fw.size;
+    let mut hardware = inspector::Inspector::scan(fw);
     let apps = vibe_wm::apps::parse(
-        "About YarixOS,info,/about\nSwitch theme,settings,/theme\nShut down,power,/off",
+        "Hardware Inspector,settings,/hardware\nAbout YarixOS,info,/about\nSwitch theme,settings,/theme\nShut down,power,/off",
     )
     .entries;
     let mut wm = Engine::new(
@@ -140,6 +152,7 @@ fn desktop(fw: &mut Firmware) -> Option<()> {
     let mut buttons = [false; 2];
     loop {
         while let Some((id, event)) = wm.next_event() {
+            hardware.event(&mut wm, fonts, now, id, &event);
             if matches!(event, Event::CloseRequested { .. }) && about == Some(id) {
                 wm.client_disconnected(now, id);
                 about = None;
@@ -157,6 +170,7 @@ fn desktop(fw: &mut Firmware) -> Option<()> {
                 }
                 HostAction::Launch { command } | HostAction::LaunchPinned(command) => {
                     match command.as_str() {
+                        "/hardware" => hardware.open(&mut wm, fonts, now),
                         "/off" => fw.power(false),
                         "/theme" => wm.set_dark(!wm.dark()),
                         "/about" => {
@@ -203,6 +217,8 @@ fn desktop(fw: &mut Firmware) -> Option<()> {
                     }
                     about = welcome(&mut wm, fonts, now)
                 }
+                (13, _) => hardware.open(&mut wm, fonts, now),
+                (14..=16, _) => hardware.action(&mut wm, fonts, now, scan - 14),
                 (12, _) => wm.set_dark(!wm.dark()),
                 (20, _) => fw.power(false),
                 (_, 13 | 32) => {

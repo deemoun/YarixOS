@@ -255,3 +255,101 @@ impl Firmware {
         }
     }
 }
+
+// UEFI PCI I/O and USB I/O protocol prefixes through the methods used here.
+#[repr(C)]
+struct PciIo {
+    before_config: [usize; 6],
+    read: unsafe extern "efiapi" fn(*mut Self, u32, u32, usize, *mut u32) -> Status,
+    through_flush: [usize; 7],
+    location: unsafe extern "efiapi" fn(
+        *mut Self,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+    ) -> Status,
+}
+#[repr(C)]
+struct UsbIo {
+    transfers: [usize; 6],
+    descriptor: unsafe extern "efiapi" fn(*mut Self, *mut u8) -> Status,
+    _config_descriptor: usize,
+    interface: unsafe extern "efiapi" fn(*mut Self, *mut u8) -> Status,
+}
+impl Firmware {
+    pub fn devices(&self, list: &mut crate::inspector::Inventory) {
+        let pci = Guid(
+            0x4cf5b200,
+            0x68b8,
+            0x4ca5,
+            [0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a],
+        );
+        let usb = Guid(
+            0x2b2f68d6,
+            0x0cd2,
+            0x44cf,
+            [0x8e, 0x8b, 0xbb, 0xa2, 0x0b, 0x1b, 0x5b, 0x75],
+        );
+        // SAFETY: LocateHandleBuffer ByProtocol returns a firmware pool array.
+        // HandleProtocol gives the matching protocol for the duration of this
+        // synchronous boot snapshot. Descriptor buffers match the USB wire sizes.
+        unsafe {
+            let locate: unsafe extern "efiapi" fn(
+                u32,
+                *const Guid,
+                *const u8,
+                *mut usize,
+                *mut *mut Handle,
+            ) -> Status = core::mem::transmute(self.bs.locate_handle_buffer);
+            for guid in [pci, usb] {
+                let mut n = 0;
+                let mut handles = null_mut();
+                if locate(2, &guid, null(), &mut n, &mut handles) != SUCCESS || handles.is_null() {
+                    continue;
+                }
+                for i in 0..n {
+                    let mut ptr = null_mut();
+                    if (self.bs.handle_protocol)(*handles.add(i), &guid, &mut ptr) != SUCCESS
+                        || ptr.is_null()
+                    {
+                        continue;
+                    }
+                    if guid == pci {
+                        let p = ptr.cast::<PciIo>();
+                        let mut data = [0u32; 3];
+                        let (mut seg, mut bus, mut dev, mut fun) = (0, 0, 0, 0);
+                        if ((*p).location)(p, &mut seg, &mut bus, &mut dev, &mut fun) == SUCCESS
+                            && ((*p).read)(p, 2, 0, 3, data.as_mut_ptr()) == SUCCESS
+                            && data[0] as u16 != 0xffff
+                        {
+                            list.pci(
+                                alloc::format!("{seg:04x}:{bus:02x}:{dev:02x}.{fun}"),
+                                data[0],
+                                data[2] >> 8,
+                            );
+                        }
+                    } else {
+                        let p = ptr.cast::<UsbIo>();
+                        let mut d = [0u8; 18];
+                        let mut iface = [0u8; 9];
+                        if ((*p).descriptor)(p, d.as_mut_ptr()) == SUCCESS
+                            && d[..2] == [18, 1]
+                            && ((*p).interface)(p, iface.as_mut_ptr()) == SUCCESS
+                            && iface[..2] == [9, 4]
+                        {
+                            list.usb(
+                                i,
+                                u32::from_le_bytes([d[8], d[9], d[10], d[11]]),
+                                iface[5],
+                                iface[6],
+                                iface[7],
+                            );
+                        }
+                    }
+                }
+                (self.bs.free_pool)(handles.cast());
+            }
+        }
+    }
+}

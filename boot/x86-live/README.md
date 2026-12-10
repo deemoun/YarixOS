@@ -26,10 +26,29 @@ entirely in memory and does not mount or install anything on internal disks.
 | Escape | Dismiss a menu |
 | F1 | Reopen About |
 | F2 | Switch light and dark themes |
+| F3 | Open Hardware Inspector |
+| F4 / F5 | Previous / next device page |
+| F6 | Export all pages to the QEMU debug console |
 | F10 | Shut down |
 
 Mouse input depends on firmware Simple Pointer support. The tested QEMU
 firmware did not deliver USB mouse motion. Keyboard control works without it.
+
+## Hardware Inspector
+
+Open Hardware Inspector from the launcher or press F3. The snapshot is taken
+before the desktop starts. PCI addresses are segment (UEFI only), bus, slot
+and function. BIOS follows bridges from bus zero. UEFI lists PCI I/O handles
+and USB interfaces exposed by firmware. Composite devices can have several
+rows. USB numbers are snapshot indices. BIOS shows USB controllers only.
+Class codes are hexadecimal. Native means a bound YarixOS driver. This live
+build currently uses firmware or legacy input and display paths, so devices
+show None even when firmware can use them.
+
+In `./run-x86.sh`, F6 sends a text report to the host path printed at
+launch (`target/x86-live/hardware-*.txt`). Each export appends a snapshot.
+For custom QEMU runs add `-debugcon file:hardware.txt`. On physical machines
+the inventory is view-only. No files are written by the guest.
 
 ## Build and run
 

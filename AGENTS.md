@@ -112,6 +112,8 @@ only on context switch between user threads.
   Keep the raw GPT/FAT32 option (`--img`) and `--both`. The build and run
   scripts are `build-x86.sh` and `run-x86.sh`. The separate manual workflow
   verifies optical boot, ISO as USB, and raw USB boot for selected formats.
+  Hardware Inspector (F3) snapshots PCI before desktop startup and lists
+  firmware USB interfaces under UEFI. F6 exports via QEMU debugcon only.
   Reuse the pure compositor engine. UEFI uses firmware boot services.
   Legacy BIOS uses bios.S, E820, VBE, PIT and keyboard IRQs. Test both
   firmware paths (add --bios for SeaBIOS). Neither writes to disk. Test with

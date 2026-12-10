@@ -54,8 +54,14 @@ with tempfile.TemporaryDirectory() as tmp:
             "-device", "qemu-xhci", "-device", "usb-mouse",
             "-drive", f"if=none,id=live,format=raw,readonly=on,file={media}",
             "-device", ("ide-cd" if optical else "usb-storage") + ",drive=live,bootindex=1"]
+    report = out / f"hardware-{time.time_ns()}.txt" if options.interactive else Path(tmp) / "hardware.txt"
+    args.extend(["-debugcon", f"file:{report}"])
     if options.interactive:
+        print(f"F3 opens Hardware Inspector. F6 exports to {report}", flush=True)
         raise SystemExit(subprocess.call(args))
+    # Exercise pagination with more PCI functions than one screen holds.
+    if optical:
+        args.extend(["-device", "virtio-rng-pci"] * 7)
     args.extend(["-display", "none", "-qmp", "stdio", "-no-reboot", "-serial", "none"])
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
@@ -108,9 +114,33 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(1)
             dark = capture()
             assert sum(a != b for a, b in zip(moved, dark)) > 300000
+            key("f3")
+            time.sleep(1)
+            inspector = capture()
+            assert sum(a != b for a,b in zip(dark, inspector)) > 200000
+            if optical:
+                key("f5")
+                time.sleep(.6)
+                second = capture()
+                assert sum(a != b for a, b in zip(inspector, second)) > 20000
+                key("f4")
+                time.sleep(.6)
+                first = capture()
+                assert sum(a != b for a, b in zip(first, second)) > 20000
+            key("f6")
+            time.sleep(.8)
+            data = report.read_text()
+            print(data)
+            assert "PCI " in data and "USB xHCI" in data and "End hardware report" in data
+            if optical:
+                assert data.count("PCI ") >= 14
+            if not options.bios:
+                assert "Mouse unbound" in data
+                if not optical:
+                    assert "Mass storage unbound" in data
             key("f10")
             assert vm.wait(timeout=10) == 0
-            print("PASS: x64 live boot, desktop, cursor, theme, shutdown")
+            print("PASS: x64 live boot, desktop, cursor, theme, Hardware Inspector, shutdown")
         finally:
             if vm.poll() is None:
                 vm.kill()
