@@ -63,6 +63,7 @@ usage: cargo xtask <command> [options]
 commands:
   build                 build the kernel image (target/vibeos/<profile>/kernel.bin) and the
                         system image (system.img)
+  x86-native            build native x86-64 kernel media [--iso|--img|--both]
   x86-live              build x86-64 BIOS/UEFI live media [--iso (default)|--img|--both]
   pi-zero-2w            stage experimental Pi boot files [--release] [--radios] [--gadget] [--image --firmware DIR] [--kernel-only|--system-only]
   image                 build the UEFI-bootable disk image target/vibeos/<profile>/vibeos.img
@@ -1004,6 +1005,7 @@ fn main() -> ExitCode {
         "e2e" => Some(e2e::main(&args[1..])),
         "fstest" => Some(fstest::main(&args[1..])),
         "disk" => Some(disk::main(&args[1..])),
+        "x86-native" => Some(x86_live::native(&args[1..])),
         "x86-live" => Some(x86_live::build(&args[1..])),
         "pi-zero-2w" => Some(pi::stage(&args[1..])),
         "image" => Some(image_cmd(&args[1..])),

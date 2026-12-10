@@ -1,0 +1,88 @@
+use core::arch::asm;
+pub fn abort() -> ! {
+    loop {
+        // SAFETY: terminal halt on the boot processor.
+        unsafe { asm!("cli", "hlt", options(nostack)) }
+    }
+}
+#[cfg(feature = "bios")]
+#[unsafe(no_mangle)]
+extern "efiapi" fn efi_main() -> ! {
+    // SAFETY: stage two validates this E820 region and saves it at 5400h.
+    // The BIOS identity map covers low memory including the ACPI search windows.
+    unsafe {
+        let entry = 0x5400 as *const u64;
+        let end = entry
+            .read()
+            .saturating_add(entry.add(1).read())
+            .min(256 << 20) as usize;
+        assert!(end >= 96 << 20);
+        let ebda = (core::ptr::read_volatile(0x40e as *const u16) as usize) << 4;
+        let tables = [(ebda, 1024), (0xe0000, 0x20000)]
+            .into_iter()
+            .flat_map(|(s, n)| (s..s + n).step_by(16))
+            .find_map(|p| crate::acpi::parse(p));
+        crate::start(16 << 20, 20 << 20, end - (20 << 20), tables)
+    }
+}
+#[cfg(not(feature = "bios"))]
+#[unsafe(no_mangle)]
+extern "efiapi" fn efi_main(image: crate::efi::Handle, st: *mut crate::efi::SystemTable) -> usize {
+    use crate::efi::*;
+    use core::ptr::null_mut;
+    // SAFETY: EFI owns these objects until ExitBootServices. LoaderData pages
+    // are exclusively ours, including map scratch. No firmware calls after exit.
+    unsafe {
+        let bs = &*(*st).boot_services;
+        let mut loaded = null_mut();
+        if (bs.handle_protocol)(image, &LOADED_IMAGE_GUID, &mut loaded) != SUCCESS {
+            return LOAD_ERROR;
+        }
+        let base = (*(loaded as *const LoadedImage)).image_base as usize;
+        let mut arena = u32::MAX as u64;
+        let pages = 4096;
+        if (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, 2, pages, &mut arena) != SUCCESS {
+            return OUT_OF_RESOURCES;
+        }
+        let mut tables = None;
+        for i in 0..(*st).number_of_table_entries {
+            let t = &*(*st).configuration_table.add(i);
+            if t.vendor_guid
+                == Guid(
+                    0x8868e871,
+                    0xe4f1,
+                    0x11d3,
+                    [0xbc, 0x22, 0, 0x80, 0xc7, 0x3c, 0x88, 0x81],
+                )
+                || t.vendor_guid
+                    == Guid(
+                        0xeb9d2d30,
+                        0x2d88,
+                        0x11d3,
+                        [0x9a, 0x16, 0, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+                    )
+            {
+                tables = crate::acpi::parse(t.vendor_table as usize);
+                if tables.is_some() {
+                    break;
+                }
+            }
+        }
+        for _ in 0..4 {
+            let (mut size, mut key, mut stride, mut ver) = (pages * 4096, 0, 0, 0);
+            let status =
+                (bs.get_memory_map)(&mut size, arena as *mut u8, &mut key, &mut stride, &mut ver);
+            if status != SUCCESS {
+                return status;
+            }
+            let status = (bs.exit_boot_services)(image, key);
+            if status == SUCCESS {
+                crate::start(base, arena as usize, pages * 4096, tables)
+            }
+            if status != INVALID_PARAMETER {
+                return status;
+            }
+        }
+        INVALID_PARAMETER
+    }
+}

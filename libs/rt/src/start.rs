@@ -1,6 +1,6 @@
 //! Process entry, startup information, panic handler.
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
@@ -151,7 +151,7 @@ pub fn take_startup_handle_of_type(obj_type: u32) -> Option<Handle> {
 }
 
 // Only on the real target: host builds (unit tests of crates that depend on vibe-rt) use std's.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     let mut w = crate::io::LineWriter::new();
@@ -224,5 +224,8 @@ macro_rules! entry {
 #[cfg(all(feature = "c-sdk", target_os = "none"))]
 pub(crate) fn install_errno(cell: *mut i32) {
     // SAFETY: TPIDR_EL0 is userspace-owned and context-switched by the kernel.
-    unsafe { core::arch::asm!("msr tpidr_el0, {}", in(reg) cell, options(nostack)) };
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("msr tpidr_el0, {}", in(reg) cell, options(nostack))
+    };
 }

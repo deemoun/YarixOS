@@ -3,6 +3,11 @@ name: Build x86-64 live media
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Desktop or native kernel
+        type: choice
+        default: desktop
+        options: [desktop, native]
       format:
         description: Live media to build and test
         type: choice
@@ -16,6 +21,9 @@ permissions:
 jobs:
   live:
     runs-on: ubuntu-24.04
+    env:
+      TARGET_FLAG: ${{ inputs.target == 'native' && '--native' || '' }}
+      MEDIA_DIR: ${{ inputs.target == 'native' && 'target/x86-native' || 'target/x86-live' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -32,32 +40,32 @@ jobs:
         env:
           FORMAT: ${{ inputs.format }}
         run: |
-          ./build-x86.sh "--$FORMAT"
-          (cd target/x86-live && sha256sum -c *.sha256)
+          ./build-x86.sh $TARGET_FLAG "--$FORMAT"
+          (cd "$MEDIA_DIR" && sha256sum -c *.sha256)
 
       - name: Boot ISO as CD-ROM and USB
         if: inputs.format != 'img'
         run: |
-          bsdtar -xOf target/x86-live/YarixOS-x86_64.iso EFI/BOOT/BOOTX64.EFI | cmp - target/x86-live/YarixOS-x86_64.efi
-          python3 xtask/tests/x86_live.py --no-build --iso
-          python3 xtask/tests/x86_live.py --no-build --iso-usb
+          bsdtar -xOf "$MEDIA_DIR"/YarixOS-x86_64.iso EFI/BOOT/BOOTX64.EFI | cmp - "$MEDIA_DIR"/YarixOS-x86_64.efi
+          python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --iso
+          python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --iso-usb
 
       - name: Boot raw USB image
         if: inputs.format != 'iso'
-        run: python3 xtask/tests/x86_live.py --no-build --img
+        run: python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --img
 
       - name: Boot ISO with SeaBIOS
         if: inputs.format != 'img'
         run: |
-          python3 xtask/tests/x86_live.py --no-build --bios --iso
-          python3 xtask/tests/x86_live.py --no-build --bios --iso-usb
+          python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --bios --iso
+          python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --bios --iso-usb
 
       - name: Boot raw disk with SeaBIOS
         if: inputs.format != 'iso'
-        run: python3 xtask/tests/x86_live.py --no-build --bios --img
+        run: python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --bios --img
 
       - uses: actions/upload-artifact@v4
         with:
-          name: YarixOS-x86_64-${{ inputs.format }}
-          path: target/x86-live/YarixOS-x86_64.*
+          name: YarixOS-x86_64-${{ inputs.target }}-${{ inputs.format }}
+          path: ${{ env.MEDIA_DIR }}/YarixOS-x86_64.*
           if-no-files-found: error

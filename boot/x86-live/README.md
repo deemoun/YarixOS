@@ -107,3 +107,18 @@ vibe-wm desktop, fonts and graphics engine directly on firmware boot services.
 It uses GOP for drawing and waits on input events and a one-shot timer.
 About is an in-process window. Full app launching, filesystem access, the
 ARM64 kernel and userspace, networking and Bluetooth are outside this build.
+
+## Native kernel preview
+
+Build with `./build-x86.sh --native --both`. The ISO, raw GPT image and EFI
+executable are in `target/x86-native/`. Start the serial diagnostic console
+with `./run-x86.sh --native --no-build` (UEFI) or add `--bios`. Type `status`
+or `help` at the prompt. QEMU exits with Ctrl-A followed by X.
+
+This single-CPU target leaves firmware, starts the PC timer, runs isolated
+ring-3 workloads, and loads the ordinary YarixOS true and false ELF programs.
+The automated boot test also checks fault containment and sends a console
+command. Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat
+with `--bios`. The graphical live desktop still uses the default x86-live
+target. Native init, the userspace shell, compositor, and device services
+require further porting. Output uses debugcon for boot and COM1 for commands.

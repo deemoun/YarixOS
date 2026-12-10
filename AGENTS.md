@@ -173,7 +173,12 @@ only on context switch between user threads.
 ## Kernel architecture
 
 The native kernel selects a port at compile time in `kernel/src/arch/mod.rs`.
-AArch64 is the only native port. Keep the standalone x64 live build independent.
+AArch64 runs the full system. The optional native x86-64 bootstrap binary lives
+in kernel/src/arch/x86_64 and shares the ELF header validator, buddy allocator,
+boot information and fair run queue. Keep the standalone x64 live desktop independent.
+Build native media with `./build-x86.sh --native --both`. Verify both firmware
+paths with `python3 xtask/tests/x86_live.py --native --no-build` and `--bios`.
+After the userspace boot checks, COM1 provides a diagnostic prompt.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
 context switch mechanics under `kernel/src/arch/<target_arch>/`.

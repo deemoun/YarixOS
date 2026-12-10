@@ -10,6 +10,8 @@ pub(super) fn install(disk: &mut [u8], app: &[u8], dest: &Path) -> Result<(), St
         return Err("unexpected BIOS PE layout".into());
     }
     let flat = &mut disk[65 << 20..69 << 20];
+    let headers = dword(pe + 84);
+    flat[..headers].copy_from_slice(&app[..headers]);
     for n in 0..word(pe + 6) {
         let h = pe + 24 + word(pe + 20) + 40 * n;
         let (va, len, off) = (dword(h + 12), dword(h + 16), dword(h + 20));

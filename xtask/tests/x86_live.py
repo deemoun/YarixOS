@@ -18,7 +18,10 @@ group.add_argument("--iso-usb", action="store_true", help="boot the hybrid ISO a
 parser.add_argument("--no-build", action="store_true", help="use the existing image")
 parser.add_argument("--interactive", action="store_true", help="open a QEMU window")
 parser.add_argument("--bios", action="store_true", help="boot with legacy PC BIOS")
+parser.add_argument("--native", action="store_true", help="boot and verify the native kernel")
 options = parser.parse_args()
+if options.native:
+    out = root / "target/x86-native"
 ext = "img" if options.img else "iso"
 optical = not (options.img or options.iso_usb)
 media = out / f"YarixOS-x86_64.{ext}"
@@ -37,7 +40,7 @@ if not options.bios and not firmware:
     raise SystemExit("Set OVMF_CODE and OVMF_VARS to a matching x64 firmware pair")
 
 if not options.no_build:
-    subprocess.run([root / "build-x86.sh", "--" + ext], check=True)
+    subprocess.run([root / "build-x86.sh", *(["--native"] if options.native else []), "--" + ext], check=True)
 if not media.is_file():
     raise SystemExit(f"Missing {media}. Run ./build-x86.sh --{ext}")
 print(f"Booting {media.name} as {'CD-ROM' if optical else 'USB'}", flush=True)
@@ -56,6 +59,33 @@ with tempfile.TemporaryDirectory() as tmp:
             "-device", ("ide-cd" if optical else "usb-storage") + ",drive=live,bootindex=1"]
     report = out / f"hardware-{time.time_ns()}.txt" if options.interactive else Path(tmp) / "hardware.txt"
     args.extend(["-debugcon", f"file:{report}"])
+    if options.native:
+        args.extend(["-display", "none", "-no-reboot"])
+        if options.interactive:
+            print("COM1 console. Press Ctrl-A X to exit QEMU.", flush=True)
+            raise SystemExit(subprocess.call(args + ["-serial", "mon:stdio"]))
+        serial = Path(tmp) / "serial.log"
+        args.extend(["-serial", "stdio", "-monitor", "none"])
+        sent = False
+        with serial.open("wb") as output, subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output) as vm:
+            try:
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline and vm.poll() is None:
+                    log = report.read_text() if report.exists() else ""
+                    console = serial.read_bytes()
+                    if not sent and b"yarix> " in console:
+                        vm.stdin.write(b"status\r")
+                        vm.stdin.flush()
+                        sent = True
+                    if "PASS native x86-64:" in log and b"ring-3 boot checks passed" in console:
+                        print(log, end="")
+                        for marker in ("ACPI MADT=true", "process 3 exit 0", "process 4 exit 1", "exception 14 error=0x7"):
+                            assert marker in log, marker
+                        raise SystemExit(0)
+                    time.sleep(0.1)
+                raise SystemExit("Native boot failed\n" + report.read_text())
+            finally:
+                vm.terminate()
     if options.interactive:
         print(f"F3 opens Hardware Inspector. F6 exports to {report}", flush=True)
         raise SystemExit(subprocess.call(args))

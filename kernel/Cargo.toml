@@ -9,7 +9,16 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "yarix-native"
+path = "src/arch/x86_64/main.rs"
+required-features = ["x86-native"]
+test = false
+bench = false
+
 [features]
+x86-native = []
+bios = []
 # In-kernel self-tests (`test` boot argument), virtio loopback tests, the kernel `gfxdemo`
 # boot mode. Enabled by `cargo xtask test` / `e2e` / `fstest`, not by `run` / `build`.
 selftest = []

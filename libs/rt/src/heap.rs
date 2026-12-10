@@ -200,6 +200,6 @@ unsafe impl GlobalAlloc for VibeAlloc {
 }
 
 // Only on the real target: host builds (unit tests of dependent crates) keep the system allocator.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", yarix_freestanding))]
 #[global_allocator]
 static GLOBAL: VibeAlloc = VibeAlloc;

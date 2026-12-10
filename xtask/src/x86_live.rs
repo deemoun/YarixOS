@@ -21,6 +21,12 @@ fn installed(toolchain: &str, target: &str) -> bool {
         })
 }
 pub fn build(args: &[String]) -> Result<ExitCode, String> {
+    media(args, false)
+}
+pub fn native(args: &[String]) -> Result<ExitCode, String> {
+    media(args, true)
+}
+fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
     let format = match args {
         [] => "iso",
         [flag] if flag == "--iso" => "iso",
@@ -29,8 +35,16 @@ pub fn build(args: &[String]) -> Result<ExitCode, String> {
         _ => return Err("usage: cargo xtask x86-live [--iso|--img|--both]".into()),
     };
     let root = crate::root();
-    let dest = root.join("target/x86-live");
+    let dest = root.join(if kernel {
+        "target/x86-native"
+    } else {
+        "target/x86-live"
+    });
     fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let user_dir = dest.join("user");
+    if kernel {
+        native_programs(&user_dir)?;
+    }
     let mut cmd = Command::new("cargo");
     let native = "x86_64-unknown-uefi";
     let coff = "x86_64-pc-windows-msvc";
@@ -52,13 +66,26 @@ pub fn build(args: &[String]) -> Result<ExitCode, String> {
         );
         (coff, "yarix-live.exe")
     };
+    let binary = if kernel {
+        if target == coff {
+            "yarix-native.exe"
+        } else {
+            "yarix-native.efi"
+        }
+    } else {
+        binary
+    };
+    cmd.arg("build");
+    if kernel {
+        cmd.args(["--bin", "yarix-native", "--features", "x86-native"])
+            .env("YARIX_NATIVE_PROGRAMS", &user_dir);
+    }
     cmd.current_dir(&root)
         .args([
-            "build",
             "--release",
             "--locked",
             "-p",
-            "yarix-live",
+            if kernel { "vibe-kernel" } else { "yarix-live" },
             "--target",
             target,
         ])
@@ -175,5 +202,47 @@ fn save(dest: &std::path::Path, ext: &str, disk: &[u8]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     println!("x86-64 live image {}", path.display());
+    Ok(())
+}
+
+fn native_programs(dest: &std::path::Path) -> Result<(), String> {
+    let (version, target) = ["+1.100.1", "+1.100.0"]
+        .into_iter()
+        .find_map(|version| {
+            ["x86_64-unknown-none", "x86_64-unknown-linux-gnu"]
+                .into_iter()
+                .find(|target| installed(version, target))
+                .map(|target| (version, target))
+        })
+        .ok_or("install x86_64-unknown-none for the native userspace build")?;
+    let flags = "--cfg yarix_freestanding -C linker=rust-lld -C linker-flavor=ld.lld -C relocation-model=static -C code-model=large -C no-redzone=yes -C panic=abort -C link-arg=-static -C link-arg=--no-dynamic-linker -C link-arg=-z -C link-arg=separate-code -C link-arg=--image-base=0x400000000 -C link-arg=--strip-all";
+    let status = Command::new("cargo")
+        .args([
+            version,
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            target,
+            "-p",
+            "true",
+            "-p",
+            "false",
+        ])
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("RUSTFLAGS", flags)
+        .env("CARGO_TARGET_DIR", dest)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("native userspace build failed".into());
+    }
+    for name in ["true", "false"] {
+        fs::copy(
+            dest.join(target).join("release").join(name),
+            dest.join(name),
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

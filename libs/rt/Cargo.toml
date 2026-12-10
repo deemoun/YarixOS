@@ -15,3 +15,6 @@ vibe-abi = { workspace = true }
 vibe-http = { workspace = true }
 vibe-crypto = { workspace = true }
 vibe-tls = { workspace = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(yarix_freestanding)'] }

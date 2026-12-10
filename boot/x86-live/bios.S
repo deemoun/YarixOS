@@ -82,6 +82,11 @@ next:
  jnz map
  jmp fail
 ram:
+ // Preserve the validated E820 entry while VBE reuses the query buffer.
+ mov si,0x5000
+ mov di,0x5400
+ mov cx,10
+ rep movsw
  in al,0x92
  and al,0xfe
  or al,2
