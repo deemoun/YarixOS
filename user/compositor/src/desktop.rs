@@ -33,6 +33,9 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
         }
     }
     links.push(AppEntry::new("DOSBox Pure", Icon::Terminal, "/Applications/DOSBox.app"));
+    if let Some(editor) = apps.iter().find(|app| app.command == "/Applications/FeatherPad.app") {
+        links.push(AppEntry::new("FeatherPad", editor.icon, &editor.command));
+    }
     links.sort_by(|a, b| a.name.cmp(&b.name));
     links
 }

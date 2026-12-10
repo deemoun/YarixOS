@@ -205,6 +205,7 @@ pub fn add_programs(
         let elf = std::fs::read(bin_dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
         let stripped = strip_elf(&elf).map_err(|e| format!("{p}: {e}"))?;
         sizes.push(format!("{p} {} KiB", stripped.len().div_ceil(1024)));
+        if p == "xdg-open" { files.push(("bin/open".into(), stripped.clone())); }
         if p == "ys" {
             files.push(("bin/yarixscript".into(), stripped.clone()));
         }
@@ -216,6 +217,28 @@ pub fn add_programs(
         files.push((format!("bin/{p}"), stripped));
     }
     eprintln!("xtask: user programs: {}", sizes.join(", "));
+    Ok(())
+}
+
+/// Include the optional Qt port after it has been cross-built for this guest.
+pub fn add_featherpad(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let app = root.join("target/qt-sources").join(format!("editor-{arch}/featherpad/featherpad"));
+    let elf = match std::fs::read(&app) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("reading {}: {e}", app.display())),
+    };
+    let machine: u16 = match arch {
+        "aarch64" => 183,
+        "x86_64" => 62,
+        _ => return Err(format!("unsupported FeatherPad architecture {arch}")),
+    };
+    if elf.get(18..20) != Some(&machine.to_le_bytes()) {
+        return Err(format!("FeatherPad machine type does not match {arch}"));
+    }
+    files.push(("Applications/FeatherPad.app/bin/featherpad".into(), strip_elf(&elf)?));
+    files.push(("Applications/FeatherPad.app/app.json".into(),
+                include_bytes!("../../ports/featherpad/app.json").to_vec()));
     Ok(())
 }
 
@@ -288,6 +311,8 @@ pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, Str
         |_| {},
     )?;
     collect_assets(&root.join("ports/linux-runtime/aarch64"), "linux", &mut files)?;
+    add_linux_shell(root,"aarch64",&mut files)?;
+    add_featherpad(root, "aarch64", &mut files)?;
     let list = out.with_file_name(if crate::selftest() {
         "roots-selftest.txt"
     } else {
@@ -326,4 +351,27 @@ pub fn image_path(root: &Path, release: bool) -> PathBuf {
         } else {
             "system.img"
         })
+}
+
+pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,Vec<u8>)>) -> Result<(),String> {
+    let (_, apps) = files.iter_mut().find(|(name, _)| name == "etc/apps.conf").ok_or("missing desktop launcher configuration")?;
+    apps.extend_from_slice(b"Linux Shell, terminal, /bin/terminal /bin/linuxrun /linux/bin/busybox sh -i\n");
+    let clock = root.join("ports/linux-qt/packages").join(format!("QtClock-{arch}.tar.gz"));
+    if clock.is_file() {
+        files.push(("examples/linux/QtClock.tar.gz".into(), std::fs::read(clock).map_err(|e| e.to_string())?));
+    }
+    let opener = std::fs::read(root.join("ports/linux-runtime").join(arch).join("open-cli")).map_err(|e| e.to_string())?;
+    for name in ["open", "xdg-open"] {
+        files.push((format!("linux/bin/{name}"), opener.clone()));
+    }
+    let busybox = std::fs::read(root.join("ports/linux-runtime").join(arch).join("bin/busybox")).map_err(|e| e.to_string())?;
+    // The image packer shares identical data pages for these multicall entries.
+    for applet in ["sh", "wc", "cat", "ls", "grep", "sort", "head", "tail", "tr", "mkdir", "cp", "mv", "rm", "uname", "env", "printf", "true", "false", "touch", "pwd", "echo", "sleep"] {
+        files.push((format!("linux/bin/{applet}"), busybox.clone()));
+    }
+    if arch == "x86_64" {
+        files.push(("linux/bin/busybox".into(),busybox));
+        collect_assets(&root.join("ports/linux-runtime/x86_64/lib"), "linux/lib", files)?;
+    }
+    Ok(())
 }

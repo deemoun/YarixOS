@@ -45,6 +45,7 @@ pub trait Node: Send + Sync {
     /// Bytes; number of entries for a directory.
     fn size(&self) -> u64;
     /// Inode number (unique within the filesystem).
+    fn chmod(&self, _mode: u16) -> KResult<()> { Err(Error::UNSUPPORTED) }
     fn ino(&self) -> u64 {
         0
     }
@@ -146,6 +147,17 @@ pub trait FileSystem: Send + Sync {
         _excl: bool,
     ) -> KResult<Arc<dyn Node>> {
         Err(Error::READ_ONLY)
+    }
+    fn create_file_mode(&self, dir: &dyn Node, name: &str, excl: bool, mode: u16) -> KResult<Arc<dyn Node>> {
+        if mode != 0o644 { return Err(Error::UNSUPPORTED); }
+        self.create(dir, name, vfs::KIND_FILE, excl)
+    }
+    fn rename_noreplace(&self, _sdir:&dyn Node, _sname:&str, _ddir:&dyn Node, _dname:&str) -> KResult<()> {
+        Err(Error::UNSUPPORTED)
+    }
+    fn mkdir_mode(&self, dir: &dyn Node, name: &str, mode: u16) -> KResult<()> {
+        if mode != 0o755 { return Err(Error::UNSUPPORTED); }
+        self.create(dir, name, vfs::KIND_DIR, true).map(drop)
     }
     fn unlink(&self, _dir: &dyn Node, _name: &str) -> KResult<()> {
         Err(Error::READ_ONLY)

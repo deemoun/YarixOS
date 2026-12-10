@@ -15,6 +15,8 @@ extern crate alloc;
 mod arch;
 mod modules;
 mod bootlog;
+mod linux_statx;
+mod linux_timezone;
 #[cfg(feature="pi-zero-2w")] mod usb_mass;
 mod bootargs;
 mod bootinfo;

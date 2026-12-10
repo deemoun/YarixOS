@@ -70,11 +70,6 @@ char *strstr(const char *s, const char *needle) {
 size_t strcspn(const char *s, const char *reject) {
     size_t i = 0; while (s[i] && !strchr(reject, s[i])) i++; return i;
 }
-void *memchr(const void *p, int c, size_t n) {
-    const unsigned char *s = p;
-    for (size_t i = 0; i < n; i++) if (s[i] == (unsigned char)c) return (void *)&s[i];
-    return NULL;
-}
 void *memrchr(const void *p, int c, size_t n) {
     const unsigned char *s = p;
     while (n) { if (s[--n] == (unsigned char)c) return (void *)&s[n]; } return NULL;

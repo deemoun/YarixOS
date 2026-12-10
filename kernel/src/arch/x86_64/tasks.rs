@@ -36,6 +36,10 @@ pub struct Thread {
     deadline: core::cell::Cell<u64>,
     futex: core::cell::Cell<Option<usize>>,
     terminated: alloc::rc::Rc<core::cell::Cell<bool>>,
+    fsbase: core::cell::Cell<u64>,
+    clear_tid: core::cell::Cell<usize>,
+    poll_deadline: core::cell::Cell<Option<u64>>,
+    signal_mask: core::cell::Cell<u64>,
     errno_cell: core::cell::Cell<usize>,
     name: [u8;32],
     cpu_ticks: AtomicU64,
@@ -135,33 +139,7 @@ fn thread(
             (),
         )
         .expect("invalid native executable");
-        for seg in parsed.segments {
-            let end = seg.vaddr + seg.memsz;
-            for page in ((seg.vaddr & !4095)..end).step_by(4096) {
-                let frame = memory::pages(0);
-                let lo = page.max(seg.vaddr);
-                let hi = (page + 4096).min(seg.vaddr + seg.filesz);
-                if lo < hi {
-                    let offset = seg.offset + lo - seg.vaddr;
-                    // SAFETY: validated segment bounds and exclusive zeroed destination frame.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            data.as_ptr().add(offset),
-                            (frame + lo - page) as *mut u8,
-                            hi - lo,
-                        )
-                    }
-                }
-                let mut flags = USER;
-                if seg.flags & elf::PF_W != 0 {
-                    flags |= WRITE;
-                }
-                if seg.flags & elf::PF_X == 0 {
-                    flags |= NX;
-                }
-                root.map(page, frame, flags);
-            }
-        }
+        map_image(&root, data, &parsed);
         parsed.entry
     } else {
         let code = memory::pages(0);
@@ -173,6 +151,40 @@ fn thread(
         root.map(CODE, code, USER);
         CODE
     };
+    start_thread(root, entry, id, args, handles)
+}
+
+fn map_image(root: &Root, data: &[u8], parsed: &elf::Parsed) {
+    for seg in &parsed.segments {
+        let end = seg.vaddr + seg.memsz;
+        for page in ((seg.vaddr & !4095)..end).step_by(4096) {
+            let frame = memory::pages(0);
+            let lo = page.max(seg.vaddr);
+            let hi = (page + 4096).min(seg.vaddr + seg.filesz);
+            if lo < hi {
+                let offset = seg.offset + lo - seg.vaddr;
+                // SAFETY: validated segment bounds and exclusive zeroed destination frame.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(offset),
+                        (frame + lo - page) as *mut u8,
+                        hi - lo,
+                    )
+                }
+            }
+            let mut flags = USER;
+            if seg.flags & elf::PF_W != 0 {
+                flags |= WRITE;
+            }
+            if seg.flags & elf::PF_X == 0 {
+                flags |= NX;
+            }
+            root.map(page, frame, flags);
+        }
+    }
+}
+
+fn start_thread(root: alloc::rc::Rc<Root>, entry: usize, id: usize, args: &[u8], handles: Vec<Object>) -> Arc<Thread> {
     let size = if id >= 6 { 256 * 1024 } else { 4096 };
     for off in (0..size).step_by(4096) {
         root.map(STACK + off, memory::pages(0), USER | WRITE | NX);
@@ -184,12 +196,22 @@ fn thread(
         0
     };
 
+    make_thread(id, args, handles, root, Frame {
+        rip: entry as _, cs: 0x23, ss: 0x1b, rsp: (STACK + size - 8) as _,
+        flags: 0x202, rdi: if entry == CODE { id as _ } else { info as _ }, ..Frame::default()
+    })
+}
+fn make_thread(id:usize,args:&[u8], handles:Vec<Object>,root:alloc::rc::Rc<Root>,frame:Frame)->Arc<Thread>{
     Arc::new(Thread {
         process: alloc::rc::Rc::new(UnsafeCell::new(ProcessState::new(handles))),
         waiting: Default::default(),
         deadline: core::cell::Cell::new(u64::MAX),
         futex: Default::default(),
         terminated: Default::default(),
+        fsbase: Default::default(),
+        clear_tid: Default::default(),
+        poll_deadline: Default::default(),
+        signal_mask: Default::default(),
         errno_cell: Default::default(),
         cpu_ticks: AtomicU64::new(0),
         name: {
@@ -205,15 +227,7 @@ fn thread(
         id,
         root,
         vruntime: AtomicU64::new(0),
-        context: UnsafeCell::new(Frame {
-            rip: entry as _,
-            cs: 0x23,
-            ss: 0x1b,
-            rsp: (STACK + size - 8) as _,
-            flags: 0x202,
-            rdi: if entry == CODE { id as _ } else { info as _ },
-            ..Frame::default()
-        }),
+        context: UnsafeCell::new(frame),
     })
 }
 #[repr(C, packed)]
@@ -330,6 +344,9 @@ pub fn boot(image: usize) -> ! {
 }
 // Snapshot at kernel entry lets filesystem callbacks read time without borrowing the scheduler.
 static ENTRY_TICKS: AtomicU64 = AtomicU64::new(0);
+pub fn uptime_ms() -> u64 {
+    ENTRY_TICKS.load(Ordering::Relaxed) * 10
+}
 pub fn file_time_ns() -> u64 {
     let ticks = ENTRY_TICKS.load(Ordering::Relaxed);
     crate::rtc::wall_ns(ticks).map_or(ticks * 10_000_000, |ns| ns as u64)
@@ -357,14 +374,45 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             f.rip += 2;
             f.rcx = f.rip;
             f.r11 = f.flags;
+            let nr = f.rax;
+            let arg = f.rdi;
+            let ptr = match nr {
+                2 | 4 | 6 | 21 | 59 | 80 => Some(arg),
+                257 | 258 | 262 | 267 | 269 | 332 | 439 => Some(f.rsi),
+                _ => None,
+            };
+            let path = ptr.and_then(|p| userspace::linux::string(&s.current.root, p as usize).ok());
+            let pid = s.current.pid as u64;
+            // SAFETY: this CPU owns the running process; detach the name before dispatch.
+            let image = unsafe { (&*s.current.process.get()).lx.image_name.clone() };
+            let trace = |result| crate::bootlog::linux_call(pid, &image, nr, arg,
+                path.as_deref().and_then(|p| core::str::from_utf8(p).ok()), result);
             match f.rax {
-                60 | 231 => { f.vector = 128; f.rax = vibe_abi::sys::PROCESS_EXIT; f.rdi &= 255; }
-                1 => { f.rax = userspace::linux_write(s, f) as u64; return s.current.root.0; }
-                _ => { f.rax = (-38i64) as u64; return s.current.root.0; }
+                60 if s.current.id != s.current.pid => {
+                    trace(0);
+                    userspace::linux::clear_thread_tid(s);
+                    f.vector = 128;
+                    f.rax = vibe_abi::sys::THREAD_EXIT;
+                    f.rsi = 0;
+                    f.rdx = 0;
+                }
+                60 | 231 => { trace(0); f.vector = 128; f.rax = vibe_abi::sys::PROCESS_EXIT; f.rdi &= 255; }
+                _ => match userspace::linux::call(s, f, fp) {
+                    Ok(Some(n)) => {
+                        trace(n);
+                        f.rax=n as u64;
+                        // SAFETY: only the boot CPU modifies the current process.
+                        if unsafe {(&*s.current.process.get()).lx.vfork_wait.as_ref().is_some_and(|done| !done.get())} { parked=true; }
+                        else {return s.current.root.0;}
+                    }
+                    Ok(None) => { f.rip -= 2; parked = true; }
+                    Err(e) => { trace(e); f.rax = e as u64; return s.current.root.0; }
+                }
             }
         }
     }
     match f.vector {
+        6 if parked => {},
         32 => {
             // SAFETY: acknowledge the PIC master timer interrupt.
             unsafe { asm!("out 0x20,al",in("al")0x20u8,options(nostack)) };
@@ -512,6 +560,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         if exited {
             s.retired = Some(s.current.clone());
         }
+        userspace::linux::set_fs(next.fsbase.get());
         s.current = next;
         s.current.root.0
     } else {

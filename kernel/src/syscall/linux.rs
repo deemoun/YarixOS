@@ -1,4 +1,19 @@
 //! Linux AArch64 syscall numbers form a separate ABI from native syscalls.
+#[path = "../linux_eventfd.rs"]
+mod eventfd;
+struct EventFd {
+    id: u64,
+    count: crate::sync::SpinLock<eventfd::Counter>,
+    ready: crate::object::SignalState,
+}
+impl crate::object::KernelObject for EventFd {
+    fn obj_type(&self) -> u32 { vibe_abi::obj::EVENTFD }
+    fn koid(&self) -> u64 { self.id }
+    fn signals(&self) -> Option<&crate::object::SignalState> { Some(&self.ready) }
+}
+mod process;
+pub(super) use process::exec;
+
 use crate::{
     fs,
     object::{Error, KResult, vmo::Vmo},
@@ -35,6 +50,9 @@ impl fs::Node for ProcSnapshot {
 fn proc_snapshot(path: &str) -> Option<alloc::sync::Arc<fs::File>> {
     use crate::mm::{self, PAGE_SIZE};
     const PAGE_KIB: usize = PAGE_SIZE / 1024;
+    if let Some(zone) = crate::linux_timezone::ZoneFile::open(path) {
+        return Some(fs::File::new(alloc::sync::Arc::new(zone)));
+    }
     let text = match path {
         "/proc/sys/kernel/osrelease" => alloc::format!("{RELEASE}\n"),
         "/proc/sys/kernel/hostname" => alloc::format!("{HOSTNAME}\n"),
@@ -56,7 +74,23 @@ fn proc_snapshot(path: &str) -> Option<alloc::sync::Arc<fs::File>> {
     Some(fs::File::new(alloc::sync::Arc::new(ProcSnapshot(text))))
 }
 
-fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
+struct Null;
+impl fs::Node for Null {
+    fn kind(&self) -> u32 {
+        vibe_abi::fs::KIND_FILE
+    }
+    fn size(&self) -> u64 {
+        0
+    }
+    fn read_at(&self, _: u64, _: &mut [u8]) -> KResult<usize> {
+        Ok(0)
+    }
+    fn write_at(&self, _: u64, data: &[u8]) -> KResult<usize> {
+        Ok(data.len())
+    }
+}
+
+pub(super) fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
     let mut bytes = alloc::vec::Vec::new();
     for i in 0..limits::PATH_MAX {
         let mut byte = [0];
@@ -73,8 +107,14 @@ fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
                 return Ok(s.into());
             }
             if at as i32 != -100 {
-                let h = u32::try_from(at.checked_sub(3).ok_or(Error::BAD_HANDLE)?)
-                    .map_err(|_| Error::BAD_HANDLE)?;
+                let h = *proc::current()
+                    .linux
+                    .as_ref()
+                    .unwrap()
+                    .descriptors
+                    .lock()
+                    .get(&at)
+                    .ok_or(Error::BAD_HANDLE)?;
                 let f = proc::current().get::<fs::File>(h, 0)?;
                 if f.node().kind() != vibe_abi::fs::KIND_DIR {
                     return Err(Error::NOT_DIR);
@@ -99,11 +139,12 @@ fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
     }
     Err(Error::NAME_TOO_LONG)
 }
-fn convert(e: Error) -> i64 {
+pub(super) fn convert(e: Error) -> i64 {
     match e {
         Error::BAD_HANDLE => -9,
         Error::NOT_FOUND => -2,
         Error::FAULT => -14,
+        Error::CANCELED => -4,
         Error::ACCESS => -13,
         Error::NO_MEMORY => -12,
         Error::SHOULD_WAIT => -11,
@@ -119,8 +160,9 @@ fn convert(e: Error) -> i64 {
         _ => -22,
     }
 }
-pub fn call(n: u64, a: [u64; 6], fds: [u32; 3]) -> i64 {
-    let result = dispatch(n, a, fds);
+pub fn call(n: u64, a: [u64; 6]) -> i64 {
+    if n == 198 { return -97; } // No standalone Linux socket domains yet.
+    let result = dispatch(n, a);
     if crate::bootargs::has("linux-trace") {
         crate::warn!(
             "linux {}({:#x},{:#x},{:#x}) -> {:?}",
@@ -134,6 +176,11 @@ pub fn call(n: u64, a: [u64; 6], fds: [u32; 3]) -> i64 {
     result.map(|v| v as i64).unwrap_or_else(convert)
 }
 pub fn clone_thread(tf: &crate::arch::TrapFrame, a: [u64; 6]) -> i64 {
+    if a[0] & 0xff == 17 && matches!(a[0] & !(0xff | 0x1200000), 0 | 0x4100) {
+        return process::fork(tf, a)
+            .map(|pid| pid as i64)
+            .unwrap_or_else(convert);
+    }
     // glibc pthread clone shares VM, files, signal handlers and the thread group.
     if a[0] & 0x10f00 != 0x10f00 || a[0] & 0xff != 0 || a[1] == 0 || a[1] % 16 != 0 {
         return -38;
@@ -152,21 +199,108 @@ pub fn clone_thread(tf: &crate::arch::TrapFrame, a: [u64; 6]) -> i64 {
         .map(|t| t.tid() as i64)
         .unwrap_or_else(convert)
 }
-fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
+struct FileLock {
+    key: (u64, u64),
+    owner: alloc::sync::Weak<fs::File>,
+    exclusive: bool,
+}
+
+fn flock(file: alloc::sync::Arc<fs::File>, operation: u64) -> KResult<u64> {
+    use alloc::{sync::Arc, vec::Vec};
+    static LOCKS: crate::sync::SpinLock<Vec<FileLock>> = crate::sync::SpinLock::new(Vec::new());
+    let mode = operation & !4;
+    if !matches!(mode, 1 | 2 | 8) {
+        return Err(Error::INVALID);
+    }
+    let stat = file.stat()?;
+    let key = (stat.fs_id, stat.ino);
+    let owner = Arc::downgrade(&file);
+    loop {
+        {
+            let mut locks = LOCKS.lock();
+            locks.retain(|lock| lock.owner.strong_count() != 0 && !lock.owner.ptr_eq(&owner));
+            if mode == 8 {
+                return Ok(0);
+            }
+            if !locks.iter().any(|lock| lock.key == key && (lock.exclusive || mode == 2)) {
+                locks.push(FileLock { key, owner, exclusive: mode == 2 });
+                return Ok(0);
+            }
+        }
+        if operation & 4 != 0 {
+            return Err(Error::SHOULD_WAIT);
+        }
+        crate::sched::sleep(core::time::Duration::from_millis(10));
+    }
+}
+
+fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
     let p = proc::current();
     let state = p.linux.as_ref().ok_or(Error::BAD_STATE)?;
     let handle = |fd: u64| -> KResult<u32> {
-        if fd < 3 {
-            return fds
-                .get(fd as usize)
-                .copied()
-                .filter(|&v| v != 0)
-                .ok_or(Error::BAD_HANDLE);
+        state
+            .descriptors
+            .lock()
+            .get(&fd)
+            .copied()
+            .ok_or(Error::BAD_HANDLE)
+    };
+    let add_fd = |object: crate::object::ObjRef, rights| -> KResult<u64> {
+        let mut descriptors = state.descriptors.lock();
+        let fd = (0..1000)
+            .find(|fd| !descriptors.contains_key(fd))
+            .ok_or(Error::LIMIT)?;
+        descriptors.insert(fd, p.add_handle(object, rights)?);
+        Ok(fd)
+    };
+    let close_fd = |fd: u64| -> KResult<()> {
+        let mut descriptors = state.descriptors.lock();
+        let h = descriptors.remove(&fd).ok_or(Error::BAD_HANDLE)?;
+        state.cloexec.lock().remove(&fd);
+        state.tty_duplex.lock().remove(&fd);
+        state.nonblock.lock().remove(&fd);
+        for ep in state.epolls.lock().values_mut() {
+            ep.remove(&fd);
         }
-        u32::try_from(fd - 3).map_err(|_| Error::BAD_HANDLE)
+        drop(descriptors);
+        p.close_handle(h)
     };
     let transfer = |write: bool, fd: u64, ptr: u64, len: u64| -> KResult<u64> {
-        let h = handle(fd)?;
+        let h = if write && state.tty_duplex.lock().contains(&fd) {
+            state.tty_io.lock()[1]
+        } else { handle(fd)? };
+        if let Ok(event) = p.get::<EventFd>(h, if write { rights::WRITE } else { rights::READ }) {
+            if len < 8 { return Err(Error::INVALID) }
+            let mut bytes = [0; 8];
+            if write { copy_from_user(&mut bytes, ptr as usize)?; }
+            let value = u64::from_ne_bytes(bytes);
+            if write && value == u64::MAX { return Err(Error::INVALID) }
+            loop {
+                let mut count = event.count.lock();
+                let done = if write { count.add(value) } else {
+                    let n = count.readable();
+                    if n != 0 {
+                        copy_to_user(ptr as usize, &n.to_ne_bytes())?;
+                        count.consume(n);
+                    }
+                    n != 0
+                };
+                if done {
+                    event.ready.update(u32::MAX, count.signals());
+                    return Ok(8)
+                }
+                drop(count);
+                if state.nonblock.lock().contains(&fd) { return Err(Error::SHOULD_WAIT) }
+                if write && value > 1 {
+                    if proc::current_should_stop() { return Err(Error::CANCELED) }
+                    crate::sched::sleep(core::time::Duration::from_millis(10));
+                } else {
+                    let mask = if write { vibe_abi::signals::WRITABLE } else { vibe_abi::signals::READABLE };
+                    if matches!(crate::object::signal::wait(&[(&event.ready, mask)], None, proc::current_should_stop),
+                        crate::object::signal::WaitOutcome::Canceled) { return Err(Error::CANCELED) }
+                }
+            }
+        }
         let len = len.min(limits::MSG_BYTES_MAX as u64);
         let a = [h as u64, ptr, len, 0, 0, 0];
         loop {
@@ -207,6 +341,36 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
         }
     };
     match n {
+        // Guest desktop bridge used by libyarix-desktop's posix_spawnp.
+        0x59580001 | 0x59580002 => {
+            let target = path(-100i64 as u64, a[0])?;
+            let mut children = state.children.lock();
+            if children.len() >= 256 {
+                return Err(Error::LIMIT);
+            }
+            let mut args = b"/bin/xdg-open\0".to_vec();
+            if n == 0x59580002 && a[1] != 0 { args.extend_from_slice(b"--explain\0"); }
+            args.extend_from_slice(target.as_bytes());
+            let child = proc::spawn::spawn(proc::spawn::Request {
+                path: "/bin/xdg-open",
+                args: &args,
+                handles: if n == 0x59580002 { alloc::vec![p.handle(handle(0)?)?, p.handle(handle(1)?)?] } else { alloc::vec![] },
+                name: None,
+                parent: p.pid(),
+                linux: false,
+                cpu: None,
+            })?;
+            let pid = child.pid();
+            children.insert(pid, child);
+            Ok(pid)
+        }
+        261 if a[0] == 0 && a[1] == 7 && a[2] == 0 && a[3] != 0 => {
+            let mut limits = [0; 16];
+            limits[..8].copy_from_slice(&1064u64.to_le_bytes());
+            limits[8..].copy_from_slice(&1064u64.to_le_bytes());
+            copy_to_user(a[3] as usize, &limits).map(|_| 0)
+        }
+        260 => process::wait(state, a),
         17 => {
             let cwd = state.cwd.lock().clone();
             let mut bytes = if cwd.is_empty() {
@@ -421,11 +585,70 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                 }
             }
         }
+        23 | 24 => {
+            let old = p.handle(handle(a[0])?)?;
+            if n == 23 {
+                let fd = add_fd(old.obj.clone(), old.rights)?;
+                if state.tty_duplex.lock().contains(&a[0]) { state.tty_duplex.lock().insert(fd); }
+                return Ok(fd);
+            }
+            let fd = a[1];
+            if fd == a[0] || fd >= 1000 || a[2] & !0x80000 != 0 {
+                return Err(Error::INVALID);
+            }
+            let h = p.add_handle_entry(old)?;
+            let mut table = state.descriptors.lock();
+            let replaced = table.insert(fd, h);
+            let mut duplex = state.tty_duplex.lock();
+            if duplex.contains(&a[0]) { duplex.insert(fd); } else { duplex.remove(&fd); }
+            drop(duplex);
+            let mut flags = state.cloexec.lock();
+            flags.remove(&fd);
+            if a[2] != 0 {
+                flags.insert(fd);
+            }
+            drop(flags);
+            let mut nb = state.nonblock.lock();
+            if nb.contains(&a[0]) {
+                nb.insert(fd);
+            } else {
+                nb.remove(&fd);
+            }
+            drop(nb);
+            for ep in state.epolls.lock().values_mut() {
+                ep.remove(&fd);
+            }
+            drop(table);
+            if let Some(old) = replaced {
+                p.close_handle(old)?;
+            }
+            Ok(fd)
+        }
         25 => {
             p.handle(handle(a[0])?)?;
             match a[1] {
-                1 => Ok(0),
-                2 => Ok(0),
+                0 | 1030 => {
+                    let old = p.handle(handle(a[0])?)?;
+                    let mut table = state.descriptors.lock();
+                    let fd = (a[2]..1000)
+                        .find(|fd| !table.contains_key(fd))
+                        .ok_or(Error::LIMIT)?;
+                    table.insert(fd, p.add_handle_entry(old)?);
+                    if state.tty_duplex.lock().contains(&a[0]) { state.tty_duplex.lock().insert(fd); }
+                    if a[1] == 1030 {
+                        state.cloexec.lock().insert(fd);
+                    }
+                    Ok(fd)
+                }
+                1 => Ok(state.cloexec.lock().contains(&a[0]) as u64),
+                2 => {
+                    if a[2] & 1 != 0 {
+                        state.cloexec.lock().insert(a[0]);
+                    } else {
+                        state.cloexec.lock().remove(&a[0]);
+                    }
+                    Ok(0)
+                }
                 3 => Ok(if state.nonblock.lock().contains(&a[0]) {
                     2048
                 } else {
@@ -443,30 +666,59 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                 _ => Err(Error::UNSUPPORTED),
             }
         }
-        199 if a[0] == 1 && (a[1] & 15 == 1 || a[1] & 15 == 2) && a[2] == 0 => {
-            let (l, r) = crate::object::channel::Channel::with_terminal(false);
-            let rights = rights::BASIC | rights::READ | rights::WRITE;
-            let l = p.add_handle(l, rights)?;
-            let r = match p.add_handle(r, rights) {
-                Ok(h) => h,
+        206 | 207 if a[3] & !0x4000 == 0 && a[4] == 0 && a[5] == 0 => {
+            p.get::<crate::object::channel::Channel>(handle(a[0])?, 0)?;
+            transfer(n == 206, a[0], a[1], a[2])
+        }
+        19 => {
+            if a[1] & !(1 | 2048 | 0x80000) != 0 { return Err(Error::INVALID) }
+            let count = eventfd::Counter::new(a[0] as u32, a[1] & 1 != 0);
+            let event = EventFd {
+                id: crate::object::new_koid(),
+                ready: crate::object::SignalState::new(count.signals()),
+                count: crate::sync::SpinLock::new(count),
+            };
+            let fd = add_fd(alloc::sync::Arc::new(event), rights::BASIC | rights::READ | rights::WRITE)?;
+            if a[1] & 2048 != 0 { state.nonblock.lock().insert(fd); }
+            if a[1] & 0x80000 != 0 { state.cloexec.lock().insert(fd); }
+            Ok(fd)
+        }
+        59 | 199 => {
+            // pipe2 exposes one-way ends. AF_UNIX socketpair exposes both directions.
+            let (out, flags, left, right) = if n == 59 {
+                (a[0], a[1], rights::READ, rights::WRITE)
+            } else {
+                if a[0] != 1 || !matches!(a[1] & 15, 1 | 2 | 5) || a[2] != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                let rw = rights::READ | rights::WRITE;
+                (a[3], a[1] & !15, rw, rw)
+            };
+            if flags & !(0x80000 | 2048) != 0 {
+                return Err(Error::INVALID);
+            }
+            let (rx, tx) = crate::object::channel::Channel::with_terminal(false);
+            let r = add_fd(rx, rights::BASIC | left)?;
+            let w = match add_fd(tx, rights::BASIC | right) {
+                Ok(fd) => fd,
                 Err(e) => {
-                    p.close_handle(l)?;
+                    close_fd(r)?;
                     return Err(e);
                 }
             };
-            let mut bytes = [0; 8];
-            bytes[..4].copy_from_slice(&(l + 3).to_le_bytes());
-            bytes[4..].copy_from_slice(&(r + 3).to_le_bytes());
-            if let Err(e) = copy_to_user(a[3] as usize, &bytes) {
-                p.close_handle(l)?;
-                p.close_handle(r)?;
-                return Err(e);
+            if flags & 2048 != 0 {
+                state.nonblock.lock().extend([r, w]);
             }
-            if a[1] & 2048 != 0 {
-                state
-                    .nonblock
-                    .lock()
-                    .extend([(l + 3) as u64, (r + 3) as u64]);
+            if flags & 0x80000 != 0 {
+                state.cloexec.lock().extend([r, w]);
+            }
+            let mut bytes = [0; 8];
+            bytes[..4].copy_from_slice(&(r as u32).to_ne_bytes());
+            bytes[4..].copy_from_slice(&(w as u32).to_ne_bytes());
+            if let Err(e) = copy_to_user(out as usize, &bytes) {
+                close_fd(r)?;
+                close_fd(w)?;
+                return Err(e);
             }
             Ok(0)
         }
@@ -593,6 +845,17 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
             }
             Ok(0)
         }
+        169 => {
+            if a[0] != 0 {
+                let ns = crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?;
+                let mut tv = [0; 16];
+                tv[..8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
+                tv[8..].copy_from_slice(&((ns % 1_000_000_000) / 1000).to_le_bytes());
+                copy_to_user(a[0] as usize, &tv)?;
+            }
+            if a[1] != 0 { copy_to_user(a[1] as usize, &[0; 8])?; }
+            Ok(0)
+        }
         113 => {
             let ns = match a[0] {
                 0 => crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?,
@@ -604,7 +867,24 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
             buf[8..].copy_from_slice(&(ns % 1_000_000_000).to_le_bytes());
             copy_to_user(a[1] as usize, &buf).map(|_| 0)
         }
-        34 => fs::ops::mkdir(&path(a[0], a[1])?).map(|_| 0),
+        166 => Ok(state
+            .umask
+            .swap((a[0] & 0o777) as u32, core::sync::atomic::Ordering::Relaxed)
+            as u64),
+        34 => fs::ops::mkdir_mode(
+            &path(a[0], a[1])?,
+            (a[2] & 0o777 & !u64::from(state.umask.load(core::sync::atomic::Ordering::Relaxed)))
+                as u16,
+        )
+        .map(|_| 0),
+        52 => p
+            .get::<fs::File>(handle(a[0])?, 0)?
+            .node()
+            .chmod((a[1] & 0o777) as u16)
+            .map(|_| 0),
+        53 => fs::OpenNode::new(&path(a[0], a[1])?)?
+            .chmod((a[2] & 0o777) as u16)
+            .map(|_| 0),
         35 => {
             let path = path(a[0], a[1])?;
             match a[2] {
@@ -614,9 +894,13 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
             }
             .map(|_| 0)
         }
-        38 | 276 if n == 38 || a[4] == 0 => {
-            fs::ops::rename(&path(a[0], a[1])?, &path(a[2], a[3])?).map(|_| 0)
-        }
+        38 | 276 if n == 38 || a[4] <= 1 => fs::ops::rename_mode(
+            &path(a[0], a[1])?,
+            &path(a[2], a[3])?,
+            n == 276 && a[4] == 1,
+        )
+        .map(|_| 0),
+        32 => flock(p.get::<fs::File>(handle(a[0])?, 0)?, a[1]),
         46 => p
             .get::<fs::File>(handle(a[0])?, rights::WRITE)?
             .node()
@@ -628,6 +912,26 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
         82 | 83 => {
             p.get::<fs::File>(handle(a[0])?, 0)?;
             fs::sync_all().map(|_| 0)
+        }
+        48 => {
+            let name = path(a[0], a[1])?;
+            let mode = a[2];
+            if mode & !7 != 0 { return Err(Error::INVALID); }
+            let stat = if let Some(file) = proc_snapshot(&name) {
+                file.stat()?
+            } else {
+                fs::ops::stat(&name)?
+            };
+            // The Linux personality runs as uid 0. Executing a regular file still
+            // requires at least one execute bit, including on a read-only image.
+            if mode & 1 != 0 && stat.kind == vibe_abi::fs::KIND_FILE
+                && stat.mode & 0o111 == 0 && !name.starts_with("/linux/bin/") {
+                return Ok((-13i64) as u64);
+            }
+            if mode & 2 != 0 && stat.mode & 0o222 == 0 {
+                return Ok((-13i64) as u64);
+            }
+            Ok(0)
         }
         56 => {
             let path = path(a[0], a[1])?;
@@ -649,6 +953,43 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                     flags |= native;
                 }
             }
+            let open_fd = |file: crate::object::ObjRef, rights| {
+                let fd = add_fd(file, rights)?;
+                if a[2] & 0x80000 != 0 {
+                    state.cloexec.lock().insert(fd);
+                }
+                Ok(fd)
+            };
+            if path == "/dev/tty" {
+                if flags & vf::DIRECTORY != 0 { return Err(Error::NOT_DIR); }
+                let [input, output] = *state.tty_io.lock();
+                let mode = a[2] & 3;
+                if (mode != 1 && input == 0) || (mode != 0 && output == 0) {
+                    return Ok((-6i64) as u64); // ENXIO: no controlling terminal
+                }
+                let e = p.handle(if mode == 1 { output } else { input })?;
+                let mut rights = e.rights;
+                if mode == 0 { rights &= !rights::WRITE; }
+                if mode == 1 { rights &= !rights::READ; }
+                let fd = open_fd(e.obj.clone(), rights)?;
+                if mode == 2 { state.tty_duplex.lock().insert(fd); }
+                if a[2] & 2048 != 0 { state.nonblock.lock().insert(fd); }
+                return Ok(fd);
+            }
+            if path == "/dev/null" {
+                if flags & vf::DIRECTORY != 0 {
+                    return Err(Error::NOT_DIR);
+                }
+                let mut r = rights::BASIC;
+                if flags & vf::READ != 0 {
+                    r |= rights::READ;
+                }
+                if flags & vf::WRITE != 0 {
+                    r |= rights::WRITE;
+                }
+                let file = fs::File::new(alloc::sync::Arc::new(Null));
+                return open_fd(file, r);
+            }
             if let Some(file) = proc_snapshot(&path) {
                 if flags & vf::DIRECTORY != 0 {
                     return Err(Error::NOT_DIR);
@@ -659,20 +1000,21 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                 if flags & (vf::CREATE | vf::EXCL) == vf::CREATE | vf::EXCL {
                     return Err(Error::ALREADY_EXISTS);
                 }
-                return Ok(p.add_handle(file, rights::BASIC | rights::READ)? as u64 + 3);
+                return open_fd(file, rights::BASIC | rights::READ);
             }
-            let (file, r) = fs::ops::open(&path, flags)?;
-            Ok(p.add_handle(file, r)? as u64 + 3)
+            let (file, r) = fs::ops::open_mode(
+                &path,
+                flags,
+                (a[3] & 0o777 & !u64::from(state.umask.load(core::sync::atomic::Ordering::Relaxed)))
+                    as u16,
+            )?;
+            open_fd(file, r)
         }
-        57 if a[0] >= 3 => {
+        57 => {
             if state.epolls.lock().remove(&a[0]).is_some() {
                 return Ok(0);
             }
-            p.close_handle(handle(a[0])?)?;
-            state.nonblock.lock().remove(&a[0]);
-            for ep in state.epolls.lock().values_mut() {
-                ep.remove(&a[0]);
-            }
+            close_fd(a[0])?;
             Ok(0)
         }
         63 | 64 => transfer(n == 64, a[0], a[1], a[2]),
@@ -703,10 +1045,13 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
         }
         78 => {
             let name = path(a[0], a[1])?;
-            let fd = name
-                .strip_prefix("/proc/self/fd/")
-                .ok_or(Error::INVALID)?
-                .parse::<u64>()
+            let Some(number) = name.strip_prefix("/proc/self/fd/") else {
+                if proc_snapshot(&name).is_none() && name != "/dev/tty" {
+                    fs::ops::stat(&name)?;
+                }
+                return Err(Error::INVALID); // Existing non-symlink.
+            };
+            let fd = number.parse::<u64>()
                 .map_err(|_| Error::NOT_FOUND)?;
             if a[3] == 0 {
                 return Err(Error::INVALID);
@@ -758,24 +1103,45 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
             buf[104..108].copy_from_slice(&(crate::mm::PAGE_SIZE as u32).to_le_bytes());
             copy_to_user(a[0] as usize, &buf).map(|_| 0)
         }
-        79 | 80 => {
-            let stat = if n == 79 {
+        79 | 80 | 291 => {
+            let flags = if n == 291 { a[2] } else { a[3] };
+            if n == 291 && !crate::linux_statx::valid(flags, a[3]) { return Err(Error::INVALID); }
+            let mut first = [1];
+            if n != 80 && flags & 0x1000 != 0 && a[1] != 0 {
+                copy_from_user(&mut first, a[1] as usize)?;
+            }
+            let empty_fd = n != 80 && flags & 0x1000 != 0 && (a[1] == 0 || first[0] == 0);
+            let stat = if n != 80 && !empty_fd {
                 let name = path(a[0], a[1])?;
-                match proc_snapshot(&name) {
-                    Some(file) => file.stat()?,
-                    None => fs::ops::stat(&name)?,
+                if name == "/dev/tty" {
+                    crate::linux_statx::tty_stat()
+                } else if let Some(file) = proc_snapshot(&name) {
+                    file.stat()?
+                } else {
+                    let mut stat = fs::ops::stat(&name)?;
+                    if name.starts_with("/linux/bin/") {
+                        stat.mode |= 0o111;
+                    }
+                    stat
                 }
+            } else if empty_fd && a[0] as i32 == -100 {
+                fs::ops::stat(&state.cwd.lock())?
             } else {
-                p.get::<fs::File>(handle(a[0])?, 0)?.stat()?
+                let h = handle(a[0])?;
+                let e = p.handle(h)?;
+                if crate::object::downcast_ref::<crate::object::channel::Channel>(&e.obj).is_some_and(|c| c.is_terminal())
+                    || crate::object::downcast_ref::<fs::console::Console>(&e.obj).is_some() {
+                    crate::linux_statx::tty_stat()
+                } else { p.get::<fs::File>(h, 0)?.stat()? }
             };
+            if n == 291 {
+                return copy_to_user(a[4] as usize, &crate::linux_statx::encode(&stat)).map(|_| 0);
+            }
             let mut buf = [0u8; 128];
+            buf[..8].copy_from_slice(&(stat.fs_id as u64).to_le_bytes());
             buf[8..16].copy_from_slice(&stat.ino.to_le_bytes());
             let mode = stat.mode
-                | if stat.kind == vibe_abi::fs::KIND_DIR {
-                    0o040000
-                } else {
-                    0o100000
-                };
+                | match stat.kind { vibe_abi::fs::KIND_DIR => 0o040000, vibe_abi::fs::KIND_DEVICE => 0o020000, _ => 0o100000 };
             buf[16..20].copy_from_slice(&mode.to_le_bytes());
             buf[20..24].copy_from_slice(&stat.nlink.to_le_bytes());
             buf[48..56].copy_from_slice(&stat.size.to_le_bytes());
@@ -824,6 +1190,7 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
             Ok(t.tid())
         }
         172 => Ok(p.pid()),
+        173 => Ok(p.parent_pid()),
         174..=177 => Ok(0),
         214 => Ok(0),
         215 => p.vm.unmap(a[0] as usize, a[1] as usize).map(|_| 0),
@@ -833,12 +1200,17 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                 .ok_or(Error::INVALID)?;
             let prot = u32::try_from(a[2]).map_err(|_| Error::INVALID)?;
             let flags = a[3];
-            if prot & !7 != 0 || prot & 6 == 6 || flags & 3 != 2 || len == 0 {
+            let shared_read = flags & 3 == 1 && flags & 32 == 0 && prot == 1;
+            if prot & !7 != 0 || prot & 6 == 6 || (flags & 3 != 2 && !shared_read) || len == 0 {
                 return Err(Error::INVALID);
             }
             let v = Vmo::new_anon(len)?;
             if flags & 32 == 0 {
                 let f = p.get::<fs::File>(handle(a[4])?, rights::READ)?;
+                // Only immutable backing can satisfy a shared mapping with a snapshot.
+                if shared_read && f.stat()?.flags & vibe_abi::fs::FLAG_READ_ONLY == 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
                 if a[5] % 4096 != 0 {
                     return Err(Error::INVALID);
                 }
@@ -876,7 +1248,7 @@ fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
                 0,
                 len,
                 prot,
-                if prot & 4 != 0 { 5 } else { 3 },
+                if shared_read { 1 } else if prot & 4 != 0 { 5 } else { 3 },
                 fixed,
                 false,
             )

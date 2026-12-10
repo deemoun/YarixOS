@@ -1,0 +1,102 @@
+"""Verify Debian's Qt Analog Clock opens, draws and closes in a disposable YarixOS guest."""
+import argparse
+from contextlib import contextmanager
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+from guest_serial import root, wait_for
+
+
+def screenshot(monitor, path):
+    monitor.sendall(f"screendump {path}\n".encode())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if path.is_file():
+            parts = path.read_bytes().split(b"\n", 3)
+            if len(parts) == 4:
+                width, height = map(int, parts[1].split())
+                if len(parts[3]) == width * height * 3:
+                    return parts[3]
+        time.sleep(0.05)
+    raise RuntimeError("incomplete guest screenshot")
+
+
+@contextmanager
+def guest_session(arch, bios=False, seed=None):
+    if arch == "aarch64":
+        image = root / "target/vibeos/release"
+        args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
+                "-kernel", image / "kernel.bin", "-initrd", image / "system.img",
+                "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
+                "-device", "virtio-keyboard-device", "-device", "virtio-gpu-device",
+                "-device", "virtio-blk-device,drive=data"]
+    else:
+        args = ["qemu-system-x86_64", "-cpu", "qemu64,+rdrand", "-machine", "q35", "-boot", "d",
+                "-cdrom", root / "target/x86-native/YarixOS-x86_64.iso",
+                "-device", "virtio-blk-pci,drive=data,disable-legacy=on"]
+    with tempfile.TemporaryDirectory() as tmp:
+        disk = Path(tmp) / "data.img"
+        subprocess.run([root / "target/debug/examples/vibefs", "mkfs", disk, "--size", "160M"], check=True)
+        if seed:
+            seed(disk)
+        if arch == "x86_64" and not bios:
+            # Use the normal desktop launcher's firmware when QEMU ships the pair.
+            firmware = Path(shutil.which("qemu-system-x86_64")).resolve().parents[1] / "share/qemu"
+            code = firmware / "edk2-x86_64-code.fd"
+            variables = firmware / "edk2-i386-vars.fd"
+            if code.is_file() and variables.is_file():
+                nvram = Path(tmp) / "vars.fd"
+                shutil.copyfile(variables, nvram)
+                args.extend(["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+                             "-drive", f"if=pflash,format=raw,file={nvram}"])
+        monitor, peer = socket.socketpair()
+        with monitor, peer, subprocess.Popen(args + [
+                "-m", "512", "-display", "none", "-nic", "none", "-serial", "stdio",
+                "-chardev", f"socket,id=mon,fd={peer.fileno()}", "-mon", "chardev=mon,mode=readline",
+                "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(),),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
+            try:
+                wait_for(guest, b"$ ", b"first frame on screen")
+                yield guest, monitor, Path(tmp)
+            finally:
+                guest.kill()
+
+
+def run(arch, bios=False):
+    with guest_session(arch, bios) as (guest, monitor, tmp):
+        guest.stdin.write(b"cd /data; tar -xf /examples/linux/QtClock.tar.gz && echo package-ready\r")
+        guest.stdin.flush()
+        wait_for(guest, b"\npackage-ready")
+        guest.stdin.write(b"linuxrun --window /data/QtClock/analogclock; printf 'clock-exit=%d\\n' $?\r")
+        guest.stdin.flush()
+        wait_for(guest, b"presented 200x200 Qt frame")
+        time.sleep(0.5)
+        pixels = screenshot(monitor, Path(tmp) / "clock.ppm")
+        # The stock example paints its hour hand and tick marks solid purple.
+        if pixels.count(bytes([127, 0, 127])) < 50:
+            raise RuntimeError("Qt clock hand missing from compositor output")
+        monitor.sendall(b"sendkey alt-f4 80\n")
+        wait_for(guest, b"clock-exit=0")
+        # Verify the persisted record has its original kernel timestamp and return value.
+        command = ("linuxrun /linux/bin/busybox grep -Eq "
+                   "'^\\[\\+[0-9]+ms\\] linuxrun pid=[0-9]+ image=analogclock.*eventfd2#[0-9]+.* = [0-9]+$' "
+                   "/data/log/system.log && printf 'eventfd-%s\\n' logged\r")
+        guest.stdin.write(command.encode())
+        guest.stdin.flush()
+        wait_for(guest, b"eventfd-logged")
+        guest.stdin.write(b"linuxrun /linux/bin/busybox stat -c 'runtime-mode=%a' /data/home/.qt-runtime\r")
+        guest.stdin.flush()
+        wait_for(guest, b"runtime-mode=700")
+        print(f"{arch}: extracted, drew and closed the unmodified Qt clock")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("arch", choices=("aarch64", "x86_64"))
+    parser.add_argument("--bios", action="store_true", help="use legacy BIOS for x86-64")
+    args = parser.parse_args()
+    run(args.arch, args.bios)

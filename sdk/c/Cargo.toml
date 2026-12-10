@@ -9,6 +9,7 @@ test = false
 bench = false
 
 [features]
+window = ["dep:vibe-app", "dep:vibe-gfx", "dep:vibe-proto"]
 dosbox = ["dep:vibe-app", "dep:vibe-gfx", "dep:vibe-proto", "dep:vibe-ui"]
 
 [dependencies]

@@ -128,3 +128,18 @@ unsafe extern "C" fn yarix_dos_utc(seconds: i64, out: *mut i32) -> i32 {
     unsafe { core::ptr::copy_nonoverlapping(fields.as_ptr().cast::<i32>(), out, fields.len()) };
     0
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_timezone_seconds() -> i64 {
+    let value = vibe_rt::sys::syscall(vibe_abi::sys::CLOCK_TIMEZONE, [0; 6]);
+    if (0..=1560).contains(&value) { (value - 720) * 60 } else { 0 }
+}
+
+/// POSIX clock ticks are microseconds in the musl headers used by the SDK.
+#[unsafe(no_mangle)]
+extern "C" fn clock() -> c_long {
+    let pid = vibe_rt::process::pid();
+    vibe_rt::sysinfo::processes().ok()
+        .and_then(|list| list.into_iter().find(|p| p.pid == pid))
+        .map_or(-1, |p| (p.cpu_ns / 1000) as c_long)
+}

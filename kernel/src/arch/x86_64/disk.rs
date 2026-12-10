@@ -197,6 +197,25 @@ pub fn sync() -> Result<(), i64> {
 pub fn lookup(path: &str) -> Result<u64, i64> {
     with(|fs| fs.resolve(path))
 }
+/// Reconstruct the directory path at lookup time so rename does not stale a dirfd.
+pub fn directory_path(mut ino: u64) -> Result<String, i64> {
+    with(|fs| {
+        if fs.stat(ino)?.kind != vibe_fs::Kind::Dir { return Err(vibe_fs::Error::NotDir); }
+        let mut parts = Vec::new();
+        let mut bytes = 0;
+        while ino != vibe_fs::ROOT_INO {
+            let parent = fs.stat(ino)?.parent;
+            let entry = fs.read_dir(parent)?.into_iter().find(|e| e.ino == ino)
+                .ok_or(vibe_fs::Error::NotFound)?;
+            bytes += entry.name().len() + 1;
+            if bytes > 4096 { return Err(vibe_fs::Error::Invalid); }
+            parts.push(String::from(entry.name()));
+            ino = parent;
+        }
+        parts.reverse();
+        Ok(alloc::format!("/data/{}", parts.join("/")))
+    })
+}
 pub struct OpenFile { pub ino: u64, writable: bool }
 
 impl Drop for OpenFile {
@@ -211,6 +230,9 @@ impl Drop for OpenFile {
 }
 
 pub fn open(path: &str, flags: u32) -> Result<OpenFile, i64> {
+    open_mode(path, flags, 0o644)
+}
+pub fn open_mode(path: &str, flags: u32, mode: u16) -> Result<OpenFile, i64> {
     use vibe_abi::fs as abi;
     with(|fs| {
         let ino = match fs.resolve(path) {
@@ -222,7 +244,7 @@ pub fn open(path: &str, flags: u32) -> Result<OpenFile, i64> {
             }
             Err(Error::NotFound) if flags & abi::CREATE != 0 => {
                 let (p, n) = fs.resolve_parent(path)?;
-                fs.create(p, n, vibe_fs::Kind::File)?
+                fs.create_mode(p, n, vibe_fs::Kind::File, mode)?
             }
             Err(e) => return Err(e),
         };
@@ -263,10 +285,16 @@ pub fn read(ino: u64, off: u64, buf: &mut [u8]) -> Result<usize, i64> {
 pub fn write(ino: u64, off: u64, buf: &[u8]) -> Result<usize, i64> {
     with(|fs| fs.write_at(ino, off, buf))
 }
+pub fn truncate(ino: u64, length: u64) -> Result<(), i64> {
+    with(|fs| fs.truncate(ino, length))
+}
 pub fn mkdir(path: &str) -> Result<(), i64> {
+    mkdir_mode(path, 0o755)
+}
+pub fn mkdir_mode(path: &str, mode: u16) -> Result<(), i64> {
     with(|fs| {
         let (p, n) = fs.resolve_parent(path)?;
-        fs.mkdir(p, n)?;
+        fs.create_mode(p, n, vibe_fs::Kind::Dir, mode)?;
         fs.sync()
     })
 }

@@ -80,6 +80,7 @@ pub mod launch;
 pub mod channel;
 pub mod cli;
 pub mod desktop;
+pub mod opener;
 pub mod display;
 pub mod env;
 pub mod error;

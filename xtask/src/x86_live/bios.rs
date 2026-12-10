@@ -4,6 +4,7 @@ pub(super) fn install(
     disk: &mut [u8],
     app: &[u8],
     dest: &Path,
+    offset: usize,
     capacity: usize,
 ) -> Result<(), String> {
     let word = |i: usize| u16::from_le_bytes(app[i..i + 2].try_into().unwrap()) as usize;
@@ -14,7 +15,7 @@ pub(super) fn install(
     if size > capacity || entry >= size || dword(pe + 48) != 0x1000000 || dword(pe + 52) != 0 {
         return Err("unexpected BIOS PE layout".into());
     }
-    let flat = &mut disk[65 << 20..(65 << 20) + capacity];
+    let flat = &mut disk[offset..offset + capacity];
     let headers = dword(pe + 84);
     flat[..headers].copy_from_slice(&app[..headers]);
     for n in 0..word(pe + 6) {
@@ -41,8 +42,8 @@ pub(super) fn install(
             "x86_64-none-elf",
             "-c",
             "boot/x86-live/bios.S",
-            "-DPAYLOAD=133120",
         ])
+        .arg(format!("-DPAYLOAD={}", offset / 512))
         .arg(format!("-DENTRY={}", 0x1000000 + entry))
         .arg(format!("-DCHUNKS={}", size.div_ceil(32768)))
         .arg("-o")

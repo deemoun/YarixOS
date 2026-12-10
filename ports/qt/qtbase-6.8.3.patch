@@ -1,0 +1,595 @@
+--- a/src/corelib/thread/qyieldcpu.h
++++ b/src/corelib/thread/qyieldcpu.h
+@@ -31,7 +31,9 @@
+     noexcept
+ #endif
+ {
+-#if __has_builtin(__yield)
++#if __has_builtin(__builtin_arm_yield)
++    __builtin_arm_yield();
++#elif __has_builtin(__yield)
+     __yield();              // Generic
+ #elif defined(_YIELD_PROCESSOR) && defined(Q_CC_MSVC)
+     _YIELD_PROCESSOR();     // Generic; MSVC's <atomic>
+--- a/src/corelib/global/qsystemdetection.h
++++ b/src/corelib/global/qsystemdetection.h
+@@ -129,6 +129,8 @@
+ #  define Q_OS_VXWORKS
+ #elif defined(__HAIKU__)
+ #  define Q_OS_HAIKU
++#elif defined(__YARIXOS__)
++#  define Q_OS_YARIX
+ #elif defined(__MAKEDEPEND__)
+ #else
+ #  error "Qt has not been ported to this OS - see http://www.qt-project.org/"
+--- a/src/3rdparty/pcre2/CMakeLists.txt
++++ b/src/3rdparty/pcre2/CMakeLists.txt
+@@ -53,7 +53,7 @@
+ ## Scopes:
+ #####################################################################
+ 
+-qt_internal_extend_target(BundledPcre2 CONDITION QNX OR UIKIT
++qt_internal_extend_target(BundledPcre2 CONDITION QNX OR UIKIT OR QT_QMAKE_TARGET_MKSPEC STREQUAL "yarix-clang"
+     DEFINES
+         PCRE2_DISABLE_JIT
+ )
+--- a/src/corelib/global/qtenvironmentvariables.cpp
++++ b/src/corelib/global/qtenvironmentvariables.cpp
+@@ -277,7 +277,7 @@
+ #if defined(Q_CC_MSVC)
+     const auto locker = qt_scoped_lock(environmentMutex);
+     return _putenv_s(varName, value.data()) == 0;
+-#elif (defined(_POSIX_VERSION) && (_POSIX_VERSION-0) >= 200112L) || defined(Q_OS_HAIKU)
++#elif (defined(_POSIX_VERSION) && (_POSIX_VERSION-0) >= 200112L) || defined(Q_OS_HAIKU) || defined(Q_OS_YARIX)
+     // POSIX.1-2001 has setenv
+     const auto locker = qt_scoped_lock(environmentMutex);
+     return setenv(varName, value.data(), true) == 0;
+@@ -313,7 +313,7 @@
+ #if defined(Q_CC_MSVC)
+     const auto locker = qt_scoped_lock(environmentMutex);
+     return _putenv_s(varName, "") == 0;
+-#elif (defined(_POSIX_VERSION) && (_POSIX_VERSION-0) >= 200112L) || defined(Q_OS_BSD4) || defined(Q_OS_HAIKU)
++#elif (defined(_POSIX_VERSION) && (_POSIX_VERSION-0) >= 200112L) || defined(Q_OS_BSD4) || defined(Q_OS_HAIKU) || defined(Q_OS_YARIX)
+     // POSIX.1-2001, BSD and Haiku have unsetenv
+     const auto locker = qt_scoped_lock(environmentMutex);
+     return unsetenv(varName) == 0;
+--- a/src/corelib/kernel/qcore_unix_p.h
++++ b/src/corelib/kernel/qcore_unix_p.h
+@@ -328,6 +328,8 @@
+ 
+ // - VxWorks & iOS/tvOS/watchOS don't have processes
+ #if QT_CONFIG(process)
++// YarixOS starts native children with posix_spawn.
++#ifndef Q_OS_YARIX
+ static inline int qt_safe_execve(const char *filename, char *const argv[],
+                                  char *const envp[])
+ {
+@@ -349,6 +351,8 @@
+     QT_EINTR_LOOP(ret, ::execvp(file, argv));
+     return ret;
+ }
++
++#endif
+ 
+ static inline pid_t qt_safe_waitpid(pid_t pid, int *status, int options)
+ {
+--- a/src/corelib/io/qfilesystemengine_unix.cpp
++++ b/src/corelib/io/qfilesystemengine_unix.cpp
+@@ -177,7 +177,12 @@
+ // fallback set
+ [[maybe_unused]] qint64 atime(const QT_STATBUF &statBuffer, ulong)
+ {
++#ifdef Q_OS_YARIX
++    Q_UNUSED(statBuffer);
++    return 0; // This timestamp is unavailable in the native VFS.
++#else
+     return time_t_toMsecs(statBuffer.st_atime);
++#endif
+ }
+ [[maybe_unused]] qint64 birthtime(const QT_STATBUF &, ulong)
+ {
+@@ -185,7 +190,12 @@
+ }
+ [[maybe_unused]] qint64 ctime(const QT_STATBUF &statBuffer, ulong)
+ {
++#ifdef Q_OS_YARIX
++    Q_UNUSED(statBuffer);
++    return 0; // This timestamp is unavailable in the native VFS.
++#else
+     return time_t_toMsecs(statBuffer.st_ctime);
++#endif
+ }
+ [[maybe_unused]] qint64 mtime(const QT_STATBUF &statBuffer, ulong)
+ {
+@@ -455,8 +465,13 @@
+     metadataChangeTime_ = GetFileTimes::ctime(statBuffer, 0);
+     modificationTime_ = GetFileTimes::mtime(statBuffer, 0);
+ 
++#ifdef Q_OS_YARIX
++    userId_ = getuid();
++    groupId_ = getgid();
++#else
+     userId_ = statBuffer.st_uid;
+     groupId_ = statBuffer.st_gid;
++#endif
+ }
+ 
+ void QFileSystemMetaData::fillFromDirEnt(const QT_DIRENT &entry)
+--- a/src/corelib/CMakeLists.txt
++++ b/src/corelib/CMakeLists.txt
+@@ -1047,7 +1047,7 @@
+         io/qfilesystemiterator_win.cpp
+ )
+ 
+-qt_internal_extend_target(Core CONDITION QT_FEATURE_process AND UNIX
++qt_internal_extend_target(Core CONDITION QT_FEATURE_process AND UNIX AND NOT CMAKE_SYSTEM_NAME STREQUAL "YarixOS"
+     SOURCES
+         ../3rdparty/forkfd/forkfd.h
+         io/forkfd_qt.c
+--- a/src/corelib/io/qprocess_unix.cpp
++++ b/src/corelib/io/qprocess_unix.cpp
+@@ -45,7 +45,12 @@
+ #endif
+ 
+ #if QT_CONFIG(process)
++#ifdef Q_OS_YARIX
++#include <spawn.h>
++#include <sys/wait.h>
++#else
+ #include <forkfd.h>
++#endif
+ #endif
+ 
+ #ifndef O_PATH
+@@ -240,6 +245,48 @@
+     const QProcessPrivate *d;
+     CharPointerList argv;
+     CharPointerList envp;
++#ifdef Q_OS_YARIX
++    QChildProcess(QProcessPrivate *proc)
++        : d(proc), argv(resolveExecutable(proc->program), proc->arguments),
++          envp(proc->environmentPrivate()) {}
++    bool ok() const { return true; }
++    void cleanup() {}
++    int spawn(pid_t *pid, bool detached) const {
++        if (d->unixExtras && (d->unixExtras->childProcessModifier ||
++                              d->unixExtras->processParameters.flags))
++            return ENOTSUP;
++        posix_spawn_file_actions_t actions;
++        int error = posix_spawn_file_actions_init(&actions);
++        if (error) return error;
++        auto redirect = [&](int source, int target) {
++            if (source >= 0 && !error)
++                error = posix_spawn_file_actions_adddup2(&actions, source, target);
++        };
++        redirect(d->stdinChannel.pipe[0], 0);
++        redirect(d->stdoutChannel.pipe[1], 1);
++        redirect(d->stderrChannel.pipe[1], 2);
++        if (d->stderrChannel.pipe[1] < 0 && d->processChannelMode == QProcess::MergedChannels)
++            redirect(1, 2);
++        QByteArray cwd = QFile::encodeName(d->workingDirectory);
++        if (!error)
++            error = yarix_spawn(pid, argv[0], &actions, argv, envp ? (char **)envp : environ,
++                                cwd.isEmpty() ? nullptr : cwd.constData(), detached);
++        posix_spawn_file_actions_destroy(&actions);
++        return error;
++    }
++    int startChild(pid_t *pid) const {
++        int error = spawn(pid, false);
++        if (error) { errno = error; return -1; }
++        int fd = yarix_child_fd(*pid);
++        if (fd < 0) {
++            int saved = errno;
++            yarix_terminate_child(*pid);
++            waitpid(*pid, nullptr, 0);
++            errno = saved;
++        }
++        return fd;
++    }
++#else
+     sigset_t oldsigset;
+     int workingDirectory = -2;
+     bool isUsingVfork = usingVfork();
+@@ -361,6 +408,8 @@
+ #else
+     void disableThreadCancellations() noexcept {}
+     void restoreThreadCancellations() {}
++#endif
++
+ #endif
+ 
+     static QString resolveExecutable(const QString &program);
+@@ -634,6 +683,9 @@
+     return program;
+ }
+ 
++#ifdef Q_OS_YARIX
++
++#else
+ extern "C" {
+ __attribute__((weak)) pid_t __interceptor_vfork();
+ }
+@@ -685,6 +737,8 @@
+ {
+     return globalUsingVfork();
+ }
++#endif
++
+ #endif
+ 
+ void QProcessPrivate::startProcess()
+@@ -799,6 +853,13 @@
+             .arg(std::move(complement), qt_error_string(err.code));
+ }
+ 
++#ifdef Q_OS_YARIX
++void QProcess::failChildProcessModifier(const char *, int) noexcept
++{
++    // YarixOS rejects child modifiers before spawn.
++    abort();
++}
++#else
+ Q_NORETURN void
+ failChildProcess(const QProcessPrivate *d, const char *description, int code) noexcept
+ {
+@@ -960,6 +1021,8 @@
+     failChildProcess(d, "execve", errno);
+ }
+ 
++#endif
++
+ bool QProcessPrivate::processStarted(QString *errorMessage)
+ {
+     Q_Q(QProcess);
+@@ -1003,6 +1066,10 @@
+ qint64 QProcessPrivate::bytesAvailableInChannel(const Channel *channel) const
+ {
+     Q_ASSERT(channel->pipe[0] != INVALID_Q_PIPE);
++#ifdef Q_OS_YARIX
++    // Reads on this pipe are nonblocking and return the actual byte count.
++    qint64 available = 4096;
++#else
+     int nbytes = 0;
+     qint64 available = 0;
+     if (::ioctl(channel->pipe[0], FIONREAD, (char *) &nbytes) >= 0)
+@@ -1010,6 +1077,8 @@
+ #if defined (QPROCESS_DEBUG)
+     qDebug("QProcessPrivate::bytesAvailableInChannel(%d) == %lld", int(channel - &stdinChannel), available);
+ #endif
++#endif
++
+     return available;
+ }
+ 
+@@ -1113,7 +1182,11 @@
+     qDebug("QProcessPrivate::terminateProcess() pid=%jd", intmax_t(pid));
+ #endif
+     if (pid > 0)
++#ifdef Q_OS_YARIX
++        yarix_terminate_child(pid);
++#else
+         ::kill(pid, SIGTERM);
++#endif
+ }
+ 
+ void QProcessPrivate::killProcess()
+@@ -1122,7 +1195,11 @@
+     qDebug("QProcessPrivate::killProcess() pid=%jd", intmax_t(pid));
+ #endif
+     if (pid > 0)
++#ifdef Q_OS_YARIX
++        yarix_terminate_child(pid);
++#else
+         ::kill(pid, SIGKILL);
++#endif
+ }
+ 
+ bool QProcessPrivate::waitForStarted(const QDeadlineTimer &deadline)
+@@ -1283,6 +1360,12 @@
+ {
+     Q_ASSERT(forkfd != -1);
+ 
++#ifdef Q_OS_YARIX
++    int status = 0;
++    int ret = waitpid(pid, &status, 0);
++    exitCode = ret < 0 ? -1 : WEXITSTATUS(status);
++    exitStatus = ret < 0 ? QProcess::CrashExit : QProcess::NormalExit;
++#else
+     // read the process information from our fd
+     forkfd_info info = {}; // Silence -Wmaybe-uninitialized; Thiago says forkfd_wait cannot fail here
+                            // (QTBUG-119081)
+@@ -1292,10 +1375,16 @@
+     exitCode = info.status;
+     exitStatus = info.code == CLD_EXITED ? QProcess::NormalExit : QProcess::CrashExit;
+ 
++#endif
++
+     delete stateNotifier;
+     stateNotifier = nullptr;
+ 
++#ifdef Q_OS_YARIX
++    qt_safe_close(forkfd);
++#else
+     QT_EINTR_LOOP(ret, forkfd_close(forkfd));
++#endif
+     forkfd = -1; // Child is dead, don't try to kill it anymore
+ 
+ #if defined QPROCESS_DEBUG
+@@ -1306,6 +1395,15 @@
+ 
+ bool QProcessPrivate::startDetached(qint64 *pid)
+ {
++#ifdef Q_OS_YARIX
++    if (!openChannelsForDetached()) { closeChannels(); return false; }
++    pid_t child = 0;
++    int error = QChildProcess(this).spawn(&child, true);
++    closeChannels();
++    if (error) setErrorAndEmit(QProcess::FailedToStart, qt_error_string(error));
++    if (pid) *pid = error ? -1 : child;
++    return error == 0;
++#else
+     AutoPipe startedPipe, pidPipe;
+     if (!startedPipe || !pidPipe) {
+         setErrorAndEmit(QProcess::FailedToStart, "pipe: "_L1 + qt_error_string(errno));
+@@ -1382,6 +1480,9 @@
+                         startFailureErrorMessage(childStatus, startResult));
+     }
+     return success;
++#endif
++
++
+ }
+ 
+ #endif // QT_CONFIG(process)
+--- a/src/corelib/global/qsimd.cpp
++++ b/src/corelib/global/qsimd.cpp
+@@ -132,6 +132,10 @@
+     }
+     // fall back to compile-time flags if getauxval failed
+ #elif defined(Q_OS_DARWIN) && defined(Q_PROCESSOR_ARM)
++#if defined(Q_PROCESSOR_ARM_64)
++    // Advanced SIMD is part of the Darwin arm64 ABI, including when sysctl is unavailable.
++    features |= CpuFeatureNEON;
++#endif
+     unsigned feature;
+     size_t len = sizeof(feature);
+     if (sysctlbyname("hw.optional.neon", &feature, &len, nullptr, 0) == 0)
+--- a/src/plugins/platforms/CMakeLists.txt
++++ b/src/plugins/platforms/CMakeLists.txt
+@@ -56,3 +56,7 @@
+ if(QT_FEATURE_vkkhrdisplay)
+     add_subdirectory(vkkhrdisplay)
+ endif()
++
++if(CMAKE_SYSTEM_NAME STREQUAL "YarixOS")
++    add_subdirectory("${YARIX_QPA_SOURCE}" yarix)
++endif()
+--- a/src/corelib/kernel/qeventdispatcher_unix.cpp
++++ b/src/corelib/kernel/qeventdispatcher_unix.cpp
+@@ -20,7 +20,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
+-#if __has_include(<sys/eventfd.h>)
++#if __has_include(<sys/eventfd.h>) && !defined(Q_OS_YARIX)
+ #  include <sys/eventfd.h>
+ static constexpr bool UsingEventfd = true;
+ #else
+--- a/src/corelib/thread/qthread_unix.cpp
++++ b/src/corelib/thread/qthread_unix.cpp
+@@ -326,7 +326,7 @@
+ 
+ void *QThreadPrivate::start(void *arg)
+ {
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_YARIX)
+     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+     QThread *thr = reinterpret_cast<QThread *>(arg);
+@@ -335,7 +335,9 @@
+     // this ensures the thread-local is created as early as possible
+     set_thread_data(data);
+ 
++#ifndef Q_OS_YARIX
+     pthread_cleanup_push([](void *arg) { static_cast<QThread *>(arg)->d_func()->finish(); }, arg);
++#endif
+     terminate_on_exception([&] {
+         {
+             QMutexLocker locker(&thr->d_func()->mutex);
+@@ -368,7 +370,7 @@
+ #endif
+ 
+         emit thr->started(QThread::QPrivateSignal());
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_YARIX)
+         pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, nullptr);
+         pthread_testcancel();
+ #endif
+@@ -377,7 +379,11 @@
+ 
+     // This calls finish(); later, the currentThreadCleanup thread-local
+     // destructor will call cleanup().
++#ifdef Q_OS_YARIX
++    thr->d_func()->finish();
++#else
+     pthread_cleanup_pop(1);
++#endif
+     return nullptr;
+ }
+ 
+@@ -390,7 +396,7 @@
+         // Disable cancellation; we're already in the finishing touches of this
+         // thread, and we don't want cleanup to be disturbed by
+         // abi::__forced_unwind being thrown from all kinds of functions.
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_YARIX)
+         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+ 
+@@ -417,7 +423,7 @@
+ 
+         // Disable cancellation again: we did it above, but some user code
+         // running between finish() and cleanup() may have turned them back on.
+-#ifdef PTHREAD_CANCEL_DISABLE
++#if defined(PTHREAD_CANCEL_DISABLE) && !defined(Q_OS_YARIX)
+         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+ #endif
+ 
+@@ -811,7 +817,9 @@
+ 
+ void QThread::terminate()
+ {
+-#if !defined(Q_OS_ANDROID)
++#if defined(Q_OS_YARIX)
++    qWarning("QThread::terminate: asynchronous thread cancellation is unavailable on YarixOS");
++#elif !defined(Q_OS_ANDROID)
+     Q_D(QThread);
+     QMutexLocker locker(&d->mutex);
+ 
+@@ -878,7 +886,7 @@
+                "Current thread was not started with QThread.");
+ 
+     Q_UNUSED(thr);
+-#if defined(Q_OS_ANDROID)
++#if defined(Q_OS_ANDROID) || defined(Q_OS_YARIX)
+     Q_UNUSED(enabled);
+ #else
+     pthread_setcancelstate(enabled ? PTHREAD_CANCEL_ENABLE : PTHREAD_CANCEL_DISABLE, nullptr);
+--- a/src/corelib/io/qlockfile_unix.cpp
++++ b/src/corelib/io/qlockfile_unix.cpp
+@@ -23,7 +23,7 @@
+ #include <sys/file.h>  // flock
+ #endif
+ 
+-#if defined(Q_OS_RTEMS)
++#if defined(Q_OS_RTEMS) || defined(Q_OS_YARIX)
+ // flock() does not work in these OSes and produce warnings when we try to use
+ #  undef LOCK_EX
+ #  undef LOCK_NB
+@@ -182,9 +182,16 @@
+     return success;
+ }
+ 
++#ifdef Q_OS_YARIX
++extern "C" int yarix_process_exists(qint64);
++#endif
+ bool QLockFilePrivate::isProcessRunning(qint64 pid, const QString &appname)
+ {
++#ifdef Q_OS_YARIX
++    if (yarix_process_exists(pid) == 0)
++#else
+     if (::kill(pid_t(pid), 0) == -1 && errno == ESRCH)
++#endif
+         return false; // PID doesn't exist anymore
+ 
+     const QString processName = processNameByPid(pid);
+--- a/src/3rdparty/double-conversion/double-conversion/string-to-double.cc
++++ b/src/3rdparty/double-conversion/double-conversion/string-to-double.cc
+@@ -52,9 +52,13 @@
+ namespace {
+ 
+ inline char ToLower(char ch) {
++#ifdef __YARIXOS__
++  return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
++#else
+   static const std::ctype<char>& cType =
+       std::use_facet<std::ctype<char> >(std::locale::classic());
+   return cType.tolower(ch);
++#endif
+ }
+ 
+ inline char Pass(char ch) {
+--- a/src/corelib/plugin/qlibrary_unix.cpp
++++ b/src/corelib/plugin/qlibrary_unix.cpp
+@@ -82,6 +82,15 @@
+     return QStringList() << "lib"_L1;
+ }
+ 
++#ifdef Q_OS_YARIX
++bool QLibraryPrivate::load_sys()
++{
++    errorString = QLibrary::tr("This YarixOS build uses statically linked plugins.");
++    return false;
++}
++bool QLibraryPrivate::unload_sys() { return false; }
++QFunctionPointer QLibraryPrivate::resolve_sys(const char *) { return nullptr; }
++#else
+ bool QLibraryPrivate::load_sys()
+ {
+ #if defined(Q_OS_WASM) && defined(QT_STATIC)
+@@ -276,4 +285,5 @@
+     return address;
+ }
+ 
++#endif
+ QT_END_NAMESPACE
+--- a/src/corelib/kernel/qcore_unix.cpp
++++ b/src/corelib/kernel/qcore_unix.cpp
+@@ -22,6 +22,10 @@
+ 
+ void qt_ignore_sigpipe() noexcept // noexcept: sigaction(2) is not a Posix Cancellation Point
+ {
++#ifdef __YARIXOS__
++    // Native pipes report EPIPE directly and never raise SIGPIPE.
++    return;
++#else
+     // Set to ignore SIGPIPE once only.
+     Q_CONSTINIT static QBasicAtomicInt atom = Q_BASIC_ATOMIC_INITIALIZER(0);
+     if (!atom.loadRelaxed()) {
+@@ -33,6 +37,7 @@
+         ::sigaction(SIGPIPE, &noaction, nullptr);
+         atom.storeRelaxed(1);
+     }
++#endif
+ }
+ 
+ QByteArray qt_readlink(const char *path)
+--- a/src/widgets/widgets/qmenu.cpp
++++ b/src/widgets/widgets/qmenu.cpp
+@@ -292,6 +292,22 @@
+ QRect QMenuPrivate::popupGeometry(QScreen *screen) const
+ {
+     Q_Q(const QMenu);
++#ifdef Q_OS_YARIX
++    // The platform paints popup windows inside their owning raster surface.
++    QWidget *source = topCausedWidget();
++    if (!source)
++        source = q->parentWidget();
++    if (source && !tornoff) {
++        QWidget *host = source->window();
++        QRect area(host->mapToGlobal(QPoint()), host->size());
++#if QT_CONFIG(menubar)
++        if (auto *bar = qobject_cast<QMenuBar *>(source))
++            area.setTop(bar->mapToGlobal(QPoint(0, bar->height())).y());
++#endif
++        if (!area.isEmpty())
++            return area;
++    }
++#endif
+     if (screen == nullptr
+ #if QT_CONFIG(graphicsview)
+         && q->graphicsProxyWidget() == nullptr
+--- a/src/widgets/styles/qcommonstyle.cpp
++++ b/src/widgets/styles/qcommonstyle.cpp
+@@ -5436,6 +5436,11 @@
+     case SH_SpinBox_SelectOnStep:
+         ret = true;
+         break;
++#ifdef Q_OS_YARIX
++    case SH_Menu_Scrollable:
++        ret = true;
++        break;
++#endif
+     case SH_EtchDisabledText:
+     case SH_DitherDisabledText:
+     case SH_ScrollBar_MiddleClickAbsolutePosition:
+@@ -5459,7 +5464,9 @@
+     case SH_TitleBar_NoBorder:
+     case SH_Slider_StopMouseOverSlider:
+     case SH_RichText_FullWidthSelection:
++#ifndef Q_OS_YARIX
+     case SH_Menu_Scrollable:
++#endif
+     case SH_TabBar_PreferNoArrows:
+     case SH_ScrollBar_LeftClickAbsolutePosition:
+     case SH_SpinBox_AnimateButton:

@@ -160,6 +160,9 @@ extern "C" fn yarix_winsize(fd: i32, out: *mut Size) -> i32 {
 }
 pub(super) fn read(d: &Fd, out: &mut [u8]) -> Result<usize> {
     if !marked(d)? {
+        if d.status.load(core::sync::atomic::Ordering::Relaxed) & 2048 != 0 {
+            return sys::file_read(d.raw, out).map_err(errno);
+        }
         if d.kind != obj::CHANNEL {
             return d.stream.lock().read(out).map_err(errno);
         }
@@ -184,6 +187,7 @@ pub(super) fn read(d: &Fd, out: &mut [u8]) -> Result<usize> {
             Err(Error::SHOULD_WAIT) => (),
             result => return result.map_err(errno),
         }
+        if d.status.load(core::sync::atomic::Ordering::Relaxed) & 2048 != 0 { return Err(11); }
         if t.modes.cc[0] == 0 {
             return Ok(0);
         }
@@ -250,6 +254,15 @@ extern "C" fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32 {
                 };
                 if d.kind == obj::FILE {
                     e.revents = e.events & (IN | OUT);
+                } else if d.kind == obj::PROCESS {
+                    if e.events & IN != 0 {
+                        let mut query = [item(d.raw, signals::TERMINATED)];
+                        match wait_many(&mut query, Some(Instant::from_nanos(0))) {
+                            Ok(_) => e.revents = IN,
+                            Err(Error::TIMED_OUT) => waits.push(item(d.raw, signals::TERMINATED)),
+                            Err(error) => return Err(errno(error)),
+                        }
+                    }
                 } else {
                     let tty = marked(d)?;
                     let mut mask = signals::PEER_CLOSED;

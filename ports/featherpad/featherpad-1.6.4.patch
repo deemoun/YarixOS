@@ -1,0 +1,116 @@
+--- a/featherpad/fpwin.cpp
++++ b/featherpad/fpwin.cpp
+@@ -41,7 +41,7 @@
+ #include <QWindow>
+ #include <QScrollBar>
+ #include <QWidgetAction>
+-#include <fstream> // std::ofstream
++#include <QSaveFile>
+ #include <QPrinter>
+ #include <QClipboard>
+ #include <QProcess>
+@@ -3325,32 +3325,27 @@
+             msgBox.setInformativeText ("<center><i>" + tr ("This may be good for readability under MS Windows.") + "</i></center>");
+             msgBox.setDefaultButton (QMessageBox::No);
+             msgBox.setWindowModality (Qt::WindowModal);
+-            std::ofstream file;
+             switch (msgBox.exec()) {
+             case QMessageBox::Yes:
+                 MSWinLineEnd = true;
+                 contents = textEdit->document()->toPlainText();
+                 contents.replace ("\n", "\r\n");
+                 encodedString = encoder.encode (contents);
+-                txt = encodedString.constData();
+-                file.open (fname.toUtf8().constData());
+-                if (file.is_open())
+                 {
+-                    file << txt;
+-                    file.close();
+-                    success = true;
++                    QSaveFile file (fname);
++                    success = file.open (QIODevice::WriteOnly)
++                              && file.write (encodedString) == encodedString.size()
++                              && file.commit();
+                 }
+                 break;
+             case QMessageBox::No:
+                 contents = textEdit->document()->toPlainText();
+                 encodedString = encoder.encode (contents);
+-                txt = encodedString.constData();
+-                file.open (fname.toUtf8().constData());
+-                if (file.is_open())
+                 {
+-                    file << txt;
+-                    file.close();
+-                    success = true;
++                    QSaveFile file (fname);
++                    success = file.open (QIODevice::WriteOnly)
++                              && file.write (encodedString) == encodedString.size()
++                              && file.commit();
+                 }
+                 break;
+             default:
+@@ -3481,14 +3476,11 @@
+                 contents.replace ("\n", "\r\n");
+                 QStringEncoder encoder = getEncoder (encoding);
+                 QByteArray encodedString = encoder.encode (contents);
+-                const char *txt = encodedString.constData();
+-                std::ofstream file;
+-                file.open (fname.toUtf8().constData());
+-                if (file.is_open())
+                 {
+-                    file << txt;
+-                    file.close();
+-                    success = true;
++                    QSaveFile file (fname);
++                    success = file.open (QIODevice::WriteOnly)
++                              && file.write (encodedString) == encodedString.size()
++                              && file.commit();
+                 }
+             }
+             else
+@@ -3496,14 +3488,11 @@
+                 QString contents = textEdit->document()->toPlainText();
+                 QStringEncoder encoder = getEncoder (encoding);
+                 QByteArray encodedString = encoder.encode (contents);
+-                const char *txt = encodedString.constData();
+-                std::ofstream file;
+-                file.open (fname.toUtf8().constData());
+-                if (file.is_open())
+                 {
+-                    file << txt;
+-                    file.close();
+-                    success = true;
++                    QSaveFile file (fname);
++                    success = file.open (QIODevice::WriteOnly)
++                              && file.write (encodedString) == encodedString.size()
++                              && file.commit();
+                 }
+             }
+         }
+--- a/featherpad/main.cpp
++++ b/featherpad/main.cpp
+@@ -112,10 +112,12 @@
+     }
+ 
+     // Handle SIGQUIT, SIGINT, SIGTERM and SIGHUP (-> https://en.wikipedia.org/wiki/Unix_signal).
++#ifndef __YARIXOS__
+     FeatherPad::signalDaemon D;
+     D.watchUnixSignals();
+     QObject::connect (&D, &FeatherPad::signalDaemon::sigQUIT,
+                       &singleton, &FeatherPad::FPsingleton::quitSignalReceived);
++#endif
+ 
+     QObject::connect (&singleton, &QCoreApplication::aboutToQuit, &singleton, &FeatherPad::FPsingleton::quitting);
+     singleton.firstWin (info);
+--- a/featherpad/CMakeLists.txt
++++ b/featherpad/CMakeLists.txt
+@@ -60,7 +60,7 @@
+ set(featherpad_SRCS
+     main.cpp
+     singleton.cpp
+-    signalDaemon.cpp
++    $<$<NOT:$<PLATFORM_ID:YarixOS>>:signalDaemon.cpp>
+     fpwin.cpp
+     encoding.cpp
+     tabwidget.cpp

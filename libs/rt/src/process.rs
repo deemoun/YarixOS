@@ -247,7 +247,7 @@ impl<'a> Command<'a> {
         self.validate()?;
         if !self.linux {
             crate::env::encode_for_child(&self.env, &mut self.args);
-        } else if cfg!(target_arch="aarch64") {
+        } else {
             self.args.extend_from_slice(b"\0\x1e\0");
             self.args.extend_from_slice(self.env.cwd.as_deref().unwrap_or(&crate::env::current_dir()).as_bytes());
         }

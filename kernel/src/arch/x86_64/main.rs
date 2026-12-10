@@ -33,6 +33,10 @@ mod screen;
 mod dispi;
 #[path="../../bootlog.rs"]
 mod bootlog;
+#[path="../../linux_statx.rs"]
+mod linux_statx;
+#[path="../../linux_timezone.rs"]
+mod linux_timezone;
 #[path="../../usb_mass.rs"] mod usb_mass;
 mod console;
 #[cfg(not(feature = "bios"))]

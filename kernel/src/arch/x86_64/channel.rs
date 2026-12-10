@@ -10,6 +10,8 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 static CHARGED: AtomicUsize = AtomicUsize::new(0);
+const STREAM_CHUNK: usize = 4096;
+const ENDPOINT_BYTES: usize = 65536;
 const QUEUE_BUDGET: usize = 1 << 20;
 struct Message(Vec<u8>, Vec<Object>, usize);
 impl Message {
@@ -31,8 +33,12 @@ pub(super) struct Endpoint {
     peer: Weak<Queue>,
     pub rights: u32,
     pub terminal: bool,
+    pub nonblocking: Rc<core::cell::Cell<bool>>,
 }
 impl Endpoint {
+    pub fn terminal_io(&self, output: &Self, access: u32) -> Self {
+        Self { inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true }
+    }
     pub fn pair() -> (Self, Self) {
         use vibe_abi::rights;
         let inbox = Rc::new(Queue::default());
@@ -43,12 +49,14 @@ impl Endpoint {
                 peer: Rc::downgrade(&other),
                 inbox: inbox.clone(),
                 rights,
+                nonblocking: Default::default(),
                 terminal: false,
             },
             Self {
                 peer: Rc::downgrade(&inbox),
                 inbox: other,
                 rights,
+                nonblocking: Default::default(),
                 terminal: false,
             },
         )
@@ -63,7 +71,9 @@ impl Endpoint {
             signals::READABLE
         };
         if let Some(p) = self.peer.upgrade() {
-            if p.borrow().len() < limits::CHANNEL_QUEUE_MAX {
+            let queued = p.borrow();
+            if queued.len() < limits::CHANNEL_QUEUE_MAX
+                && queued.iter().map(|m| m.0.len()).sum::<usize>() <= ENDPOINT_BYTES - STREAM_CHUNK {
                 s |= signals::WRITABLE;
             }
         } else {
@@ -102,8 +112,8 @@ impl Endpoint {
         if q.len() >= limits::CHANNEL_QUEUE_MAX {
             return Err(err::SHOULD_WAIT);
         }
-        if q.iter().map(|m| m.0.len()).sum::<usize>() + data.len() > 65536 {
-            return Err(err::LIMIT);
+        if q.iter().map(|m| m.0.len()).sum::<usize>() + data.len() > ENDPOINT_BYTES {
+            return Err(if data.len() <= STREAM_CHUNK { err::SHOULD_WAIT } else { err::LIMIT });
         }
         let charge = 64 + data.len() + objects.len() * size_of::<Object>();
         if CHARGED.load(Ordering::Relaxed) + charge > QUEUE_BUDGET {

@@ -51,6 +51,9 @@ pub fn parent(path: &UserPath) -> KResult<Parent> {
 
 /// `FS_OPEN`: returns the file object and the handle rights.
 pub fn open(path: &str, flags: u32) -> KResult<(Arc<File>, u32)> {
+    open_mode(path,flags,0o644)
+}
+pub fn open_mode(path:&str, flags:u32, mode:u16) -> KResult<(Arc<File>,u32)> {
     if flags & !OPEN_FLAGS != 0 {
         return Err(Error::INVALID);
     }
@@ -80,7 +83,7 @@ pub fn open(path: &str, flags: u32) -> KResult<(Arc<File>, u32)> {
                 Err(e) => return Err(e),
             }
         } else {
-            let node = p.fs.create(&*p.dir, &p.name, vfs::KIND_FILE, excl)?;
+            let node = p.fs.create_file_mode(&*p.dir, &p.name, excl, mode)?;
             if node.kind() == vfs::KIND_DIR {
                 return Err(Error::IS_DIR); // an existing directory (not registered open)
             }
@@ -128,7 +131,9 @@ fn writable(fs: &Arc<dyn FileSystem>) -> KResult<()> {
     }
 }
 
-pub fn mkdir(path: &str) -> KResult<()> {
+pub fn mkdir(path: &str) -> KResult<()> { mkdir_mode(path, 0o755) }
+
+pub fn mkdir_mode(path: &str, mode: u16) -> KResult<()> {
     let p = parent(&UserPath::parse(path)?).map_err(|e| {
         if e == Error::BUSY {
             Error::ALREADY_EXISTS
@@ -137,8 +142,7 @@ pub fn mkdir(path: &str) -> KResult<()> {
         }
     })?;
     writable(&p.fs)?;
-    p.fs.create(&*p.dir, &p.name, vfs::KIND_DIR, true)?;
-    Ok(())
+    p.fs.mkdir_mode(&*p.dir, &p.name, mode)
 }
 
 pub fn unlink(path: &str) -> KResult<()> {
@@ -154,6 +158,9 @@ pub fn rmdir(path: &str) -> KResult<()> {
 }
 
 pub fn rename(from: &str, to: &str) -> KResult<()> {
+    rename_mode(from,to,false)
+}
+pub fn rename_mode(from:&str,to:&str,noreplace:bool) -> KResult<()> {
     // Both paths are checked before either is resolved.
     let (from, to) = (UserPath::parse(from)?, UserPath::parse(to)?);
     let s = parent(&from)?;
@@ -162,6 +169,7 @@ pub fn rename(from: &str, to: &str) -> KResult<()> {
         return Err(Error::CROSS_DEVICE);
     }
     writable(&s.fs)?;
+    if noreplace {return s.fs.rename_noreplace(&*s.dir,&s.name,&*d.dir,&d.name);}
     s.fs.rename(&*s.dir, &s.name, &*d.dir, &d.name)
 }
 

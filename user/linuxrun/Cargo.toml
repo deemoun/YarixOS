@@ -10,3 +10,5 @@ bench = false
 
 [dependencies]
 vibe-rt = { workspace = true }
+vibe-app = { workspace = true }
+vibe-gfx = { workspace = true }

@@ -24,9 +24,12 @@ fn record(b: &mut [u8], name: &[u8], block: u32, len: u32, dir: bool) -> usize {
     size
 }
 pub(super) fn overlay(disk: &mut [u8], esp: usize, size: usize, app: &[u8]) -> Result<(), String> {
-    let fat_sectors = size / 512 / 256;
-    let app_sector = 36 + 2 * fat_sectors;
-    optical_fat(&mut disk[esp..esp + size], app, fat_sectors, app_sector)?;
+    let sectors = size / 512;
+    let cluster_sectors = (sectors.div_ceil(65_524)).next_power_of_two();
+    if cluster_sectors > 128 { return Err("optical FAT16 image is too large".into()); }
+    let fat_sectors = sectors.div_ceil(cluster_sectors * 256);
+    let app_sector = (2 + 2 * fat_sectors + 32 + 2 * cluster_sectors).next_multiple_of(4);
+    optical_fat(&mut disk[esp..esp + size], app, fat_sectors, app_sector, cluster_sectors)?;
     assert!(
         esp >= 25 * BLOCK
             && esp.is_multiple_of(BLOCK)
@@ -134,19 +137,19 @@ pub(super) fn overlay(disk: &mut [u8], esp: usize, size: usize, app: &[u8]) -> R
     // Final section, one EFI entry.
     c[64..68].copy_from_slice(&[0x91, 0xef, 1, 0]);
     c[96] = 0x88;
-    c[102..104].copy_from_slice(&((size / 512) as u16).to_le_bytes());
+    c[102..104].copy_from_slice(&u16::try_from(sectors).unwrap_or(0).to_le_bytes());
     c[104..108].copy_from_slice(&start.to_le_bytes());
     Ok(())
 }
 
-// Two reserved sectors, two 32-sector FATs, 512 root entries and
-// two directory clusters. Cluster 4 is aligned to an ISO block.
+// Pad the reserved area so cluster 4 (BOOTX64.EFI) starts on an ISO block.
 
 fn optical_fat(
     v: &mut [u8],
     app: &[u8],
     fat_sectors: usize,
     app_sector: usize,
+    cluster_sectors: usize,
 ) -> Result<(), String> {
     if app.is_empty() || app.len() > v.len() - app_sector * 512 {
         return Err("EFI loader does not fit optical FAT16 image".into());
@@ -156,12 +159,15 @@ fn optical_fat(
     }
     v[..11].copy_from_slice(b"\xeb\x3c\x90YARIXOS ");
     put(v, 11, 512);
-    v[13] = 1;
-    put(v, 14, 2);
+    let root = app_sector - 2 * cluster_sectors - 32;
+    let reserved = root - 2 * fat_sectors;
+    v[13] = cluster_sectors as u8;
+    put(v, 14, reserved as u16);
     v[16] = 2;
     put(v, 17, 512);
-    let sectors = (v.len() / 512) as u16;
-    put(v, 19, sectors);
+    let sectors = v.len() / 512;
+    if let Ok(small) = u16::try_from(sectors) { put(v, 19, small); }
+    else { v[32..36].copy_from_slice(&(sectors as u32).to_le_bytes()); }
     v[21] = 0xf8;
     put(v, 22, fat_sectors as u16);
     put(v, 24, 32);
@@ -170,13 +176,13 @@ fn optical_fat(
     v[38] = 0x29;
     v[39..62].copy_from_slice(b"YRX1NO NAME    FAT16   ");
     v[510..512].copy_from_slice(&[0x55, 0xaa]);
-    for sector in [2, 2 + fat_sectors] {
+    for sector in [reserved, reserved + fat_sectors] {
         let f = &mut v[sector * 512..];
         put(f, 0, 0xfff8);
         for i in 1..=3 {
             put(f, i * 2, 0xffff)
         }
-        let end = 4 + app.len().div_ceil(512);
+        let end = 4 + app.len().div_ceil(512 * cluster_sectors);
         for i in 4..end {
             put(f, i * 2, if i + 1 == end { 0xffff } else { i as u16 + 1 })
         }
@@ -191,13 +197,13 @@ fn optical_fat(
             b[28..32].copy_from_slice(&(app.len() as u32).to_le_bytes())
         }
     };
-    entry(app_sector - 34, 0, b"EFI        ", 2);
-    for (sector, c, parent) in [(app_sector - 2, 2, 0), (app_sector - 1, 3, 2)] {
+    entry(root, 0, b"EFI        ", 2);
+    for (sector, c, parent) in [(app_sector - 2 * cluster_sectors, 2, 0), (app_sector - cluster_sectors, 3, 2)] {
         entry(sector, 0, b".          ", c);
         entry(sector, 1, b"..         ", parent);
     }
-    entry(app_sector - 2, 2, b"BOOT       ", 3);
-    entry(app_sector - 1, 2, b"BOOTX64 EFI", 4);
+    entry(app_sector - 2 * cluster_sectors, 2, b"BOOT       ", 3);
+    entry(app_sector - cluster_sectors, 2, b"BOOTX64 EFI", 4);
     v[app_sector * 512..][..app.len()].copy_from_slice(app);
     Ok(())
 }

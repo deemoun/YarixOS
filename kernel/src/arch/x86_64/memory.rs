@@ -65,6 +65,8 @@ pub fn pages(order: usize) -> usize {
 }
 pub const WRITE: u64 = 2;
 pub const USER: u64 = 4;
+// Software PTE bit for a process-owned leaf protected with PROT_NONE.
+pub const NO_ACCESS: u64 = 1 << 9;
 pub const NX: u64 = 1 << 63;
 pub fn available() -> usize {
     FRAMES.access(|b| b.as_ref().unwrap().free_count())
@@ -80,6 +82,30 @@ impl Drop for FramePage {
 }
 pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>);
 impl Root {
+    /// Snapshot user leaves into a fresh root; supervisor identity mappings stay private to the kernel.
+    pub fn fork(&self, image: usize) -> Result<Self,i64> {
+        fn walk(table:usize,shift:usize,base:usize,out:&mut alloc::vec::Vec<(usize,usize,u64)>) {
+            for i in 0..512 {
+                // SAFETY: only present user table entries are followed; each table has 512 entries.
+                let e=unsafe { *((table as *const u64).add(i)) };
+                if e & 1 == 0 || (e & USER == 0 && !(shift == 12 && e & NO_ACCESS != 0)) {continue}
+                let pa=(e & 0x000f_ffff_ffff_f000) as usize;
+                let va=base | i<<shift;
+                if shift==12 {out.push((va,pa,e & (WRITE|NX|USER|NO_ACCESS)));} else {walk(pa,shift-9,va,out);}
+            }
+        }
+        let mut leaves=alloc::vec::Vec::new();
+        walk(self.0,39,0,&mut leaves);
+        if available() < leaves.len()+1536 {return Err(vibe_abi::err::NO_MEMORY);}
+        let root=Self::kernel(image);
+        for (va,src,flags) in leaves {
+            let dst=pages(0);
+            // SAFETY: exclusively owned fresh frame and a live user frame on the single boot CPU.
+            unsafe {core::ptr::copy_nonoverlapping(src as *const u8,dst as *mut u8,4096);}
+            root.map(va,dst,flags);
+        }
+        Ok(root)
+    }
     pub fn private_bytes(&self) -> u64 { self.1.borrow().len() as u64 * 4096 }
     pub fn new() -> Self {
         {
@@ -88,7 +114,7 @@ impl Root {
         }
     }
     pub fn map(&self, va: usize, pa: usize, flags: u64) {
-        if flags & USER != 0 {
+        if flags & (USER | NO_ACCESS) != 0 {
             self.1.borrow_mut().push(FramePage(pa));
         }
         self.map_borrowed(va, pa, flags);
@@ -109,7 +135,7 @@ impl Root {
                 self.1.borrow_mut().push(FramePage(table));
                 *e = table as u64 | WRITE | 1
             }
-            *e |= flags & USER;
+            if flags & (USER | NO_ACCESS) != 0 { *e |= USER; }
             page = (*e & 0x000f_ffff_ffff_f000) as usize;
         }
     }
@@ -209,12 +235,47 @@ impl Root {
 }
 
 impl Root {
+    fn private_leaf(&self, va: usize) -> Option<*mut u64> {
+        if va >= 1 << 47 { return None; }
+        let mut table = self.0;
+        for shift in [39, 30, 21, 12] {
+            // SAFETY: present user-owned page tables are identity mapped on the boot CPU.
+            let ptr = unsafe { (table as *mut u64).add((va >> shift) & 511) };
+            // SAFETY: the table entry is in bounds for this page.
+            let entry = unsafe { *ptr };
+            if entry & 1 == 0 { return None; }
+            if shift == 12 { return (entry & (USER | NO_ACCESS) != 0).then_some(ptr); }
+            if entry & USER == 0 { return None; }
+            table = (entry & 0x000f_ffff_ffff_f000) as usize;
+        }
+        None
+    }
+
+    pub fn protect_private(&self, va: usize, flags: u64) -> bool {
+        let Some(ptr) = self.private_leaf(va) else { return false };
+        // SAFETY: an owned user leaf was found, and the single boot CPU serializes changes.
+        unsafe {
+            *ptr = (*ptr & 0x000f_ffff_ffff_f000) | 1 | flags;
+            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack));
+        }
+        true
+    }
+    /// Release a leaf allocated by Linux anonymous mmap (never a borrowed VMO).
+    pub fn release_private(&self, va:usize) {
+        let leaf = self.private_leaf(va).expect("owned mmap leaf");
+        // SAFETY: this is a present leaf owned by the tracked private mapping.
+        let pa = (unsafe { *leaf } & 0x000f_ffff_ffff_f000) as usize;
+        self.unmap_user(va);
+        let mut owned=self.1.borrow_mut();
+        let idx=owned.iter().position(|f|f.0==pa).expect("private mmap backing");
+        owned.swap_remove(idx);
+    }
     pub fn unmap_user(&self, va: usize) {
         let mut table = self.0;
         for shift in [39, 30, 21, 12] {
             // SAFETY: this exclusively owned address space has a present mapping here.
             let e = unsafe { &mut *((table as *mut u64).add((va >> shift) & 511)) };
-            assert_ne!(*e & USER, 0);
+            assert!(*e & USER != 0 || (shift == 12 && *e & NO_ACCESS != 0));
             if shift == 12 {
                 *e = 0;
                 // SAFETY: invalidates the removed user mapping on the only active CPU.

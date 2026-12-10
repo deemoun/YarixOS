@@ -1,5 +1,8 @@
 //! Bounded boot diagnostics. Never capture shell input or arbitrary callers' output.
-const CAP: usize = 8192;
+#[path = "linux_log.rs"]
+mod linux_log;
+pub use linux_log::linux_call;
+const CAP: usize = vibe_abi::info::LOG_CAPACITY;
 struct Ring {
     bytes: [u8; CAP],
     next: usize,
@@ -46,7 +49,31 @@ pub fn wake_readers() {
 }
 pub fn record(parts: &[&[u8]]) {
     access(|r| {
-        for data in parts {
+        #[cfg(target_arch = "x86_64")]
+        let mut millis = crate::tasks::uptime_ms();
+        #[cfg(target_arch = "aarch64")]
+        let mut millis = crate::time::now_ns() / 1_000_000;
+        // Keep early boot and interrupt diagnostics allocation-free.
+        let mut stamp = *b"[+00000000000000000000ms] ";
+        let mut start = 22;
+        loop {
+            start -= 1;
+            stamp[start] = b'0' + (millis % 10) as u8;
+            millis /= 10;
+            if millis == 0 { break }
+        }
+        stamp[start - 2..start].copy_from_slice(b"[+");
+        let prefix = &stamp[start - 2..];
+        for data in parts.iter().flat_map(|part| part.split_inclusive(|b| *b == b'\n')) {
+            let new_line = r.len == 0 || r.bytes[(r.next + CAP - 1) % CAP] == b'\n';
+            if new_line && !data.is_empty() {
+                for &byte in prefix {
+                    r.bytes[r.next] = byte;
+                    r.next = (r.next + 1) % CAP;
+                }
+                r.end += prefix.len() as u64;
+                r.len = (r.len + prefix.len()).min(CAP);
+            }
             let tail = &data[data.len().saturating_sub(CAP)..];
             let first = tail.len().min(CAP - r.next);
             r.bytes[r.next..r.next + first].copy_from_slice(&tail[..first]);
@@ -68,22 +95,23 @@ pub fn append(data: &[u8]) {
 pub fn end() -> u64 {
     access(|r| r.end)
 }
-pub fn stream() -> alloc::vec::Vec<u8> {
-    snapshot_inner(true)
+pub fn stream(limit: usize) -> alloc::vec::Vec<u8> {
+    snapshot_inner(true, limit)
 }
 pub fn snapshot() -> alloc::vec::Vec<u8> {
-    snapshot_inner(false)
+    snapshot_inner(false, CAP)
 }
-fn snapshot_inner(header: bool) -> alloc::vec::Vec<u8> {
+fn snapshot_inner(header: bool, limit: usize) -> alloc::vec::Vec<u8> {
     let mut out = alloc::vec::Vec::with_capacity(CAP + 8);
     access(|r| {
         if header {
             out.extend_from_slice(&r.end.to_le_bytes())
         }
-        let start = (CAP + r.next - r.len) % CAP;
-        let first = r.len.min(CAP - start);
+        let len = r.len.min(limit);
+        let start = (CAP + r.next - len) % CAP;
+        let first = len.min(CAP - start);
         out.extend_from_slice(&r.bytes[start..start + first]);
-        out.extend_from_slice(&r.bytes[..r.len - first]);
+        out.extend_from_slice(&r.bytes[..len - first]);
     });
     out
 }

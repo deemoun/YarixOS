@@ -390,6 +390,32 @@ impl Node for Entry {
         }
     }
 }
+impl Share {
+    fn create_inode(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool, mode:u16) -> KResult<Arc<dyn Node>> {
+        let d = self.0.fid.0;
+        let parent = dir.remote_fid()?;
+        if kind == abi::KIND_DIR {
+            let mut m = Msg::fid(MKDIR, parent);
+            m.string(name);
+            m.u32(mode.into());
+            m.u32(u32::MAX);
+            d.call(m)?;
+        } else {
+            let f = d.walk(parent, None)?;
+            let mut m = Msg::fid(LCREATE, f.1);
+            m.string(name);
+            m.u32(1 | 0x80);
+            m.u32(mode.into());
+            m.u32(u32::MAX);
+            match d.call(m) {
+                Ok(_) => (),
+                Err(Error::ALREADY_EXISTS) if !excl => (),
+                Err(e) => return Err(e),
+            }
+        }
+        child(d, parent, name)
+    }
+}
 impl FileSystem for Share {
     fn root(&self) -> Arc<dyn Node> {
         self.0.clone()
@@ -400,29 +426,14 @@ impl FileSystem for Share {
     fn read_only(&self) -> bool {
         false
     }
-    fn create(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool) -> KResult<Arc<dyn Node>> {
-        let d = self.0.fid.0;
-        let parent = dir.remote_fid()?;
-        if kind == abi::KIND_DIR {
-            let mut m = Msg::fid(MKDIR, parent);
-            m.string(name);
-            m.u32(0o755);
-            m.u32(u32::MAX);
-            d.call(m)?;
-        } else {
-            let f = d.walk(parent, None)?;
-            let mut m = Msg::fid(LCREATE, f.1);
-            m.string(name);
-            m.u32(1 | 0x80);
-            m.u32(0o644);
-            m.u32(u32::MAX);
-            match d.call(m) {
-                Ok(_) => (),
-                Err(Error::ALREADY_EXISTS) if !excl => (),
-                Err(e) => return Err(e),
-            }
-        }
-        child(d, parent, name)
+    fn create(&self, dir:&dyn Node, name:&str, kind:u32, excl:bool) -> KResult<Arc<dyn Node>> {
+        self.create_inode(dir,name,kind,excl,if kind == abi::KIND_DIR {0o755} else {0o644})
+    }
+    fn create_file_mode(&self,dir:&dyn Node,name:&str,excl:bool,mode:u16) -> KResult<Arc<dyn Node>> {
+        self.create_inode(dir,name,abi::KIND_FILE,excl,mode)
+    }
+    fn mkdir_mode(&self,dir:&dyn Node,name:&str,mode:u16) -> KResult<()> {
+        self.create_inode(dir,name,abi::KIND_DIR,true,mode).map(drop)
     }
     fn unlink(&self, dir: &dyn Node, name: &str) -> KResult<()> {
         self.remove(dir, name, 0)

@@ -39,3 +39,4 @@ def wait_for(guest, marker, *additional):
             data.extend(chunk)
 
 
+    return bytes(data)

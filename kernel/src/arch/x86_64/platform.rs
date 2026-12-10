@@ -27,7 +27,7 @@ extern "efiapi" fn efi_main() -> ! {
         let end = entry
             .read()
             .saturating_add(entry.add(1).read())
-            .min(256 << 20) as usize;
+            .min(512 << 20) as usize;
         assert!(end >= 96 << 20);
         let ebda = (core::ptr::read_volatile(0x40e as *const u16) as usize) << 4;
         let tables = [(ebda, 1024), (0xe0000, 0x20000)]

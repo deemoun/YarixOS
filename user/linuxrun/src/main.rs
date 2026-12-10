@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
+mod window;
 use vibe_rt::{
     env,
     process::{self, Command},
@@ -10,9 +12,16 @@ vibe_rt::entry!(main);
 fn main() -> i32 {
     let mut args = process::args().skip(1);
     let Some(path) = args.next() else {
-        vibe_rt::println!("usage: linuxrun ELF [arguments...]");
+        vibe_rt::println!("usage: linuxrun [--window] ELF [arguments...]");
         return 2;
     };
+    if path == "--window" {
+        let Some(path) = args.next() else { return 2 };
+        return match window::run(&env::absolute(path), args) {
+            Ok(code) => code,
+            Err(e) => { vibe_rt::println!("linuxrun: {path}: {e}"); 1 }
+        };
+    }
     let path = env::absolute(path);
     let mut command = Command::new(&path).linux().args(args);
     let mut stderr = process::take_stderr();

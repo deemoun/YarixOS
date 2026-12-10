@@ -62,3 +62,57 @@ static unsigned long number(const char *s, char **end, int base, int signed_resu
 }
 long strtol(const char *s, char **end, int base) { return (long)number(s, end, base, 1); }
 unsigned long strtoul(const char *s, char **end, int base) { return number(s, end, base, 0); }
+
+/* The two guest ABIs are LP64. */
+long long strtoll(const char *s, char **end, int base) { return strtol(s, end, base); }
+unsigned long long strtoull(const char *s, char **end, int base) { return strtoul(s, end, base); }
+
+ldiv_t ldiv(long numerator, long denominator) {
+    return (ldiv_t){numerator / denominator, numerator % denominator};
+}
+
+lldiv_t lldiv(long long numerator, long long denominator) {
+    return (lldiv_t){numerator / denominator, numerator % denominator};
+}
+
+void *memchr(const void *src, int value, size_t count) {
+    const unsigned char *bytes = src;
+    for (size_t i = 0; i < count; ++i)
+        if (bytes[i] == (unsigned char)value) return (void *)(bytes + i);
+    return NULL;
+}
+
+char *strerror(int number) {
+    switch (number) {
+    case 0: return "Success";
+    case ENOENT: return "No such file or directory";
+    case EIO: return "Input/output error";
+    case EBADF: return "Bad file descriptor";
+    case EAGAIN: return "Resource temporarily unavailable";
+    case ENOMEM: return "Cannot allocate memory";
+    case EACCES: return "Permission denied";
+    case EFAULT: return "Bad address";
+    case EBUSY: return "Resource busy";
+    case EEXIST: return "File exists";
+    case ENOTDIR: return "Not a directory";
+    case EISDIR: return "Is a directory";
+    case EINVAL: return "Invalid argument";
+    case EMFILE: return "Too many open files";
+    case ENOSPC: return "No space left on device";
+    case ESPIPE: return "Illegal seek";
+    case EROFS: return "Read-only file system";
+    case EPIPE: return "Broken pipe";
+    case ENAMETOOLONG: return "File name too long";
+    case EOVERFLOW: return "Value too large to be stored in data type";
+    case EXDEV: return "Cross-device link";
+    case ERANGE: return "Result too large";
+    case ENOTEMPTY: return "Directory not empty";
+    case EINTR: return "Interrupted system call";
+    case E2BIG: return "Argument list too long";
+    case ENOEXEC: return "Exec format error";
+    case ECHILD: return "No child processes";
+    case ENOTTY: return "Inappropriate ioctl for device";
+    case ENOTSUP: return "Operation not supported";
+    default: return "Unknown error";
+    }
+}

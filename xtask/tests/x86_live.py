@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(variables, nvram)
         flash = ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                  "-drive", f"if=pflash,format=raw,file={nvram}"]
-    args = [qemu, "-machine", "q35", "-accel", "tcg", "-m", "512", "-nic", "none",
+    args = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64,+rdrand", "-m", "512", "-nic", "none",
             *flash,
             "-device", "qemu-xhci", "-device", "usb-mouse",
             "-drive", f"if=none,id=live,format=raw,readonly=on,file={media}",

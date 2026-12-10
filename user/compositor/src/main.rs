@@ -179,6 +179,12 @@ struct Compositor {
     wm_seen: (Vec<vibe_wm::WindowInfo>, bool, bool),
 }
 
+fn publish_timezone(display: &Display, minutes: i32) {
+    if let Err(e) = vibe_rt::sys::clock_set_timezone(display.as_handle().raw(), minutes) {
+        println!("compositor: could not publish timezone: {e:?}");
+    }
+}
+
 fn main() -> i32 {
     let start_ns = Instant::now().as_nanos();
     let mut opts = Options::parse(process::args().skip(1));
@@ -270,6 +276,7 @@ fn main() -> i32 {
         apps,
         ..Config::default()
     };
+    publish_timezone(&display, settings.tz_minutes);
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
@@ -831,6 +838,9 @@ impl Compositor {
                     self.queue_launch(key, move || launch(&command, caps));
                 }
                 HostAction::SettingChanged { setting } => {
+                    if let vibe_proto::Setting::TzMinutes(minutes) = &setting {
+                        publish_timezone(&self.display, *minutes);
+                    }
                     if matches!(setting, vibe_proto::Setting::Scale(_)) {
                         self.log_display();
                     }

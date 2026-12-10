@@ -51,3 +51,22 @@ extern "C" fn yarix_run_destructors() {
         callback(arg as *mut c_void);
     }
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_timed_wait_word(address: *const u32, expected: u32, clock: i32, seconds: i64, nanos: i64) -> i32 {
+    if !(0..1_000_000_000).contains(&nanos) { return 22; }
+    let target = (seconds as i128 * 1_000_000_000 + nanos as i128).clamp(0, u64::MAX as i128) as u64;
+    let deadline = match clock {
+        1 => target,
+        0 => {
+            let Ok(now) = vibe_rt::time::wall_clock_ns() else { return 5 };
+            vibe_rt::time::Instant::now().as_nanos().saturating_add(target.saturating_sub(now))
+        }
+        _ => return 22,
+    };
+    match sys::futex_wait(address, expected, deadline) {
+        Ok(_) | Err(vibe_rt::Error::SHOULD_WAIT) => 0,
+        Err(vibe_rt::Error::TIMED_OUT) => 110,
+        Err(e) => super::errno(e),
+    }
+}

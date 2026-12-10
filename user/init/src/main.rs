@@ -509,8 +509,9 @@ fn journal(){
         if let Ok((end,bytes))=event_log() && end!=cursor {
             let start=end.saturating_sub(bytes.len() as u64);
             let mut chunk=alloc::vec::Vec::new();
-            if cursor==0{chunk.extend_from_slice(b"\n--- YarixOS boot ---\n")}
-            if cursor<start{chunk.extend_from_slice(b"[warning] Earlier events dropped\n")}
+            let ms = vibe_rt::time::Instant::now().as_nanos() / 1_000_000;
+            if cursor==0{chunk.extend_from_slice(alloc::format!("\n[+{ms}ms] --- YarixOS boot ---\n").as_bytes())}
+            if cursor<start{chunk.extend_from_slice(alloc::format!("[+{ms}ms] [warning] Earlier events dropped ({} bytes)\n", start-cursor).as_bytes())}
             chunk.extend_from_slice(&bytes[cursor.saturating_sub(start).min(bytes.len() as u64) as usize..]);
             const PATH:&str="/data/log/system.log";
             if fs::create_dir_all("/data/log").is_ok(){

@@ -3,9 +3,15 @@
 #![cfg(target_os = "none")]
 extern crate alloc;
 mod audio;
+#[cfg(feature = "window")]
+mod window;
 mod children;
 mod clocks;
+#[cfg(feature = "window")]
+mod mapping;
 mod threads;
+#[cfg(feature = "window")]
+mod posix_threads;
 #[cfg(feature = "dosbox")]
 #[path = "../../../ports/dosbox-pure/window.rs"]
 mod dos_window;
@@ -21,6 +27,7 @@ use vibe_rt::{Error, env, handle::Handle, io::Stream, process, sync::Mutex, sys}
 
 const MAX_FDS: usize = 128;
 struct Description {
+    status: core::sync::atomic::AtomicI32,
     stream: Mutex<Stream>,
     raw: u32,
     kind: u32,
@@ -98,6 +105,7 @@ fn finish(r: Result<i64>) -> i64 {
 fn description(h: Handle, readable: bool, writable: bool) -> Result<Fd> {
     let kind = h.info().map_err(errno)?.obj_type;
     Ok(Arc::new(Description {
+        status: core::sync::atomic::AtomicI32::new(match (readable, writable) { (true,true) => 2, (false,true) => 1, _ => 0 }),
         raw: h.raw(),
         stream: Mutex::new(Stream::new(h).map_err(errno)?),
         kind,
@@ -149,7 +157,7 @@ fn vacant(table: &[Option<Slot>]) -> Result<usize> {
     table.iter().position(Option::is_none).ok_or(24)
 }
 fn open_file(path: &str, flags: i32) -> Result<Slot> {
-    if flags & !(3 | 64 | 128 | 512 | 1024 | 0x80000) != 0 || flags & 3 == 3 {
+    if flags & !(3 | 64 | 128 | 512 | 1024 | 2048 | 0x10000 | 0x80000) != 0 || flags & 3 == 3 {
         return Err(22);
     }
     let read = flags & 3 != 1;
@@ -166,6 +174,7 @@ fn open_file(path: &str, flags: i32) -> Result<Slot> {
         (128, fs::EXCL),
         (512, fs::TRUNC),
         (1024, fs::APPEND),
+        (0x10000, fs::DIRECTORY),
     ] {
         if flags & bit != 0 {
             native |= flag;
@@ -173,8 +182,10 @@ fn open_file(path: &str, flags: i32) -> Result<Slot> {
     }
     let raw = sys::fs_open(&env::absolute(path), native).map_err(errno)?;
     // SAFETY: FS_OPEN transferred this fresh handle to the caller.
+    let file = description(unsafe { Handle::from_raw(raw) }, read, write)?;
+    file.status.store(flags & (3 | 1024 | 2048), core::sync::atomic::Ordering::Relaxed);
     Ok(Slot {
-        file: description(unsafe { Handle::from_raw(raw) }, read, write)?,
+        file,
         cloexec: flags & 0x80000 != 0,
     })
 }
@@ -269,7 +280,11 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
         let mut stream = d.stream.lock();
         if d.kind == obj::CHANNEL {
             let n = count.min(limits::MSG_BYTES_MAX);
-            stream.write(&input[..n]).map_err(errno)?;
+            if d.status.load(core::sync::atomic::Ordering::Relaxed) & 2048 != 0 {
+                sys::channel_write(d.raw, &input[..n], &[]).map_err(errno)?;
+            } else {
+                stream.write(&input[..n]).map_err(errno)?;
+            }
             Ok(n as i64)
         } else {
             sys::file_write(stream.handle().raw(), input)

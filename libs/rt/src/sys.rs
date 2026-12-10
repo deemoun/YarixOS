@@ -45,6 +45,10 @@ pub fn audio_play(samples: &[i16]) -> Result<()> {
 pub fn audio_volume() -> Result<u8> {
     ret(raw(sys::AUDIO_VOLUME, 0, 0, 0, 0, 0, 0)).map(|v| v as u8)
 }
+pub fn clock_set_timezone(display: u32, minutes: i32) -> Result<()> {
+    ret(raw(sys::CLOCK_SET_TIMEZONE, display as u64, minutes as i64 as u64, 0, 0, 0, 0)).map(|_| ())
+}
+
 pub fn audio_set_volume(root: u32, value: u8) -> Result<()> {
     ret(raw(sys::AUDIO_SET_VOLUME, root as u64, value as u64, 0, 0, 0, 0)).map(|_| ())
 }

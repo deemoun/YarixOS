@@ -33,6 +33,13 @@ extern "C" fn unlink(p: *const c_char) -> i32 {
     on_path(p, fs::remove_file)
 }
 #[unsafe(no_mangle)]
+extern "C" fn remove(p: *const c_char) -> i32 {
+    on_path(p, |name| match fs::remove_file(name) {
+        Err(vibe_rt::Error::IS_DIR) => fs::remove_dir(name),
+        result => result,
+    })
+}
+#[unsafe(no_mangle)]
 extern "C" fn rmdir(p: *const c_char) -> i32 {
     on_path(p, fs::remove_dir)
 }
@@ -193,4 +200,47 @@ extern "C" fn ftruncate(fd: i32, length: i64) -> i32 {
         fs::raw::file_truncate(d.stream.lock().handle().raw(), length).map_err(errno)?;
         Ok(0)
     })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fsync(fd: i32) -> i32 {
+    finish((|| {
+        let file = get(fd)?;
+        if file.kind != vibe_abi::obj::FILE { return Err(22); }
+        fs::raw::file_sync(file.raw).map_err(errno)?;
+        Ok(0)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fdatasync(fd: i32) -> i32 { fsync(fd) }
+
+#[unsafe(no_mangle)]
+extern "C" fn getpid() -> i32 { vibe_rt::process::pid() as i32 }
+
+#[unsafe(no_mangle)]
+extern "C" fn access(p: *const c_char, mode: i32) -> i32 {
+    finish((|| {
+        if mode & !7 != 0 { return Err(22); }
+        // SAFETY: access accepts a NUL-terminated pathname.
+        let name = unsafe { path(p)? };
+        let s = fs::raw::stat(name).map_err(errno)?;
+        if mode & 2 != 0 && s.flags & vibe_abi::fs::FLAG_READ_ONLY != 0 {
+            return Err(30);
+        }
+        if mode & 1 != 0 && s.kind != fs::KIND_DIR && s.mode & 0o111 == 0 {
+            return Err(13);
+        }
+        Ok(0)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pathconf(p: *const c_char, name: i32) -> i64 {
+    finish((|| {
+        if name != 3 { return Err(22); }
+        // SAFETY: pathconf takes a NUL-terminated pathname.
+        fs::raw::stat(unsafe { path(p)? }).map_err(errno)?;
+        Ok(fs::NAME_MAX as i64)
+    })())
 }

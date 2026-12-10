@@ -10,8 +10,8 @@
 
 mod fs;
 mod gfx;
-mod linux;
 mod handlers;
+mod linux;
 pub mod net;
 
 use crate::arch::TrapFrame;
@@ -23,9 +23,23 @@ pub type SysResult = Result<u64, Error>;
 pub fn dispatch(tf: &mut TrapFrame) {
     let (number, a) = tf.syscall();
     let process = crate::proc::current();
-    if let Some(linux) = &process.linux {
-        let fds = *linux.stdio.lock();
-        let result = if number==220 {linux::clone_thread(tf,a)} else {linux::call(number,a,fds)};
+    if let Some(state) = &process.linux {
+        let path = match number {
+            34 | 35 | 38 | 48 | 439 | 53 | 56 | 78 | 79 | 276 | 291 => linux::path(a[0], a[1]).ok(),
+            49 | 221 => linux::path(-100i64 as u64, a[0]).ok(),
+            _ => None,
+        };
+        let result = if number == 221 {
+            match linux::exec(tf, a) {
+                Ok(()) => { crate::bootlog::linux_call(process.pid(), &state.image_name.lock(), number, a[0], path.as_deref(), 0); return; },
+                Err(e) => linux::convert(e),
+            }
+        } else if number == 220 {
+            linux::clone_thread(tf, a)
+        } else {
+            linux::call(number, a)
+        };
+        crate::bootlog::linux_call(process.pid(), &state.image_name.lock(), number, a[0], path.as_deref(), result);
         tf.set_result(result as u64);
         return;
     }
@@ -91,6 +105,8 @@ pub fn name(nr: u64) -> &'static str {
         sys::INPUT_DEVICES => "input_devices",
         sys::INPUT_INFO => "input_info",
         sys::CLOCK_WALL => "clock_wall",
+        sys::CLOCK_TIMEZONE => "clock_timezone",
+        sys::CLOCK_SET_TIMEZONE => "clock_set_timezone",
         sys::FS_MKDIR => "fs_mkdir",
         sys::FS_UNLINK => "fs_unlink",
         sys::FS_RMDIR => "fs_rmdir",

@@ -622,6 +622,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 name = "linuxrun"
 version = "0.2.0"
 dependencies = [
+ "vibe-app",
+ "vibe-gfx",
  "vibe-rt",
 ]
 
@@ -1260,6 +1262,7 @@ name = "vibe-rt"
 version = "0.2.0"
 dependencies = [
  "vibe-abi",
+ "vibe-archive",
  "vibe-crypto",
  "vibe-http",
  "vibe-json",
@@ -1365,6 +1368,13 @@ dependencies = [
 
 [[package]]
 name = "xargs"
+version = "0.2.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
+name = "xdg-open"
 version = "0.2.0"
 dependencies = [
  "vibe-rt",

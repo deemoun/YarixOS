@@ -473,7 +473,11 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 165;
+    pub const COUNT: u64 = 167;
+    /// Returns desktop UTC offset in minutes plus 720, so westward offsets are valid syscall successes.
+    pub const CLOCK_TIMEZONE: u64 = 166;
+    /// Publish minutes east of UTC with the writable desktop display handle.
+    pub const CLOCK_SET_TIMEZONE: u64 = 165;
     /// Native x86 thread-local pointer. Zero queries, a nonzero argument installs it.
     pub const THREAD_LOCAL_PTR: u64 = 164;
 }
@@ -593,6 +597,7 @@ pub mod obj {
     pub const NET_WATCH: u32 = 12;
     pub const HARDWARE_WATCH:u32=13;
     pub const LOG_WATCH:u32=14;
+    pub const EVENTFD: u32 = 15;
 }
 
 /// Handle rights.
@@ -1286,6 +1291,7 @@ const _: () = assert!(
 pub const CHANNEL_TERMINAL: u64 = 1;
 
 pub mod info {
+    pub const LOG_CAPACITY: usize = 65536;
     /// Any handle -> u32, 1 for a console or terminal stream, otherwise 0.
     pub const IS_TERMINAL: u32 = 6;
     /// Any handle -> `HandleInfo`.

@@ -250,6 +250,50 @@ impl DiskFs {
         self.op(f)
     }
 
+    fn create_inode(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool, mode:u16) -> KResult<Arc<dyn Node>> {
+        let d = Self::ino_of(dir);
+        let k = if kind == vfs::KIND_DIR {
+            Kind::Dir
+        } else {
+            Kind::File
+        };
+        let lookup_first = |fs: &mut Fs<KDev>| match fs.lookup(d, name) {
+            Ok(i) if excl => {
+                let _ = i;
+                Err(vibe_fs::Error::Exists)
+            }
+            Ok(i) => Ok(Some((i, kind_of(fs.stat(i)?.kind)))),
+            Err(vibe_fs::Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        };
+        if self.read_only() {
+            // Opening an existing file with CREATE is still fine on a read-only volume.
+            let found = self.op(|fs| {
+                let r = lookup_first(fs)?;
+                if let Some((i, vfs::KIND_FILE)) = r {
+                    fs.open(i)?;
+                }
+                Ok(r)
+            })?;
+            return match found {
+                Some((i, k)) => Ok(self.node(i, k)),
+                None => Err(Error::READ_ONLY),
+            };
+        }
+        let (ino, kind) = self.op_mut(|fs| {
+            let (ino, kind) = match lookup_first(fs)? {
+                Some(x) => x,
+                None => (fs.create_mode(d, name, k, mode)?, kind_of(k)),
+            };
+            // Registered open in the same step (see `FileSystem::create`).
+            if kind == vfs::KIND_FILE {
+                fs.open(ino)?;
+            }
+            Ok((ino, kind))
+        })?;
+        Ok(self.node(ino, kind))
+    }
+
     fn dead(&self) -> bool {
         self.inner.lock().fs.is_none()
     }
@@ -386,47 +430,21 @@ impl FileSystem for DiskFs {
     }
 
     fn create(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool) -> KResult<Arc<dyn Node>> {
-        let d = Self::ino_of(dir);
-        let k = if kind == vfs::KIND_DIR {
-            Kind::Dir
-        } else {
-            Kind::File
-        };
-        let lookup_first = |fs: &mut Fs<KDev>| match fs.lookup(d, name) {
-            Ok(i) if excl => {
-                let _ = i;
-                Err(vibe_fs::Error::Exists)
-            }
-            Ok(i) => Ok(Some((i, kind_of(fs.stat(i)?.kind)))),
-            Err(vibe_fs::Error::NotFound) => Ok(None),
+        self.create_inode(dir,name,kind,excl,if kind == vfs::KIND_DIR {0o755} else {0o644})
+    }
+    fn create_file_mode(&self, dir: &dyn Node,name:&str,excl:bool,mode:u16) -> KResult<Arc<dyn Node>> {
+        self.create_inode(dir,name,vfs::KIND_FILE,excl,mode)
+    }
+    fn rename_noreplace(&self, sdir:&dyn Node,sname:&str,ddir:&dyn Node,dname:&str) -> KResult<()> {
+        let (s,d)=(Self::ino_of(sdir),Self::ino_of(ddir));
+        self.op_mut(|fs| match fs.lookup(d,dname) {
+            Ok(_) => Err(vibe_fs::Error::Exists),
+            Err(vibe_fs::Error::NotFound) => fs.rename(s,sname,d,dname),
             Err(e) => Err(e),
-        };
-        if self.read_only() {
-            // Opening an existing file with CREATE is still fine on a read-only volume.
-            let found = self.op(|fs| {
-                let r = lookup_first(fs)?;
-                if let Some((i, vfs::KIND_FILE)) = r {
-                    fs.open(i)?;
-                }
-                Ok(r)
-            })?;
-            return match found {
-                Some((i, k)) => Ok(self.node(i, k)),
-                None => Err(Error::READ_ONLY),
-            };
-        }
-        let (ino, kind) = self.op_mut(|fs| {
-            let (ino, kind) = match lookup_first(fs)? {
-                Some(x) => x,
-                None => (fs.create(d, name, k)?, kind_of(k)),
-            };
-            // Registered open in the same step (see `FileSystem::create`).
-            if kind == vfs::KIND_FILE {
-                fs.open(ino)?;
-            }
-            Ok((ino, kind))
-        })?;
-        Ok(self.node(ino, kind))
+        })
+    }
+    fn mkdir_mode(&self, dir: &dyn Node, name: &str, mode: u16) -> KResult<()> {
+        self.op_mut(|fs| fs.create_mode(Self::ino_of(dir), name, Kind::Dir, mode)).map(drop)
     }
 
     fn unlink(&self, dir: &dyn Node, name: &str) -> KResult<()> {
@@ -510,6 +528,7 @@ fn to_stat(s: &vibe_fs::Stat) -> Stat {
 }
 
 impl Node for DiskNode {
+    fn chmod(&self, mode: u16) -> KResult<()> { self.fs.op_mut(|fs| fs.set_mode(self.ino, mode)) }
     fn kind(&self) -> u32 {
         self.kind
     }
@@ -692,6 +711,30 @@ pub fn mount_data() {
                 continue;
             }
         };
+        // Old Linux mkdir ignored 0700. Repair only the legacy default on the
+        // single-user data volume; vibe-fs has no symlinks to follow.
+        if !fresh && !fs.read_only() {
+            if let Err(e) = fs.op_mut(|volume| {
+                for dir in ["/home/.local/share/Trash", "/home/.local/share/Trash/files", "/home/.local/share/Trash/info", "/home/.config/dn/editor-recovery"] {
+                    let ino = match volume.resolve(dir) {
+                        Ok(ino) => ino,
+                        Err(vibe_fs::Error::NotFound) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    let st = volume.stat(ino)?;
+                    if st.kind == Kind::Dir && st.mode == 0o755 {volume.set_mode(ino, 0o700)?;}
+                }
+                // Before mount no process can own DN's exclusive-create save marker.
+                let lock = "/home/.config/dn/config.conf.lock";
+                if let Ok(ino) = volume.resolve(lock) {
+                    let st = volume.stat(ino)?;
+                    if st.kind == Kind::File && st.size == 0 && st.nlink == 1 {
+                        volume.remove(lock)?;
+                    }
+                }
+                Ok(())
+            }) {warn!("fs: could not update legacy private directory permissions: {:?}", e);}
+        }
         let st = fs.statfs().unwrap_or_default();
         if super::mount_with("/data", fs.clone(), true).is_err() {
             return;

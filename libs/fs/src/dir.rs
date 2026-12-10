@@ -116,6 +116,10 @@ impl<D: BlockDevice> Fs<D> {
 
     /// Creates an empty file or directory `name` in `dir`.
     pub fn create(&mut self, dir: Ino, name: &str, kind: Kind) -> Result<Ino> {
+        self.create_mode(dir, name, kind, if kind == Kind::Dir { 0o755 } else { 0o644 })
+    }
+    /// Creates an inode with these initial permission bits in the same filesystem operation.
+    pub fn create_mode(&mut self, dir: Ino, name: &str, kind: Kind, mode: u16) -> Result<Ino> {
         self.writable()?;
         let nm = valid_name(name)?;
         let mut d = self.dir_inode(dir)?;
@@ -131,9 +135,9 @@ impl<D: BlockDevice> Fs<D> {
             let key = fs.free_slot(dir, nm)?;
             let ino = fs.next_ino;
             fs.next_ino += 1;
-            let (k, mode) = match kind {
-                Kind::File => (KIND_FILE, 0o644),
-                Kind::Dir => (KIND_DIR, 0o755),
+            let k = match kind {
+                Kind::File => KIND_FILE,
+                Kind::Dir => KIND_DIR,
             };
             let i = Inode { kind: k, mode, nlink: 1, parent: dir, crtime: now, mtime: now, ..Inode::default() };
             fs.tree_put(k_inode(ino), &i.encode())?;

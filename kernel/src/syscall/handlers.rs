@@ -46,6 +46,12 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             Ok(0)
         }
         sys::AUDIO_VOLUME => crate::drivers::virtio::sound::volume().map(u64::from),
+        sys::CLOCK_TIMEZONE => Ok((720 + i32::from(crate::linux_timezone::offset_minutes())) as u64),
+        sys::CLOCK_SET_TIMEZONE => {
+            proc::current().get::<crate::object::display::Display>(hv(a[0])?, rights::WRITE)?;
+            if !crate::linux_timezone::set(a[1] as i64, crate::drivers::rtc::wall_ns().unwrap_or_else(crate::time::now_ns)) { return Err(Error::INVALID); }
+            Ok(0)
+        }
         sys::AUDIO_SET_VOLUME => {
             proc::current().get::<Resource>(hv(a[0])?, rights::MANAGE)?;
             if a[1] > 100 { return Err(Error::INVALID); }
@@ -924,7 +930,7 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
             })?;
             Ok(total as u64)
         }
-        info::LOG_STREAM => {let data=crate::bootlog::stream(); if len<data.len(){return Err(Error::BUFFER_TOO_SMALL)} copy_to_user(buf,&data)?;Ok(data.len() as u64)}
+        info::LOG_STREAM => {let data=crate::bootlog::stream(len.saturating_sub(8)); if len<data.len(){return Err(Error::BUFFER_TOO_SMALL)} copy_to_user(buf,&data)?;Ok(data.len() as u64)}
         info::BOOT_LOG => {
             let log=crate::bootlog::snapshot();
             copy_to_user(buf,&log[..len.min(log.len())])?;

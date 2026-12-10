@@ -77,6 +77,21 @@ extern "C" fn yarix_fd_flags(fd: i32, cmd: i32, arg: i32) -> i32 {
             .and_then(Option::as_mut)
             .ok_or(9)?;
         match cmd {
+            0 | 1030 => {
+                let minimum = usize::try_from(arg).map_err(|_| 22)?;
+                if minimum >= MAX_FDS { return Err(22); }
+                let slot = Slot { file: s.file.clone(), cloexec: cmd == 1030 };
+                let pos = table[minimum..].iter().position(Option::is_none).ok_or(24)? + minimum;
+                table[pos] = Some(slot);
+                Ok(pos as i64)
+            }
+            3 => Ok(s.file.status.load(Ordering::Relaxed) as i64),
+            4 => {
+                let old = s.file.status.load(Ordering::Relaxed);
+                if (arg ^ old) & 1024 != 0 { return Err(95); }
+                s.file.status.store((old & !2048) | (arg & 2048), Ordering::Relaxed);
+                Ok(0)
+            }
             1 => Ok(s.cloexec as i64),
             2 if arg & !1 == 0 => {
                 s.cloexec = arg != 0;
@@ -236,10 +251,17 @@ extern "C" fn posix_spawn(
     argv: *const *const c_char,
     envp: *const *const c_char,
 ) -> i32 {
+    if !attrs.is_null() { return 95; }
+    yarix_spawn(pid, path, actions, argv, envp, ptr::null(), 0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_spawn(
+    pid: *mut i32, path: *const c_char, actions: *const Actions,
+    argv: *const *const c_char, envp: *const *const c_char,
+    cwd: *const c_char, detached: i32,
+) -> i32 {
     let run = || -> Result<()> {
-        if !attrs.is_null() {
-            return Err(95);
-        }
         // SAFETY: caller supplies a valid pathname.
         let path = env::absolute(unsafe { paths::path(path)? });
         let args = strings(argv)?;
@@ -247,6 +269,12 @@ extern "C" fn posix_spawn(
             .argv0(args.first().ok_or(22)?)
             .args(args.iter().skip(1).map(String::as_str))
             .env_clear();
+        if !cwd.is_null() {
+            // SAFETY: an optional child directory is a live C pathname.
+            let directory = env::absolute(unsafe { paths::path(cwd)? });
+            if vibe_rt::fs::raw::stat(&directory).map_err(errno)?.kind != fs::KIND_DIR { return Err(20); }
+            cmd = cmd.current_dir(&directory);
+        }
         for pair in strings(envp)? {
             let (k, v) = pair.split_once('=').ok_or(22)?;
             cmd = cmd.env(k, v);
@@ -297,12 +325,12 @@ extern "C" fn posix_spawn(
             return Err(7);
         }
         let mut children = CHILDREN.lock();
-        if children.len() >= limits::WAIT_MANY_MAX {
+        if detached == 0 && children.len() >= limits::WAIT_MANY_MAX {
             return Err(11);
         }
         let proc = cmd.spawn().map_err(errno)?;
         let id = proc.pid() as i32;
-        children.push((id, Arc::new(proc)));
+        if detached == 0 { children.push((id, Arc::new(proc))); }
         if !pid.is_null() {
             // SAFETY: optional writable pid_t for the successful spawn.
             unsafe { pid.write(id) };
@@ -311,6 +339,34 @@ extern "C" fn posix_spawn(
     };
     run().err().unwrap_or(0)
 }
+#[unsafe(no_mangle)]
+extern "C" fn yarix_terminate_child(pid: i32) -> i32 {
+    finish((|| {
+        let children = CHILDREN.lock();
+        let (_, child) = children.iter().find(|(id, _)| *id == pid).ok_or(10)?;
+        child.kill().map_err(errno)?;
+        Ok(0)
+    })()) as i32
+}
+
+/// Waitable, close-on-exec descriptor for a direct child. Opening or polling
+/// this descriptor never consumes the exit status returned by waitpid.
+#[unsafe(no_mangle)]
+extern "C" fn yarix_child_fd(pid: i32) -> i32 {
+    finish((|| {
+        let handle = {
+            let children = CHILDREN.lock();
+            let (_, child) = children.iter().find(|(id, _)| *id == pid).ok_or(10)?;
+            child.as_handle().duplicate(vibe_abi::rights::SAME).map_err(errno)?
+        };
+        let file = description(handle, false, false)?;
+        let mut table = TABLE.lock();
+        let fd = vacant(&*table)?;
+        table[fd] = Some(Slot { file, cloexec: true });
+        Ok(fd as i64)
+    })()) as i32
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
     finish((|| {
@@ -349,4 +405,11 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
             wait_many(&mut waits, None).map_err(errno)?;
         }
     })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_process_exists(pid: i64) -> i32 {
+    finish(vibe_rt::sysinfo::processes().map_err(errno).map(|items|
+        i64::from(items.iter().any(|item| item.pid as i64 == pid && item.state != vibe_abi::state::EXITED))
+    )) as i32
 }

@@ -5,6 +5,7 @@ use vibe_abi::{DirEntry, Stat, fs, image as format};
 
 #[derive(Clone, Copy)]
 pub struct Node {
+    ino: u64,
     pub data: Option<&'static [u8]>,
     pub path: &'static str,
 }
@@ -22,6 +23,7 @@ pub fn mount() {
     nodes.insert(
         "",
         Node {
+            ino: 0,
             path: "",
             data: None,
         },
@@ -32,6 +34,7 @@ pub fn mount() {
         for (index, _) in path.match_indices('/') {
             let dir = &path[..index];
             nodes.entry(dir).or_insert(Node {
+                ino: 0,
                 path: dir,
                 data: None,
             });
@@ -42,6 +45,7 @@ pub fn mount() {
                 .insert(
                     path,
                     Node {
+                        ino: 0,
                         path,
                         data: Some(file)
                     }
@@ -49,7 +53,8 @@ pub fn mount() {
                 .is_none()
         );
     }
-    nodes.entry("media").or_insert(Node{path:"media",data:None});
+    nodes.entry("media").or_insert(Node{ino:0,path:"media",data:None});
+    for (i, node) in nodes.values_mut().enumerate() { node.ino = i as u64 + 1; }
     NODES.call_once(|| nodes);
 }
 pub fn lookup(path: &[u8]) -> Option<Node> {
@@ -79,6 +84,8 @@ impl Node {
     }
     pub fn stat(self) -> Stat {
         Stat {
+            ino: self.ino,
+            fs_id: 1,
             size: self
                 .data
                 .map_or_else(|| self.children().count(), |d| d.len()) as _,

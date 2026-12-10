@@ -35,10 +35,20 @@ pub struct Request<'a> {
 }
 
 pub fn spawn(req: Request) -> KResult<Arc<Process>> {
+    let cpu = req.cpu;
+    let (process, pc, sp, arg) = prepare(req, None)?;
+    process.create_thread(pc, sp, arg, cpu)?;
+    Ok(process)
+}
+
+pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>,u64,u64,u64)> {
     if req.args.len() > limits::ARGS_MAX || req.handles.len() > limits::SPAWN_HANDLES_MAX {
         return Err(Error::INVALID);
     }
     // Kept open while loading: replacing or deleting the file meanwhile does not free it.
+    if req.linux {
+        crate::bootlog::append(alloc::format!("linuxrun launch {:?} parent={}\n", req.path, req.parent).as_bytes());
+    }
     let node = fs::OpenNode::new(req.path)?;
     if node.kind() != vfs::KIND_FILE {
         return Err(Error::BAD_ELF);
@@ -64,6 +74,9 @@ pub fn spawn(req: Request) -> KResult<Arc<Process>> {
     let p = Process::new_with_abi(name,req.parent,req.linux)?;
 
     p.session_diagnostics.store(node.zero_copy() && matches!(req.path,"/bin/init"|"/bin/compositor"),core::sync::atomic::Ordering::Release);
+    if let Some(state) = &p.linux {
+        *state.image_name.lock() = req.path.rsplit('/').next().unwrap_or(req.path).into();
+    }
     if req.path == "/bin/update" && node.zero_copy() {
         static OWNER: crate::sync::SpinLock<alloc::sync::Weak<Process>> =
             crate::sync::SpinLock::new(alloc::sync::Weak::new());
@@ -159,7 +172,7 @@ pub fn spawn(req: Request) -> KResult<Arc<Process>> {
     for h in req.handles {
         values.push(p.add_handle_entry(h)?);
     }
-    let args = if req.linux {
+    let args = if req.linux && env.is_none() {
         if let Some(i)=req.args.windows(3).position(|w|w==b"\0\x1e\0") {
             let cwd=core::str::from_utf8(&req.args[i+3..]).map_err(|_|Error::INVALID)?;
             if !cwd.starts_with('/') || cwd.len()>limits::PATH_MAX || cwd.contains('\0') {return Err(Error::INVALID);}
@@ -174,7 +187,7 @@ pub fn spawn(req: Request) -> KResult<Arc<Process>> {
     };
 
     if req.linux {
-        let environment = b"LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0PATH=/bin\0";
+        let environment = env.unwrap_or(b"LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0SHELL=/linux/bin/sh\0PATH=/linux/bin\0");
         let env_off = stack_size - environment.len();
         stack.write(env_off,environment)?;
         let strings = env_off - args.len() - 1;
@@ -191,18 +204,28 @@ pub fn spawn(req: Request) -> KResult<Arc<Process>> {
         stack.write(random_off,&entropy)?;
         words.push(0);
         let mut at=env_off;
-        for v in environment[..environment.len()-1].split(|&b| b==0) {words.push((base+at) as u64);at+=v.len()+1;}
+        for v in environment.split(|&b| b==0).filter(|v| !v.is_empty()) {words.push((base+at) as u64);at+=v.len()+1;}
         words.extend_from_slice(&[0, 7, if interpreter {interp_base as u64} else {0}, 3, phdr, 4, 56, 5, phnum as u64, 6, 4096, 9, entry as u64, 25, (base+random_off) as u64, 0, 0]);
         let bytes = slice_bytes(&words);
         let off = (random_off - bytes.len()) & !15;
         stack.write(off, bytes)?;
-        let mut fds = [0; 3];
-        for (fd, handle) in fds.iter_mut().zip(values.iter()) { *fd = *handle; }
-        if values.len() == 2 { fds[2] = fds[1]; }
-        if let Some(&ctl)=values.get(3) {p.linux.as_ref().unwrap().tty.lock().0=ctl;}
-        *p.linux.as_ref().unwrap().stdio.lock() = fds;
-        p.create_thread(initial_pc as u64, (base + off) as u64, 0, req.cpu)?;
-        return Ok(p);
+        let state = p.linux.as_ref().unwrap();
+        for (fd, &handle) in values.iter().take(3).enumerate() {
+            state.descriptors.lock().insert(fd as u64,handle);
+        }
+        for (i, &h) in values.iter().take(2).enumerate() {
+            let e = p.handle(h)?;
+            if crate::object::downcast_ref::<crate::object::channel::Channel>(&e.obj).is_some_and(|ch| ch.is_terminal())
+                || crate::object::downcast_ref::<fs::console::Console>(&e.obj).is_some() {
+                state.tty_io.lock()[i] = p.add_handle_entry(e)?;
+            }
+        }
+        if values.len() == 2 {
+            let stderr = p.add_handle_entry(p.handle(values[1])?)?;
+            state.descriptors.lock().insert(2,stderr);
+        }
+        if let Some(&ctl) = values.get(3) {state.tty.lock().0 = ctl;}
+        return Ok((p, initial_pc as u64, (base + off) as u64, 0));
     }
     let info_size = core::mem::size_of::<StartupInfo>();
     let handles_bytes = slice_bytes(&values);
@@ -228,6 +251,5 @@ pub fn spawn(req: Request) -> KResult<Arc<Process>> {
     stack.write(block_off + info_size + handles_bytes.len(), args)?;
 
     let sp = (block as u64) & !15;
-    p.create_thread(entry as u64, sp, block as u64, req.cpu)?;
-    Ok(p)
+    Ok((p, entry as u64, sp, block as u64))
 }

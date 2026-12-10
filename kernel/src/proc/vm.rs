@@ -107,7 +107,6 @@ struct Inner {
 
 pub struct Vm {
     inner: SpinLock<Inner>,
-    user_root: u64,
 }
 
 /// Why a user fault could not be resolved.
@@ -285,7 +284,7 @@ impl Inner {
 impl Vm {
     pub fn new() -> KResult<Self> {
         let aspace = AddressSpace::new().map_err(|_| Error::NO_MEMORY)?;
-        let user_root = aspace.user_root();
+
         Ok(Self {
             inner: SpinLock::new(Inner {
                 aspace: Some(aspace),
@@ -293,13 +292,60 @@ impl Vm {
                 next: MMAP_BASE,
                 resident: 0,
             }),
-            user_root,
         })
     }
 
     /// Architecture token for activating this address space.
     pub fn user_root(&self) -> u64 {
-        self.user_root
+        self.inner
+            .lock()
+            .aspace
+            .as_ref()
+            .map_or(0, AddressSpace::user_root)
+    }
+
+    /// Install a prepared image in the single calling thread before releasing its old table.
+    pub(crate) fn replace_current(&self, staged: &Self) {
+        let _irq = crate::sync::IrqGuard::new();
+        let mut active = self.inner.lock();
+        let mut fresh = staged.inner.lock();
+        core::mem::swap(&mut *active, &mut *fresh);
+        let root = active.aspace.as_ref().unwrap().user_root();
+        crate::sched::current()
+            .user_root
+            .store(root, core::sync::atomic::Ordering::Relaxed);
+        crate::arch::mmu::activate_user_root(root);
+    }
+
+    /// Share immutable regions and copy committed private pages at their original addresses.
+    pub(crate) fn fork_into(&self, child: &Self, vfork: bool) -> KResult<()> {
+        let regions = self.inner.lock().regions.clone();
+        let mut page = alloc::vec![0; PAGE_SIZE];
+        for (base, region) in regions {
+            let (vmo, offset) = if vfork || region.max_prot & prot::WRITE == 0 {
+                (region.vmo.clone(), region.offset)
+            } else {
+                let copy = Vmo::new_anon(region.len)?;
+                for off in (0..region.len).step_by(PAGE_SIZE) {
+                    let src = region.offset + off;
+                    if region.vmo.page_if_committed(src / PAGE_SIZE).is_some() {
+                        region.vmo.read(src, &mut page)?;
+                        copy.write(off, &page)?;
+                    }
+                }
+                (copy, 0)
+            };
+            child.map(
+                vmo,
+                offset,
+                region.len,
+                region.prot,
+                region.max_prot,
+                Some(base),
+                region.stack,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn resident_pages(&self) -> usize {

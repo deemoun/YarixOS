@@ -151,7 +151,7 @@ impl LogWatch {
 impl AsHandle for LogWatch {fn as_handle(&self)->&Handle{&self.0}}
 
 pub fn event_log()->Result<(u64,Vec<u8>)>{
-    let mut b=alloc::vec![0;8200];let n=sys::sys_info(info::LOG_STREAM,b.as_mut_ptr(),b.len())? as usize;
+    let mut b=alloc::vec![0;info::LOG_CAPACITY + 8];let n=sys::sys_info(info::LOG_STREAM,b.as_mut_ptr(),b.len())? as usize;
     if !(8..=b.len()).contains(&n){return Err(crate::Error::BAD_STATE)}b.truncate(n);
     let end=u64::from_le_bytes(b[..8].try_into().unwrap());b.drain(..8);Ok((end,b))
 }

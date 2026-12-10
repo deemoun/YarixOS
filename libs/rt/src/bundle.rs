@@ -80,6 +80,10 @@ impl Bundle {
         })
     }
 
+    pub fn executable(&self) -> &str {
+        &self.entry
+    }
+
     pub fn launch(&self) -> Result<Process> {
         self.command().spawn()
     }

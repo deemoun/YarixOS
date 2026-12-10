@@ -18,7 +18,13 @@
 #define EPIPE 32
 #define ENAMETOOLONG 36
 #define EOVERFLOW 75
+#ifdef __cplusplus
+extern "C" {
+#endif
 int *__yarix_errno(void);
+#ifdef __cplusplus
+}
+#endif
 #define errno (*__yarix_errno())
 #define EXDEV 18
 #define ERANGE 34
@@ -29,3 +35,4 @@ int *__yarix_errno(void);
 #define ECHILD 10
 #define ENOTTY 25
 #define ENOTSUP 95
+#define ESHUTDOWN 108

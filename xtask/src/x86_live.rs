@@ -133,13 +133,22 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
             .join(binary),
     )
     .map_err(|e| e.to_string())?;
-    let slot_mib = if kernel { 30 } else { 4 };
-    let optical_start = 65 + slot_mib;
+    // The BIOS copy includes zero-filled PE sections. The optical copy also
+    // needs space for its FATs and directory entries.
+    let bios_pe = u32::from_le_bytes(bios.get(60..64).ok_or("short BIOS PE")?.try_into().unwrap()) as usize;
+    let image_size = bios.get(bios_pe + 80..bios_pe + 84).ok_or("short BIOS PE header")?;
+    let bios_bytes = u32::from_le_bytes(image_size.try_into().unwrap()) as usize;
+    let slot_mib = (bios_bytes.max(app.len() + (1 << 20)).div_ceil(1 << 20) as u64)
+        .max(if kernel { 30 } else { 4 });
+    // Allow room for the FATs as the embedded system image grows.
+    let esp_mib = ((app.len() + app.len() / 32).div_ceil(1 << 20) as u64 + 2).max(64);
+    let legacy_start = 1 + esp_mib;
+    let optical_start = legacy_start + slot_mib;
     let sectors = (optical_start + slot_mib + 1) * 2048;
     let legacy = Partition {
         type_guid: Guid(0x21686148, 0x6449, 0x6e6f, *b"tNeedEFI"),
         guid: Guid::derived("Yarix BIOS"),
-        first_lba: 65 * 2048,
+        first_lba: legacy_start * 2048,
         last_lba: optical_start * 2048 - 1,
         name: "BIOS boot".into(),
     };
@@ -147,10 +156,10 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
         type_guid: gpt::ESP_TYPE,
         guid: Guid::derived("Yarix x64 ESP"),
         first_lba: 2048,
-        last_lba: 65 * 2048 - 1,
+        last_lba: legacy_start * 2048 - 1,
         name: "EFI System".into(),
     };
-    let mut fat = fat::Builder::new(64 << 20, 2048, "YARIXLIVE");
+    let mut fat = fat::Builder::new(esp_mib << 20, 2048, "YARIXLIVE");
     fat.add(EFI, app.clone())?;
     for name in ["OFL-Lato.txt", "OFL-SourceCodePro.txt"] {
         fat.add(
@@ -164,8 +173,8 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
         let off = (sector * 512) as usize;
         disk[off..off + data.len()].copy_from_slice(&data)
     }
-    disk[1 << 20..65 << 20].copy_from_slice(&volume);
-    bios::install(&mut disk, &bios, &dest, (slot_mib as usize) << 20)?;
+    disk[1 << 20..(legacy_start as usize) << 20].copy_from_slice(&volume);
+    bios::install(&mut disk, &bios, &dest, (legacy_start as usize) << 20, (slot_mib as usize) << 20)?;
     let parts = gpt::read(&disk)?;
     let p = parts.first().ok_or("no ESP")?;
     if p.type_guid != gpt::ESP_TYPE
@@ -274,6 +283,8 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
     if let Some(roots) = crate::tlsserve::image_roots(&root, &dest.join("roots.txt"))? {
         files.push(("etc/ssl/roots.bin".into(), roots));
     }
+    crate::userland::add_linux_shell(&root,"x86_64",&mut files)?;
+    crate::userland::add_featherpad(&root, "x86_64", &mut files)?;
     fs::write(dest.join("system.img"), crate::userland::pack(&files)).map_err(|e| e.to_string())?;
     Ok(())
 }

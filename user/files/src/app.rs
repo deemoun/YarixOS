@@ -31,7 +31,7 @@ use crate::places::{HOME, Places};
 use crate::view::{self, SIDEBAR_W, W};
 
 /// The text editor, by convention: `/bin/editor <path>`.
-const EDITOR: &str = "/bin/editor";
+
 
 /// Commands from menus, toolbar buttons and shortcuts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1018,12 +1018,10 @@ impl Files {
 
     fn open(&mut self, ui: &mut Ui<Msg>, name: &str, ty: u8, force_text: bool) {
         let path = join(&self.pane.cwd, name);
-        if !force_text && ty != FOLDER && name.to_ascii_lowercase().ends_with(".apk") {
-            self.analyze_apks(ui, &[path]);
-        } else if ty == FOLDER && !name.ends_with(".app") {
+        if ty == FOLDER && !name.ends_with(".app") {
             self.go(ui, path, true, Vec::new());
         } else {
-            self.open_job(ui, move || open_entry(&path, ty, force_text));
+            self.open_job(ui, move || open_entry(&path, force_text));
         }
     }
 
@@ -2502,38 +2500,12 @@ impl App for Files {
 
 
 /// Disk reads and process startup run on the Files worker. Only the result touches widgets.
-fn open_entry(path: &str, ty: u8, force_text: bool) -> Option<(String, bool)> {
+fn open_entry(path: &str, force_text: bool) -> Option<(String, bool)> {
     let name = file_name(path);
-    if ty == FOLDER {
-        return vibe_rt::bundle::Bundle::load(path).and_then(|b| b.launch()).err()
-            .map(|e| (errors::failed("launch", name, e), true));
-    }
-    if !force_text && name.ends_with(vibe_rt::desktop::SUFFIX) {
-        return vibe_rt::desktop::read(path).and_then(|(k,t)| k.open(&t)).err()
-            .map(|e| (errors::failed("open shortcut", name, e), true));
-    }
-    let t = kinds::get(ty);
-    let how = if force_text { Opener::Text } else if t.open == Opener::Sniff {
-        match sniff(path) {
-            Some(Sniffed::Elf) => Opener::Run,
-            Some(Sniffed::Text) => Opener::Text,
-            _ => Opener::Nothing,
-        }
-    } else { t.open };
-    let result = match how {
-        Opener::Run => Command::new(path).spawn().map(|p| println!("files: launched {} (pid {})", path, p.pid())),
-        Opener::Dos => return vibe_rt::launch::open_with("com.yarixos.dosbox", path).err()
-            .map(|e| (errors::failed("open in DOSBox", name, e), true)),
-        Opener::Html => return vibe_rt::desktop::Kind::Html.open(path)
-            .map(|_| println!("files: opened {} with /bin/browser", path)).err()
-            .map(|e| (errors::failed("open in Browser", name, e), true)),
-        Opener::Text if !fs::exists(EDITOR) => return Some((
-            format!("{} is a text file, but no text editor is installed ({EDITOR}).", quoted(name)), true)),
-        Opener::Text => Command::new(EDITOR).arg(path).spawn().map(|_| println!("files: opened {} with {}", path, EDITOR)),
-        _ => {
-            let kind = if ty == kinds::FILE { "this kind of file" } else { t.kind };
-            return Some((format!("YarixOS has no app to open {} ({kind}).", quoted(name)), false));
-        }
+    let result = if force_text {
+        vibe_rt::desktop::Kind::Text.open(path)
+    } else {
+        vibe_rt::opener::recognize(path).and_then(|d| d.open())
     };
-    result.err().map(|e| (errors::failed("open", name, e), true))
+    result.map(|p| println!("files: launched {} (pid {})", path, p.pid())).err().map(|e| (errors::failed("open", name, e), true))
 }

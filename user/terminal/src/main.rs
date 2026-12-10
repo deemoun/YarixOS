@@ -714,12 +714,13 @@ fn main() -> i32 {
         }
     };
     let (app_name, icon) = match path.as_str() {
+        "/bin/linuxrun" if rest.starts_with(&["/linux/bin/busybox", "sh"]) => ("Linux Shell", Icon::Terminal),
         "/bin/agent" => ("Agent", Icon::Agent),
         "/bin/dn" => ("Directory Navigator", Icon::Navigator),
         _ => (TITLE, Icon::Terminal),
     };
     vibe_app::run(
-        WindowOptions::new(TITLE, px.w as u32, px.h as u32)
+        WindowOptions::new(app_name, px.w as u32, px.h as u32)
             .app(app_name, icon)
             .min_size(min.w as u32, min.h as u32),
         move |ui, cx| App_::new(ui, cx, term, sess, start_ms),

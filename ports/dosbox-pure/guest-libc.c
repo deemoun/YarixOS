@@ -77,11 +77,6 @@ int sscanf(const char *input, const char *format, ...) {
     return assigned;
 }
 
-int access(const char *path, int mode) {
-    struct stat metadata;
-    return mode == 0 ? stat(path, &metadata) : -1;
-}
-
 extern int yarix_dos_utc(long, int *);
 struct tm *localtime(const time_t *timep) {
     static struct tm result;

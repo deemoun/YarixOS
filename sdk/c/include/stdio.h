@@ -2,8 +2,12 @@
 #include <stddef.h>
 #include <stdarg.h>
 #include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define BUFSIZ 4096
 #define EOF (-1)
-typedef struct yarix_stream FILE;
+typedef struct _IO_FILE FILE;
 extern FILE *stdin, *stdout, *stderr;
 FILE *fopen(const char *, const char *);
 FILE *fdopen(int, const char *);
@@ -16,7 +20,11 @@ void rewind(FILE *);
 size_t fread(void *, size_t, size_t, FILE *);
 size_t fwrite(const void *, size_t, size_t, FILE *);
 int getc(FILE *);
+int fgetc(FILE *);
+void setbuf(FILE *, char *);
+int fputc(int, FILE *);
 int putc(int, FILE *);
+int puts(const char *);
 int fputs(const char *, FILE *);
 char *fgets(char *, int, FILE *);
 int feof(FILE *);
@@ -26,6 +34,17 @@ int fprintf(FILE *, const char *, ...);
 int printf(const char *, ...);
 int sprintf(char *, const char *, ...);
 int snprintf(char *, size_t, const char *, ...);
+#ifdef __YARIXOS__
+int fseeko(FILE *, off_t, int);
+off_t ftello(FILE *);
+int sscanf(const char *, const char *, ...);
+int vsscanf(const char *, const char *, va_list);
+#endif
+int vasprintf(char **, const char *, va_list);
 int vsnprintf(char *, size_t, const char *, va_list);
 void perror(const char *);
+int remove(const char *);
 int rename(const char *, const char *);
+#ifdef __cplusplus
+}
+#endif

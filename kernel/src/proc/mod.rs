@@ -77,23 +77,37 @@ struct ExitState {
 }
 
 pub(crate) struct LinuxState {
+    pub(crate) image_name: SpinLock<alloc::string::String>,
+    pub(crate) umask: core::sync::atomic::AtomicU32,
+    pub(crate) descriptors: SpinLock<BTreeMap<u64, u32>>,
+    pub(crate) cloexec: SpinLock<alloc::collections::BTreeSet<u64>>,
+    pub(crate) exec_or_exit: SignalState,
+    pub(crate) children: crate::sync::Mutex<BTreeMap<u64, Arc<Process>>>,
+    pub(crate) tty_io: SpinLock<[u32; 2]>,
+    pub(crate) tty_duplex: SpinLock<alloc::collections::BTreeSet<u64>>,
     pub(crate) tty: SpinLock<(u32,[u8;8])>,
     pub(crate) cwd: SpinLock<alloc::string::String>,
     pub(crate) termios: SpinLock<[u8;36]>,
     pub(crate) epolls: SpinLock<alloc::collections::BTreeMap<u64,alloc::collections::BTreeMap<u64,(u32,u64)>>>,
     pub(crate) nonblock: SpinLock<alloc::collections::BTreeSet<u64>>,
     pub(crate) signals: SpinLock<alloc::collections::BTreeMap<u64,[u8;32]>>,
-    pub(crate) stdio: SpinLock<[u32; 3]>,
 }
 impl LinuxState {
     fn new() -> Self { Self {
+            image_name: SpinLock::new(Default::default()),
+            umask: core::sync::atomic::AtomicU32::new(0o022),
+            descriptors: SpinLock::new(BTreeMap::new()),
+            cloexec: SpinLock::new(Default::default()),
+            exec_or_exit: SignalState::new(0),
+            children: crate::sync::Mutex::new(BTreeMap::new()),
+            tty_io: SpinLock::new([0; 2]),
+            tty_duplex: SpinLock::new(Default::default()),
             tty: SpinLock::new((0,[25,0,80,0,0,0,0,0])),
             cwd: SpinLock::new(alloc::string::String::new()),
             termios: SpinLock::new([0;36]),
             epolls: SpinLock::new(alloc::collections::BTreeMap::new()),
             nonblock: SpinLock::new(alloc::collections::BTreeSet::new()),
             signals: SpinLock::new(alloc::collections::BTreeMap::new()),
-            stdio: SpinLock::new([0;3]),
     } }
 }
 
@@ -172,6 +186,8 @@ impl Process {
     pub fn pid(&self) -> u64 {
         self.pid
     }
+
+    pub fn parent_pid(&self) -> u64 { self.parent }
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
@@ -260,6 +276,15 @@ impl Process {
     }
     pub(crate) fn create_with_frame(self:&Arc<Self>, frame:TrapFrame,tls:u64, clear:u64, parent_tid:u64,cpu:Option<usize>) -> KResult<Arc<UserThread>> {
         self.create_with_start(UserStart::Clone(alloc::boxed::Box::new(frame),tls),clear,parent_tid,cpu)
+    }
+
+    pub(crate) fn start_fork(self: &Arc<Self>, frame: TrapFrame, tls: u64, set_tid: u64, clear_tid: u64) -> KResult<()> {
+        let mut fp = alloc::boxed::Box::new(crate::arch::fpu::FpState::new());
+        // SAFETY: a private aligned register buffer, populated from the calling thread.
+        unsafe { crate::arch::fpu::save(&mut *fp); }
+        let mask = current_thread().unwrap().linux_mask.load(Ordering::Relaxed);
+        self.create_with_start(UserStart::Fork(alloc::boxed::Box::new(frame),tls,fp,set_tid,mask),clear_tid,0,None)?;
+        Ok(())
     }
 
     fn create_with_start(self:&Arc<Self>,start:UserStart,clear:u64,parent_tid:u64,cpu:Option<usize>) -> KResult<Arc<UserThread>> {
@@ -389,6 +414,7 @@ impl Process {
             self.exit.lock().code.unwrap_or(0)
         );
         self.signals.update(0, signals::TERMINATED);
+        if let Some(linux) = &self.linux { linux.exec_or_exit.update(0, 1); }
     }
 
     pub fn info(&self) -> vibe_abi::ProcInfo {
@@ -463,7 +489,7 @@ pub const PROCESS_RIGHTS: u32 = rights::BASIC | rights::READ | rights::MANAGE;
 pub const THREAD_RIGHTS: u32 = rights::BASIC | rights::READ;
 
 /// Process-layer state of a user thread; also the `Thread` kernel object.
-enum UserStart { Native(u64,u64,u64), Clone(alloc::boxed::Box<TrapFrame>,u64) }
+enum UserStart { Native(u64,u64,u64), Clone(alloc::boxed::Box<TrapFrame>,u64), Fork(alloc::boxed::Box<TrapFrame>,u64,alloc::boxed::Box<crate::arch::fpu::FpState>,u64,u64) }
 
 pub struct UserThread {
     koid: u64,
@@ -585,6 +611,16 @@ fn prepare_first_entry() {
     let ut = t.user().expect("user thread");
     let tf = match ut.start.lock().take().expect("new thread context") {
         UserStart::Native(entry,sp,arg)=>TrapFrame::new_user(entry,sp,arg),
+        UserStart::Fork(frame,tls,fp,set_tid,mask) => {
+            cpu::set_user_tls(tls);
+            // SAFETY: this buffer belongs to the new thread and contains the saved parent registers.
+            unsafe { crate::arch::fpu::restore(&*fp); }
+            ut.linux_mask.store(mask,Ordering::Relaxed);
+            if set_tid != 0 && usercopy::copy_to_user(set_tid as usize,&(ut.process.pid() as u32).to_ne_bytes()).is_err() {
+                ut.request_exit(139);
+            }
+            *frame
+        }
         UserStart::Clone(frame,tls)=>{cpu::set_user_tls(tls);*frame}
     };
     // SAFETY: the slot at the top of this thread's kernel stack is reserved for its user

@@ -1,5 +1,7 @@
 //! Native bootstrap syscall subset. Each process owns its handles and all user
 //! copies walk that process's page tables. The boot CPU serializes syscalls.
+#[path="linux.rs"]
+pub(super) mod linux;
 use super::channel::Endpoint;
 use super::*;
 use alloc::{rc::Rc, vec};
@@ -20,6 +22,9 @@ pub(super) enum Object {
     Disk(Rc<crate::disk::OpenFile>, u32, Rc<Cell<usize>>),
     Display(Rc<core::cell::RefCell<Rc<Vec<memory::FramePage>>>>, Rc<Cell<u64>>),
     Watch(Rc<Cell<u64>>,bool),
+    Epoll(Rc<core::cell::RefCell<alloc::collections::BTreeMap<usize,(u32,u64)>>>),
+    Null,
+    EventFd(Rc<core::cell::RefCell<linux::eventfd::Counter>>, Rc<Cell<bool>>),
     Timer(Rc<Cell<u64>>),
     Worker(Rc<Cell<bool>>),
     Input,
@@ -31,6 +36,7 @@ pub(super) enum Object {
 }
 pub(super) struct ProcessState {
     pub(super) linux: bool,
+    pub(super) lx: linux::State,
     module_updater: bool,
     display_client: bool,
     terminal: bool,
@@ -43,7 +49,7 @@ pub(super) struct ProcessState {
 impl ProcessState {
     pub(super) fn new(handles: Vec<Object>) -> Self {
         Self {
-            linux: false,
+            linux: false, lx: Default::default(),
             module_updater: false,
             display_client: false,
             terminal:false,
@@ -120,6 +126,28 @@ pub(super) fn startup(
     )
     .unwrap();
 }
+fn worker_thread(current: &Thread, id: usize, frame: Frame) -> Arc<Thread> {
+    Arc::new(Thread {
+                process: current.process.clone(),
+                root: current.root.clone(),
+                name: current.name,
+                fsbase: Default::default(),
+                clear_tid: Default::default(),
+                poll_deadline: Default::default(),
+                signal_mask: Cell::new(current.signal_mask.get()),
+                errno_cell: Default::default(),
+                cpu_ticks: AtomicU64::new(0),
+                pid: current.pid,
+                id,
+                waiting: Default::default(),
+                deadline: Cell::new(u64::MAX),
+                futex: Cell::new(None),
+                terminated: Default::default(),
+                fp: UnsafeCell::new(FpState::initial()),
+                vruntime: AtomicU64::new(current.vruntime.load(Ordering::Relaxed)),
+                context: UnsafeCell::new(frame),
+            })
+}
 pub(super) fn exit_worker(t: &Thread, addr: usize, len: usize) {
     // SAFETY: native syscall execution is serialized with interrupts masked.
     let state = unsafe { &mut *t.process.get() };
@@ -144,6 +172,7 @@ fn stop_group(s: &mut Scheduler, t: &Thread, code: i64) {
         crate::bootlog::append(b"Compositor exited; framebuffer console restored\n");
     }
     let _=crate::ac97::finish(t.id);
+    state.lx.detach();
     state.exit.set(Some(code));
     for worker in state.workers.iter().filter_map(|w| w.upgrade()) {
         let _=crate::ac97::finish(worker.id);
@@ -167,6 +196,7 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64>
             }
             ch.signals()
         }
+        Object::EventFd(count, _) => count.borrow().signals(),
         Object::Display(..) => signals::PRESENT_DONE,
         Object::Worker(done) if done.get() => signals::TERMINATED,
         Object::Watch(seen,log) if seen.get()!=crate::bootlog::generation(*log)=>signals::SIGNALED,
@@ -209,7 +239,7 @@ pub(super) fn wake(s: &mut Scheduler) {
     for i in (0..s.parked.len()).rev() {
         // SAFETY: parked process state is stable under the boot CPU's interrupt gate.
         let p = unsafe { &*s.parked[i].process.get() };
-        if s.parked[i]
+        if p.lx.wait_ready() || s.parked[i]
             .waiting
             .borrow()
             .iter()
@@ -219,25 +249,6 @@ pub(super) fn wake(s: &mut Scheduler) {
         {
             s.queue.insert(s.parked.swap_remove(i));
         }
-    }
-}
-pub(super) fn linux_write(s: &mut Scheduler, f: &Frame) -> i64 {
-    let mut native = *f;
-    // SAFETY: interrupts are masked on the only CPU running userspace.
-    let state = unsafe { &*s.current.process.get() };
-    let h = match f.rdi { 1 => 2, 2 if state.handles.len() > 2 => 3, 2 => 2, _ => return -9 };
-    let channel = matches!(state.get(h), Ok(Object::Channel(_)));
-    native.rax = if channel { sys::CHANNEL_WRITE } else { sys::FILE_WRITE };
-    native.rdi = h as u64;
-    native.rdx = native.rdx.min(abi::limits::MSG_BYTES_MAX as u64);
-    native.r8 = 0;
-    native.r10 = 0;
-    match call(s, &native) {
-        Ok(Some(n)) => if channel { native.rdx as i64 } else { n },
-        Err(err::SHOULD_WAIT) => -11,
-        Err(err::BAD_HANDLE) => -9,
-        Err(err::PEER_CLOSED) => -32,
-        _ => -14,
     }
 }
 pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
@@ -276,6 +287,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .filter(|(t,_)|t.pid>=6);
     let n = match f.rax {
         sys::AUDIO_VOLUME => crate::ac97::volume()? as i64,
+        sys::CLOCK_TIMEZONE => 720 + i64::from(crate::linux_timezone::offset_minutes()),
+        sys::CLOCK_SET_TIMEZONE => {
+            if !matches!(p.get(a)?,Object::Display(..)) { return Err(err::ACCESS); }
+            if !crate::linux_timezone::set(b as i64, crate::rtc::wall_ns(s.ticks).unwrap_or(0) as u64) { return Err(err::INVALID); }
+            0
+        }
         sys::AUDIO_SET_VOLUME => {
             if !matches!(p.get(a)?,Object::Display(..)){return Err(err::ACCESS)}
             if b>100{return Err(err::INVALID)}
@@ -433,29 +450,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if p.workers.len() >= 32 {
                 return Err(err::LIMIT);
             }
-            let worker = Arc::new(Thread {
-                process: current.process.clone(),
-                root: current.root.clone(),
-                name: current.name,
-                errno_cell: Default::default(),
-                cpu_ticks: AtomicU64::new(0),
-                pid: current.pid,
-                id: s.next_pid,
-                waiting: Default::default(),
-                deadline: Cell::new(u64::MAX),
-                futex: Cell::new(None),
-                terminated: Default::default(),
-                fp: UnsafeCell::new(FpState::initial()),
-                vruntime: AtomicU64::new(current.vruntime.load(Ordering::Relaxed)),
-                context: UnsafeCell::new(Frame {
-                    rip: a as _,
-                    rsp: (b - 8) as _,
-                    rdi: c as _,
-                    cs: 0x23,
-                    ss: 0x1b,
-                    flags: 0x202,
-                    ..Default::default()
-                }),
+            let worker = worker_thread(&current, s.next_pid, Frame {
+                rip: a as _, rsp: (b - 8) as _, rdi: c as _, cs: 0x23, ss: 0x1b,
+                flags: 0x202, ..Default::default()
             });
             let h = p.add(Object::Worker(worker.terminated.clone()))?;
             p.workers.push(Arc::downgrade(&worker));
@@ -510,7 +507,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if a==0{p.add(Object::Watch(Rc::new(Cell::new(crate::bootlog::generation(log))),log))?}
             else {let Object::Watch(seen,kind)=p.get(a)? else{return Err(err::WRONG_TYPE)}; if *kind!=log{return Err(err::WRONG_TYPE)}seen.set(crate::bootlog::generation(log));0}
         }
-        sys::SYS_INFO if a==info::LOG_STREAM as usize=>{let data=crate::bootlog::stream();if c<data.len(){return Err(err::BUFFER_TOO_SMALL)}root.copy_out(b,&data)?;data.len() as i64}
+        sys::SYS_INFO if a==info::LOG_STREAM as usize=>{let data=crate::bootlog::stream(c.saturating_sub(8));if c<data.len(){return Err(err::BUFFER_TOO_SMALL)}root.copy_out(b,&data)?;data.len() as i64}
         sys::TIMER_CREATE => p.add(Object::Timer(Rc::new(Cell::new(abi::DEADLINE_INFINITE))))?,
         sys::TIMER_SET => {
             let Object::Timer(timer) = p.get(a)? else {
@@ -711,6 +708,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         obj::DISPLAY,
                         rights::BASIC | rights::MAP | rights::READ | rights::WRITE,
                     ),
+                    Object::Epoll(..) | Object::Null => (obj::FILE, rights::BASIC | rights::READ | rights::WRITE),
+                    Object::EventFd(..) => (obj::EVENTFD, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Worker(_) => (obj::THREAD, rights::BASIC),
                     Object::Watch(_,log)=>(if *log{obj::LOG_WATCH}else{obj::HARDWARE_WATCH},rights::BASIC|rights::READ),
                     Object::Timer(_) => (obj::TIMER, rights::BASIC | rights::WRITE),
@@ -910,6 +909,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         | sys::FILE_READ_AT
         | sys::FILE_WRITE
         | sys::FILE_WRITE_AT
+        | sys::FILE_TRUNCATE
         | sys::FILE_SYNC
         | sys::FILE_STAT
         | sys::FILE_SEEK
@@ -920,6 +920,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 unreachable!()
             };
             match f.rax {
+                sys::FILE_TRUNCATE => {
+                    if flags & abi::fs::WRITE == 0 {
+                        return Err(err::ACCESS);
+                    }
+                    if b > i64::MAX as usize {
+                        return Err(err::OUT_OF_RANGE);
+                    }
+                    crate::disk::truncate(ino.ino, b as u64)?;
+                    0
+                }
                 sys::FILE_SYNC => {
                     crate::disk::sync()?;
                     0
@@ -1275,10 +1285,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             })?
         }
         sys::PROCESS_KILL => {
-            let Object::Child(_, status, target) = p.get(a)? else {
+            let Object::Child(pid, status, target) = p.get(a)? else {
                 return Err(err::WRONG_TYPE);
             };
-            if let Some(t) = target.upgrade() {
+            if status.get().is_some() { return Ok(Some(0)); }
+            // Linux execve replaces the main thread while preserving the process PID.
+            let live = s.queue.iter().chain(s.parked.iter()).find(|t| t.pid == *pid).cloned();
+            if let Some(t) = live.or_else(|| target.upgrade()) {
                 if t.pid == current.pid {
                     return Err(err::UNSUPPORTED);
                 }
@@ -1349,25 +1362,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             let data = module.as_deref().unwrap_or(data);
             if linux {
-                let parsed = elf::parse(&|off,out| {
-                    out.copy_from_slice(data.get(off..off.checked_add(out.len()).ok_or(err::BAD_ELF)?).ok_or(err::BAD_ELF)?);
-                    Ok(())
-                },data.len(),62,CODE,err::BAD_ELF)?;
-                let off = u64::from_le_bytes(data[32..40].try_into().unwrap()) as usize;
-                let count = u16::from_le_bytes([data[56],data[57]]) as usize;
-                for hdr in data[off..off+count*56].chunks_exact(56) {
-                    if hdr[..4] == 3u32.to_le_bytes() { return Err(err::UNSUPPORTED); }
-                }
-                let mut budget = memory::available().saturating_sub(1536);
-                for seg in parsed.segments {
-                    let start = seg.vaddr & !4095;
-                    let pages = (seg.vaddr + seg.memsz - start).div_ceil(4096);
-                    budget = budget.checked_sub(pages).ok_or(err::NO_MEMORY)?;
-                    for i in 0..pages {
-                        if root.mapped(start + i * 4096) { return Err(err::BAD_ELF); }
-                    }
-                }
+                crate::bootlog::append(alloc::format!("linuxrun launch {:?} parent={}\n", core::str::from_utf8(&path).unwrap_or("?"), s.current.pid).as_bytes());
             }
+
             let args = bytes(req.args as _, req.args_len as _, abi::limits::ARGS_MAX)?;
             let mut moved = Vec::new();
             let mut ids = Vec::new();
@@ -1392,22 +1389,27 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::NO_MEMORY);
             }
             let id = s.next_pid;
-            let child = thread(s.image, id, Some(data), &args, moved);
+            let child = if linux {
+                let env = b"MALLOC_ARENA_MAX=1\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0PATH=/linux/bin\0SHELL=/linux/bin/sh\0TERM=xterm-256color\0HOME=/data/home";
+                linux::prepare(root, data)?.thread(s.image, id, &args, moved, env)?
+            } else {
+                thread(s.image, id, Some(data), &args, moved)
+            };
             // SAFETY: child is newly initialized and has never run.
             let status = unsafe {
                 let state = &mut *child.process.get();
                 state.linux = linux;
                 if linux {
-                    let strings = STACK + 256*1024 - args.len() - 1;
-                    child.root.copy_out(strings,&args)?;
-                    let mut words = vec![args.split(|&b| b==0).count() as u64];
-                    let mut addr = strings;
-                    for arg in args.split(|&b| b==0) { words.push(addr as u64); addr += arg.len()+1; }
-                    words.extend_from_slice(&[0,0,6,4096,9,(*child.context.get()).rip,0,0]);
-                    let sp = (strings - words.len()*8) & !15;
-                    for (i,w) in words.iter().enumerate() { put(&child.root,sp+i*8,w)?; }
-                    (*child.context.get()).rsp = sp as u64;
+                    let (_,cwd) = linux::startup_args(&args);
+                    state.lx.image_name = Rc::from(core::str::from_utf8(path.rsplit(|&b| b == b'/').next().unwrap_or(&path)).unwrap_or("?"));
+                    state.lx.cwd = cwd;
                     (*child.context.get()).rdi = 0;
+                    state.handles.truncate(3);
+                    for i in 0..2 {
+                        if let Ok(obj @ (Object::Channel(Endpoint { terminal: true, .. }) | Object::Console)) = state.get(i + 1) {
+                            state.lx.tty_io[i] = Some(obj.clone());
+                        }
+                    }
                 }
                 state.main = Some(Arc::downgrade(&child));
                 state.terminal=path.as_slice()==b"/bin/terminal";
