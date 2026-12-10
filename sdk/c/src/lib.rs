@@ -2,6 +2,7 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg(target_os = "none")]
 extern crate alloc;
+mod audio;
 mod children;
 mod clocks;
 mod threads;

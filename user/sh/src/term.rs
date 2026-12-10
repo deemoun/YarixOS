@@ -43,15 +43,87 @@ pub struct Term {
     /// Control channel from the terminal (terminal mode).
     pub ctl: Option<Control>,
     pub editor: Editor,
+    history_file: Option<HistoryFile>,
     pub size: WinSize,
     /// Colours (and the window title) on.
     pub color: bool,
     pub scratch: Vec<u8>,
 }
 
+// Records begin with NUL (which cannot be entered at the prompt) and end with LF.
+// Embedded newlines are preserved. A short write never becomes a recalled command.
+const RECORD_MAX: usize = 4096; // Atomic append size on both guest filesystems.
+
+struct HistoryFile {
+    path: String,
+    // Filesystem, inode, and the end of the last successfully imported snapshot.
+    cursor: Option<(u64, u64, u64)>,
+}
+
+impl HistoryFile {
+    fn refresh(&mut self, editor: &mut Editor) -> vibe_rt::Result<()> {
+        let file = fs::File::open(&self.path)?;
+        let meta = file.metadata()?;
+        let end = meta.size;
+        let from = match self.cursor {
+            Some((fs, ino, offset)) if fs == meta.fs_id && ino == meta.ino && offset <= end => {
+                offset
+            }
+            _ => 0,
+        };
+        // Walk backwards only until the editor is full. Preserve the order of commands
+        // from independent windows, which append one complete record at a time.
+        let mut start = end;
+        let mut pending = Vec::new();
+        let mut newest = Vec::new();
+        while start > from && newest.len() < vibe_rt::lineedit::HISTORY_MAX {
+            let n = (start - from).min(4096) as usize;
+            start -= n as u64;
+            let mut block = alloc::vec![0; n];
+            file.seek(fs::SeekFrom::Start(start))?;
+            file.read_exact(&mut block)?;
+            for &byte in block.iter().rev() {
+                if byte != 0 {
+                    if pending.len() <= RECORD_MAX {
+                        pending.push(byte);
+                    }
+                    continue;
+                }
+                if pending.len() < RECORD_MAX && pending.first() == Some(&b'\n') {
+                    pending.reverse();
+                    pending.pop();
+                    if let Ok(cmd) = String::from_utf8(core::mem::take(&mut pending)) {
+                        newest.push(cmd);
+                        if newest.len() == vibe_rt::lineedit::HISTORY_MAX {
+                            break;
+                        }
+                    }
+                }
+                pending.clear();
+            }
+        }
+        for cmd in newest.iter().rev() {
+            editor.add_history(cmd);
+        }
+        self.cursor = Some((meta.fs_id, meta.ino, end));
+        Ok(())
+    }
+
+    fn append(&self, line: &str) -> bool {
+        if line.len() > RECORD_MAX - 2 || line.as_bytes().contains(&0) {
+            return false;
+        }
+        let mut record = Vec::with_capacity(line.len() + 2);
+        record.push(0);
+        record.extend_from_slice(line.as_bytes());
+        record.push(b'\n');
+        fs::append(&self.path, record).is_ok()
+    }
+}
+
 impl Term {
     /// `ctl`: the control channel the shell was started with.
-    pub fn new(ctl: Option<Control>, mode: Mode) -> Term {
+    pub fn new(ctl: Option<Control>, mode: Mode, on_console: bool) -> Term {
         let interactive = mode == Mode::Interactive;
         // A builtin running as a pipeline stage is a plain program: Ctrl-C ends it.
         if let Some(c) = ctl.as_ref().filter(|_| mode != Mode::Stage) {
@@ -60,10 +132,26 @@ impl Term {
             let _ = c.send(Notice::CatchInterrupt(true));
         }
         let dumb = env::var("TERM").is_some_and(|t| t == "dumb");
+        let history_path = (interactive && (ctl.is_some() || on_console))
+            .then(|| {
+                env::var("HISTFILE").unwrap_or_else(|| {
+                    let home =
+                        env::var("HOME").unwrap_or_else(|| String::from(crate::shell::home()));
+                    path::join(&home, ".sh_history")
+                })
+            })
+            .filter(|path| !path.is_empty())
+            .map(|p| env::absolute(&p).into_owned());
+        let mut editor = Editor::new(80);
+        let mut history_file = history_path.map(|path| HistoryFile { path, cursor: None });
+        if let Some(file) = &mut history_file {
+            let _ = file.refresh(&mut editor);
+        }
         Term {
             color: ctl.is_some() && interactive && !dumb,
             ctl,
-            editor: Editor::new(80),
+            editor,
+            history_file,
             size: WinSize {
                 cols: 80,
                 rows: 24,
@@ -179,7 +267,18 @@ impl Shell {
                 Got::Eof => break,
             }
         }
-        ed.add_history(&syntax::history_line(&text));
+        let line = syntax::history_line(&text);
+        if let Some(file) = &mut self.term.history_file {
+            let _ = file.refresh(&mut ed);
+            if !line.trim().is_empty() && ed.history().last() != Some(&line) {
+                // Import our append together with concurrent submissions in disk order.
+                if !file.append(&line) || file.refresh(&mut ed).is_err() {
+                    ed.add_history(&line);
+                }
+            }
+        } else {
+            ed.add_history(&line);
+        }
         self.term.editor = ed;
         Some(text)
     }
@@ -229,6 +328,13 @@ impl Shell {
                     break r;
                 }
                 let comp: &mut dyn Complete = if main { &mut c } else { &mut none };
+                // An idle prompt may predate a command entered in another window.
+                // Consult the journal on history keys, without polling while idle.
+                if self.pending.iter().any(|b| matches!(*b, 0x12 | 0x10 | 0x0e | 0x1b))
+                    && let Some(file) = &mut self.term.history_file
+                {
+                    let _ = file.refresh(ed);
+                }
                 let (ev, used) = ed.feed_bytes(&self.pending, &mut buf, comp);
                 self.pending.drain(..used);
                 match ev {

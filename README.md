@@ -9,6 +9,15 @@ An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots
 
 Open **Help** in the desktop launcher for searchable offline examples of shell commands, CLI tools and YarixScript automation.
 
+Terminal saves interactive commands in `$HOME/.sh_history` (normally
+`/data/.sh_history`). New shells recall the last 4,096 entries with Up/Down or
+`history`. Each window appends commands as you enter them. Commands over 4,094
+bytes remain in that session only. Start a shell with `HISTFILE=` to keep its
+history in memory only. Press **Ctrl+R** and type any part of a saved command. Open windows sharing the
+same history file can search one another’s newly submitted commands immediately.
+Press **Ctrl+R** again for an older match, **Enter** to run it, **Tab** to edit
+it, or **Ctrl+G** to return to your draft.
+
 ## x86-64 live desktop
 
 Run `./build-x86.sh` to build the full native desktop at `target/x86-native/YarixOS-x86_64.iso` or
@@ -80,6 +89,22 @@ The speaker slider on the bottom panel controls playback volume. Right-click it 
 choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS and
 PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
 `qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
+
+DOSBox Pure sends its mixer output through the same guest audio device and volume
+control. Run `dosbox /examples/dos/TONE.COM` for a 440 Hz PC speaker tone and
+press a key to stop it. Native Rust apps can submit 48 kHz signed 16-bit stereo
+frames through `vibe_rt::audio::Playback`. C and C++ apps can include
+`<yarix/audio.h>` and use `yarix_audio_open`, `yarix_audio_write` and
+`yarix_audio_close`. Writes report how many frames fit in the playback queue.
+
+In a DOS game's setup, choose **Sound Blaster 16** for effects (address 220h,
+IRQ 7, DMA 1, high DMA 5) and **General MIDI / MPU-401** for music (port 330h).
+DOSBox Pure synthesizes MIDI inside the guest using its AdLib/OPL instruments.
+Both sources follow the YarixOS speaker volume. For the shareware DOOM guest
+test, supply DOS `DOOM.EXE` and `DOOM1.WAD` in one directory and run
+`python3 xtask/tests/dosbox_game_audio.py arm64 GAME_DIR OUTPUT_DIR`
+or substitute `x86_64`. It records the game's first demo with music, effects,
+both enabled, and both disabled.
 
 ## Inspect and compare Android APKs
 

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <yarix/audio.h>
 #include <sys/stat.h>
 extern void *memcpy(void *,const void *,size_t);
 
@@ -39,6 +40,12 @@ static bool environment(unsigned command, void *value) {
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
         *(const char **)value = save_dir;
         return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        struct retro_variable *option = value;
+        if (strcmp(option->key, "dosbox_pure_midi")) return false;
+        option->value = "adlib";
+        return true;
+    }
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
         *(bool *)value = false;
         return true;
@@ -87,8 +94,37 @@ static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id
     if (device == RETRO_DEVICE_KEYBOARD && id < RETROK_LAST) return keys[id];
     return 0;
 }
-static void sample(int16_t l, int16_t r) {}
-static size_t audio(const int16_t *data, size_t frames) { return frames; }
+static yarix_audio_stream *output;
+static unsigned source_rate, phase;
+
+static size_t audio(const int16_t *data, size_t frames) {
+    if (!output || !data) return frames;
+    if (source_rate == 48000) {
+        yarix_audio_write(output, data, frames);
+    } else {
+        // Keep fractional source time across callbacks for other mixer rates.
+        int16_t buffer[512];
+        size_t used = 0;
+        for (size_t i = 0; i < frames; ++i) {
+            phase += 48000;
+            while (phase >= source_rate) {
+                phase -= source_rate;
+                buffer[used++] = data[2*i];
+                buffer[used++] = data[2*i+1];
+                if (used == 512) {
+                    yarix_audio_write(output, buffer, used / 2);
+                    used = 0;
+                }
+            }
+        }
+        if (used) yarix_audio_write(output, buffer, used / 2);
+    }
+    return frames;
+}
+static void sample(int16_t l, int16_t r) {
+    const int16_t pair[2] = {l, r};
+    audio(pair, 1);
+}
 
 int main(int argc, char **argv) {
     testing = argc == 3 && !strcmp(argv[1], "--self-test");
@@ -113,6 +149,10 @@ int main(int argc, char **argv) {
     if (!retro_load_game(&game)) return 1;
     struct retro_system_av_info av = {0};
     retro_get_system_av_info(&av);
+    if (!testing && av.timing.sample_rate >= 8000 && av.timing.sample_rate <= 192000) {
+        source_rate = (unsigned)(av.timing.sample_rate + 0.5);
+        output = yarix_audio_open();
+    }
     long long interval = 1000000000LL / (av.timing.fps >= 10 && av.timing.fps <= 240 ? av.timing.fps : 60);
     long long deadline = now();
     for (unsigned frame = 0; !shutdown_requested; ++frame) {
@@ -129,6 +169,7 @@ int main(int argc, char **argv) {
     }
     retro_unload_game();
     retro_deinit();
+    yarix_audio_close(output);
     if (testing && !rendered) fprintf(stderr, "Missing DOS video marker for %s\n", argv[1]);
     return !testing || rendered ? 0 : 1;
 }

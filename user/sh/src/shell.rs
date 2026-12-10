@@ -206,7 +206,7 @@ pub fn main() -> i32 {
         services,
         jobs: Vec::new(),
         last_job: None,
-        term: term::Term::new(ctl, mode),
+        term: term::Term::new(ctl, mode, on_console),
         mode,
         vars: Vars::from_env(),
         funcs: Rc::new(BTreeMap::new()),

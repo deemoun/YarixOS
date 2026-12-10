@@ -76,11 +76,21 @@ enum Esc {
     Start,
     Csi,
     Ss3,
+    AfterSearch,
 }
 
-const HISTORY_MAX: usize = 500;
+pub const HISTORY_MAX: usize = 4096;
+
+struct HistorySearch {
+    query: String,
+    prompt: String,
+    original: String,
+    cursor: usize,
+    found: Option<usize>,
+}
 
 pub struct Editor {
+    search: Option<HistorySearch>,
     line: String,
     /// Cursor (byte offset in `line`).
     pos: usize,
@@ -108,6 +118,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(cols: usize) -> Editor {
         Editor {
+            search: None,
             line: String::new(),
             pos: 0,
             prompt: String::new(),
@@ -156,6 +167,7 @@ impl Editor {
     /// Starts editing a new line: draws `prompt` (may contain escape sequences) at the
     /// start of the current terminal row.
     pub fn start(&mut self, prompt: &str, out: &mut Vec<u8>) {
+        self.search = None;
         self.prompt.clear();
         self.prompt.push_str(prompt);
         self.prompt_w = visible_width(prompt);
@@ -214,10 +226,18 @@ impl Editor {
         if l.trim().is_empty() || self.history.last().is_some_and(|h| h == l) {
             return;
         }
+        let at_draft = self.hidx == self.history.len();
         if self.history.len() >= HISTORY_MAX {
             self.history.remove(0);
+            self.hidx = self.hidx.saturating_sub(1);
+            if let Some(search) = &mut self.search {
+                search.found = search.found.and_then(|i| i.checked_sub(1));
+            }
         }
         self.history.push(String::from(l));
+        if at_draft {
+            self.hidx = self.history.len();
+        }
     }
 
     /// Feeds input bytes until a line ends; returns the event and how many bytes were used.
@@ -244,7 +264,8 @@ impl Editor {
         let was_cr = core::mem::take(&mut self.last_cr);
         let was_tab = core::mem::take(&mut self.last_tab);
         match self.esc {
-            Esc::Start => {
+            Esc::AfterSearch if !matches!(b, b'[' | b'O') => self.esc = Esc::None,
+            Esc::Start | Esc::AfterSearch => {
                 self.esc = Esc::None;
                 match b {
                     b'[' => {
@@ -301,6 +322,36 @@ impl Editor {
             }
             self.uneed = 0; // broken sequence: drop it, handle this byte
         }
+        if self.search.is_some() {
+            match b {
+                0x12 => {
+                    self.search_history(true, out);
+                    return Event::Pending;
+                }
+                0x08 | 0x7f => {
+                    self.search.as_mut().unwrap().query.pop();
+                    self.search_history(false, out);
+                    return Event::Pending;
+                }
+                0x07 => {
+                    self.finish_search(false, out);
+                    return Event::Pending;
+                }
+                0x1b | b'\t' => {
+                    self.finish_search(true, out);
+                    if b == 0x1b {
+                        self.esc = Esc::AfterSearch;
+                    }
+                    return Event::Pending;
+                }
+                b'\r' | b'\n' if self.search.as_ref().unwrap().found.is_none() => {
+                    out.push(7);
+                    return Event::Pending;
+                }
+                0x20..=0x7e | 0xc2..=0xf4 => {}
+                _ => self.finish_search(true, out),
+            }
+        }
         match b {
             0x01 => self.move_to(0, out),
             0x02 => self.move_to(self.prev(self.pos), out),
@@ -331,6 +382,16 @@ impl Editor {
             }
             0x0e => self.history_move(false, out),
             0x10 => self.history_move(true, out),
+            0x12 => {
+                self.search = Some(HistorySearch {
+                    original: core::mem::take(&mut self.line),
+                    cursor: self.pos,
+                    prompt: core::mem::take(&mut self.prompt),
+                    query: String::new(),
+                    found: None,
+                });
+                self.search_history(false, out);
+            }
             0x15 => self.delete_range(0, self.pos, true, out),
             0x17 => {
                 let s = self.blank_left();
@@ -444,6 +505,11 @@ impl Editor {
     }
 
     fn insert(&mut self, ch: char, out: &mut Vec<u8>) {
+        if let Some(search) = &mut self.search {
+            search.query.push(ch);
+            self.search_history(false, out);
+            return;
+        }
         let at_end = self.pos == self.line.len();
         let (r0, _) = self.locate(self.line.len());
         self.insert_quiet(ch);
@@ -514,6 +580,51 @@ impl Editor {
             csi(out, c1, b'C');
         }
         self.crow = r1;
+    }
+
+    fn search_history(&mut self, older: bool, out: &mut Vec<u8>) {
+        let search = self.search.as_mut().unwrap();
+        let end = if older {
+            search.found.unwrap_or(self.history.len())
+        } else {
+            self.history.len()
+        };
+        let found = self.history[..end]
+            .iter()
+            .rposition(|line| line.contains(&search.query));
+        if older && found.is_none() && search.found.is_some() {
+            out.push(7);
+            return;
+        }
+        search.found = found;
+        let label = if found.is_some() {
+            "reverse-search"
+        } else {
+            "no match"
+        };
+        self.prompt = alloc::format!("({label}) {}: ", search.query);
+        self.prompt_w = visible_width(&self.prompt);
+        self.line = found
+            .map(|index| self.history[index].clone())
+            .unwrap_or_default();
+        self.pos = self.line.len();
+        self.refresh(out);
+    }
+
+    fn finish_search(&mut self, accept: bool, out: &mut Vec<u8>) {
+        let search = self.search.take().unwrap();
+        self.prompt = search.prompt;
+        self.prompt_w = visible_width(&self.prompt);
+        if let Some(index) = search.found.filter(|_| accept) {
+            if self.hidx == self.history.len() {
+                self.draft = search.original;
+            }
+            self.hidx = index;
+        } else {
+            self.line = search.original;
+            self.pos = search.cursor;
+        }
+        self.refresh(out);
     }
 
     fn history_move(&mut self, back: bool, out: &mut Vec<u8>) {

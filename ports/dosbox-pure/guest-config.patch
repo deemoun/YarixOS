@@ -312,3 +312,13 @@
  }
  
  void CDROM_Interface_Image::ClearTracks()
+--- a/dosbox_pure_libretro.cpp
++++ b/dosbox_pure_libretro.cpp
+@@ -2492 +2492 @@
+-	else if (strcmp(midi, "frontend") && strcmp(midi, "scan") && strcmp(midi, "system"))
++	else if (strcmp(midi, "adlib") && strcmp(midi, "frontend") && strcmp(midi, "scan") && strcmp(midi, "system"))
+--- a/src/gui/midi_opl.h
++++ b/src/gui/midi_opl.h
+@@ -229 +229 @@
+-		if (length >= 4 && msg[0] == 0x7E && msg[2] == 0x09 && msg[3] == 0x01) {
++		if (length == 6 && msg[0] == 0xF0 && msg[1] == 0x7E && msg[3] == 0x09 && msg[4] == 0x01 && msg[5] == 0xF7) {

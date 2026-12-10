@@ -1,8 +1,6 @@
 """Run x64 live media interactively or verify it with QMP."""
 import argparse
 import json
-import io
-import wave
 import struct
 import os
 from pathlib import Path
@@ -13,16 +11,12 @@ import sys
 import tempfile
 import time
 
+from guest_audio import open_capture
 from x86_data import default_image, provision
 
 
 def check_chimes(path):
-    data = bytearray(path.read_bytes())
-    # Some QEMU wav backends leave streaming RIFF sizes at zero on shutdown.
-    if data.startswith(b"RIFF\0\0\0\0WAVE") and data[36:44] == b"data\0\0\0\0":
-        struct.pack_into("<I", data, 4, len(data) - 8)
-        struct.pack_into("<I", data, 40, len(data) - 44)
-    with wave.open(io.BytesIO(data), "rb") as wav:
+    with open_capture(path) as wav:
         assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (48000, 2, 2)
         samples = struct.iter_unpack("<hh", wav.readframes(wav.getnframes()))
         assert sum(abs(left) > 1000 and left == right for left, right in samples) > 24000, "Missing stereo chimes"

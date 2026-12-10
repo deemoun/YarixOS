@@ -21,7 +21,7 @@ for unit in *.cpp src/*.cpp src/*/*.cpp src/*/*/*.cpp; do
     obj=$(echo "$unit" | tr / _)
     "${CXX_GUEST:-clang++}" --target="$arch-none-elf" $flags -std=gnu++17 -Os \
         -ffreestanding -funwind-tables -fexceptions -fno-stack-protector -ffunction-sections \
-        -fdata-sections -DNDEBUG -D_GNU_SOURCE -D__unix__ -D__LIBRETRO__ -DDISABLE_DYNAREC=1 \
+        -fdata-sections -DNDEBUG -D_GNU_SOURCE -D__unix__ -D__LIBRETRO__ -DDISABLE_DYNAREC=1 -DC_DBP_SUPPORT_MIDI_ADLIB=1 \
         -include "$tmp/stl/site.h" -isystem "$headers" -Iinclude -idirafter "$port/core-port" \
         -idirafter "$tmp/stl" -idirafter "$port/musl-headers/include" -idirafter "$port/unwind-port" \
         -idirafter "$port/include" -idirafter "$root/sdk/c/include" -c "$unit" -o "$tmp/$obj.o"
