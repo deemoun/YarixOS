@@ -1,0 +1,296 @@
+//! Boot CPU i8042 driver. IRQ1 and IRQ12 feed fixed queues without allocating.
+use super::console::{read, write};
+use core::{arch::asm, cell::UnsafeCell};
+use vibe_abi::{InputEvent, input::*};
+
+struct Ring<T: Copy, const N: usize> {
+    data: [T; N],
+    head: usize,
+    len: usize,
+}
+impl<T: Copy, const N: usize> Ring<T, N> {
+    const fn new(value: T) -> Self {
+        Self {
+            data: [value; N],
+            head: 0,
+            len: 0,
+        }
+    }
+    fn push(&mut self, value: T) {
+        if self.len < N {
+            self.data[(self.head + self.len) % N] = value;
+            self.len += 1;
+        }
+    }
+    fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        let v = self.data[self.head];
+        self.head = (self.head + 1) % N;
+        self.len -= 1;
+        Some(v)
+    }
+}
+const EMPTY: InputEvent = InputEvent {
+    time_ns: 0,
+    device: 0,
+    kind: 0,
+    ev_type: 0,
+    code: 0,
+    _reserved: 0,
+    value: 0,
+    raw: 0,
+};
+struct Controller {
+    keys: Ring<u8, 256>,
+    events: Ring<InputEvent, 1024>,
+    extended: bool,
+    pause: u8,
+    shift: u8,
+    caps: bool,
+    ctrl: u8,
+    packet: [u8; 3],
+    index: usize,
+    buttons: u8,
+}
+struct Local(UnsafeCell<Controller>);
+// SAFETY: only the boot CPU runs and every access occurs with IRQs masked.
+unsafe impl Sync for Local {}
+static STATE: Local = Local(UnsafeCell::new(Controller {
+    keys: Ring::new(0),
+    events: Ring::new(EMPTY),
+    extended: false,
+    pause: 0,
+    shift: 0,
+    caps: false,
+    ctrl: 0,
+    packet: [0; 3],
+    index: 0,
+    buttons: 0,
+}));
+fn access<R>(f: impl FnOnce(&mut Controller) -> R) -> R {
+    // SAFETY: interrupt gates and their kernel callers run with IF clear; no reference escapes.
+    unsafe { f(&mut *STATE.0.get()) }
+}
+impl Controller {
+    fn event(&mut self, kind: u8, ty: u16, code: u16, value: i32) {
+        self.events.push(InputEvent {
+            kind,
+            device: kind,
+            ev_type: ty,
+            code,
+            value,
+            raw: value,
+            ..EMPTY
+        })
+    }
+    fn key(&mut self, b: u8) {
+        if self.pause > 0 {
+            self.pause -= 1;
+            return;
+        }
+        if b == 0xe1 {
+            self.pause = 5;
+            return;
+        }
+        if b == 0xe0 {
+            self.extended = true;
+            return;
+        }
+        let ext = core::mem::take(&mut self.extended);
+        let k = b & 127;
+        let down = b & 128 == 0;
+        let code = if ext {
+            match k {
+                0x1d => 97,
+                0x38 => 100,
+                0x48 => 103,
+                0x50 => 108,
+                0x4b => 105,
+                0x4d => 106,
+                0x1c => 96,
+                0x53 => 111,
+                0x47 => 102,
+                0x4f => 107,
+                0x49 => 104,
+                0x51 => 109,
+                _ => return,
+            }
+        } else {
+            k as u16
+        };
+        self.event(KIND_KEYBOARD, EV_KEY, code, i32::from(down));
+        self.event(KIND_KEYBOARD, EV_SYN, SYN_REPORT, 0);
+        if code == 42 || code == 54 {
+            let bit = if code == 42 { 1 } else { 2 };
+            if down {
+                self.shift |= bit
+            } else {
+                self.shift &= !bit;
+            }
+            return;
+        }
+        if code == 29 || code == 97 {
+            let bit = if ext { 2 } else { 1 };
+            if down {
+                self.ctrl |= bit
+            } else {
+                self.ctrl &= !bit;
+            }
+            return;
+        }
+        if !down {
+            return;
+        }
+        if code == 58 {
+            self.caps = !self.caps;
+            return;
+        }
+        let shift = self.shift != 0;
+        let mut c = match code {
+            2..=13 => {
+                (if shift {
+                    b"!@#$%^&*()_+"
+                } else {
+                    b"1234567890-="
+                })[(code - 2) as usize]
+            }
+            16..=25 => b"qwertyuiop"[(code - 16) as usize],
+            30..=38 => b"asdfghjkl"[(code - 30) as usize],
+            44..=50 => b"zxcvbnm"[(code - 44) as usize],
+            28 | 96 => 13,
+            14 => 127,
+            15 => 9,
+            57 => 32,
+            1 => 27,
+            26 | 27 | 39 | 40 | 41 | 43 | 51 | 52 | 53 => {
+                let n = [26, 27, 39, 40, 41, 43, 51, 52, 53]
+                    .iter()
+                    .position(|v| *v == code)
+                    .unwrap();
+                (if shift { b"{}:\"~|<>?" } else { b"[];'`\\,./" })[n]
+            }
+            _ => return,
+        };
+        if c.is_ascii_alphabetic() {
+            if self.ctrl != 0 {
+                c &= 31;
+            } else if shift ^ self.caps {
+                c = c.to_ascii_uppercase();
+            }
+        }
+        self.keys.push(c);
+    }
+    fn mouse(&mut self, b: u8) {
+        if self.index == 0 && b & 8 == 0 {
+            return;
+        }
+        self.packet[self.index] = b;
+        self.index += 1;
+        if self.index < 3 {
+            return;
+        }
+        self.index = 0;
+        let [flags, x, y] = self.packet;
+        for (mask, code) in [(1, BTN_LEFT), (2, BTN_RIGHT), (4, BTN_MIDDLE)] {
+            if (flags ^ self.buttons) & mask != 0 {
+                self.event(KIND_MOUSE, EV_KEY, code, i32::from(flags & mask != 0));
+            }
+        }
+        self.buttons = flags & 7;
+        if flags & 0xc0 == 0 {
+            let dx = x as i32 - if flags & 16 != 0 { 256 } else { 0 };
+            let dy = y as i32 - if flags & 32 != 0 { 256 } else { 0 };
+            if dx != 0 {
+                self.event(KIND_MOUSE, EV_REL, REL_X, dx);
+            }
+            if dy != 0 {
+                self.event(KIND_MOUSE, EV_REL, REL_Y, -dy);
+            }
+        }
+        self.event(KIND_MOUSE, EV_SYN, SYN_REPORT, 0);
+    }
+}
+pub fn key_ready() -> bool {
+    access(|s| s.keys.len != 0)
+}
+pub fn key() -> Option<u8> {
+    access(|s| s.keys.pop())
+}
+pub fn event_ready() -> bool {
+    access(|s| s.events.len != 0)
+}
+pub fn event() -> Option<InputEvent> {
+    access(|s| s.events.pop())
+}
+#[unsafe(no_mangle)]
+extern "sysv64" fn ps2_interrupt() {
+    let status = read(0x64);
+    if status & 1 != 0 {
+        let b = read(0x60);
+        if status & 0xc0 == 0 {
+            access(|s| {
+                if status & 32 != 0 {
+                    s.mouse(b)
+                } else {
+                    s.key(b)
+                }
+            });
+        }
+    }
+}
+// Bound controller handshakes in PIT wakeups. Runtime input is IRQ driven.
+fn status(mask: u8, value: u8) -> bool {
+    for _ in 0..5 {
+        if read(0x64) & mask == value {
+            return true;
+        }
+        // SAFETY: the installed PIT gate wakes the boot CPU and preserves its context.
+        unsafe {
+            asm!("sti", "hlt", "cli", options(nostack));
+        }
+    }
+    false
+}
+fn send(port: u16, b: u8) -> bool {
+    if !status(2, 0) {
+        return false;
+    }
+    write(port, b);
+    true
+}
+pub fn init() -> bool {
+    if read(0x64) == 255 {
+        return false;
+    }
+    if !send(0x64, 0xad) || !send(0x64, 0xa7) {
+        return false;
+    }
+    for _ in 0..32 {
+        if read(0x64) & 1 == 0 {
+            break;
+        }
+        read(0x60);
+    }
+    if !send(0x64, 0x20) || !status(1, 1) {
+        return false;
+    }
+    let config = read(0x60);
+    if !send(0x64, 0x60)
+        || !send(0x60, (config | 0x43) & !0x30)
+        || !send(0x64, 0xae)
+        || !send(0x64, 0xa8)
+    {
+        return false;
+    }
+    if !send(0x60, 0xf4) || !status(1, 1) || read(0x60) != 0xfa {
+        return false;
+    }
+    let mouse = send(0x64, 0xd4) && send(0x60, 0xf4) && status(1, 1) && read(0x60) == 0xfa;
+    if mouse {
+        write(0xa1, 0xef);
+    }
+    crate::warn!("i8042 keyboard active, mouse={mouse}");
+    true
+}

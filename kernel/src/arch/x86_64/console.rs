@@ -1,11 +1,11 @@
 //! COM1 console for native userspace. IRQ4 wakes the boot CPU when input arrives.
 use core::arch::asm;
 
-fn write(port: u16, byte: u8) {
+pub(super) fn write(port: u16, byte: u8) {
     // SAFETY: this port is owned by the single-CPU console or its IRQ controller.
     unsafe { asm!("out dx,al",in("dx")port,in("al")byte,options(nostack,nomem)) }
 }
-fn read(port: u16) -> u8 {
+pub(super) fn read(port: u16) -> u8 {
     let value: u8;
     // SAFETY: COM1 register access by its sole kernel owner.
     unsafe { asm!("in al,dx",in("dx")port,out("al")value,options(nostack,nomem)) }
@@ -29,7 +29,7 @@ pub fn output(bytes: &[u8]) {
     }
 }
 pub fn init() {
-    write(0x21, 0xee);
+    write(0x21, if super::ps2::init() { 0xe8 } else { 0xee });
     write(0x3f9, 0);
     write(0x3fb, 0x80);
     write(0x3f8, 1);
@@ -41,17 +41,18 @@ pub fn init() {
 }
 
 pub fn ready() -> bool {
-    read(0x3fd) & 1 != 0
+    super::ps2::key_ready() || read(0x3fd) & 1 != 0
 }
 pub fn try_input() -> Option<u8> {
-    ready().then(|| read(0x3f8))
+    super::ps2::key().or_else(|| (read(0x3fd) & 1 != 0).then(|| read(0x3f8)))
 }
 pub fn idle(timed: bool) {
+    let mask = read(0x21);
     if !timed {
-        write(0x21, 0xef);
+        write(0x21, mask | 1);
     }
     wait();
     if !timed {
-        write(0x21, 0xee);
+        write(0x21, mask);
     }
 }

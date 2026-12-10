@@ -25,6 +25,7 @@ mod bootinfo;
 mod rq;
 use tasks::Thread;
 mod acpi;
+mod ahci;
 mod console;
 #[cfg(not(feature = "bios"))]
 #[path = "../../../../boot/efi/src/efi.rs"]
@@ -35,6 +36,10 @@ mod freestanding;
 mod image;
 mod memory;
 mod platform;
+mod pci;
+mod ps2;
+mod virtio;
+mod disk;
 mod tasks;
 use core::{
     arch::asm,
@@ -76,6 +81,7 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
             t.madt, t.cpus, t.apic
         )
     }
+    pci::discover();
     memory::init(info);
     crate::image::mount();
     tasks::boot(image)

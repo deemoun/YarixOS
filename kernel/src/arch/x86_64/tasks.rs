@@ -91,6 +91,10 @@ unsafe extern "C" {
     static program_start: u8;
     static program_end: u8;
     fn native_enter(root: usize, frame: *const Frame, fp: *const FpState);
+    fn keyboard_irq();
+    fn mouse_irq();
+    fn pci_irq();
+    fn pci_master_irq();
     fn serial_irq();
     fn legacy_irq();
     fn syscall_gate();
@@ -254,7 +258,11 @@ pub fn boot(image: usize) -> ! {
                 13 => general_fault,
                 14 => page_fault,
                 32 => legacy_irq,
+                33 => keyboard_irq,
+                44 => mouse_irq,
                 36 => serial_irq,
+                35 | 37..=39 => pci_master_irq,
+                40..=43 | 45..=47 => pci_irq,
                 128 => syscall_gate,
                 _ => default_fault,
             } as *const () as usize;
@@ -377,12 +385,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.switches
         );
         crate::console::init();
+        crate::disk::mount();
         s.queue.insert(thread(
             s.image,
             6,
             userspace::program(b"/bin/init"),
             b"/bin/init\0console=direct",
-            alloc::vec![Object::Console],
+            alloc::vec![Object::Console, Object::Input],
         ));
     }
     userspace::wake(s);
@@ -410,3 +419,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     }
 }
 global_asm!(include_str!("traps.S"),nop=const vibe_abi::sys::NOP,clock=const vibe_abi::sys::CLOCK_GET,exit=const vibe_abi::sys::PROCESS_EXIT);
+
+pub fn nested_ticks() -> u64 {
+    NESTED_TICKS.load(Ordering::Relaxed)
+}

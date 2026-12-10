@@ -124,5 +124,15 @@ reports the missing entropy source and keeps remote login closed.
 
 Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
 `--bios`. The tests enter commands through the serial port. The graphical
-desktop continues to use the default x86-live build. Native graphics,
-persistent storage, and networking are still pending.
+desktop continues to use the default x86-live build. The native kernel accepts i8042 keyboard and mouse input. On QEMU q35 it
+can mount a preformatted whole-disk vibe-fs volume at `/data` through
+VirtIO PCI block or SATA AHCI. Run `sync` after writing to commit changes.
+
+To exercise persistence, create a new disposable disk with
+`cargo run -p vibe-fs --features std --example vibefs -- mkfs data.img --size 8M`.
+Attach it to q35 with `-drive file=data.img,format=raw,if=none,id=data` and
+either `-device virtio-blk-pci,drive=data` or
+`-device ide-hd,drive=data,bus=ide.1`. Boot the native ISO, run
+`write /data/example hello` and `sync`, then reboot with the same data
+disk and run `cat /data/example`. Native USB HID, networking and graphics
+remain pending.

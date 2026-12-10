@@ -16,6 +16,8 @@ pub(super) fn program(path: &[u8]) -> Option<&'static [u8]> {
 
 #[derive(Clone)]
 pub(super) enum Object {
+    Disk(u64, u32, Rc<Cell<usize>>),
+    Input,
     Console,
     File(crate::image::Node, Rc<core::cell::Cell<usize>>),
     Channel(Endpoint),
@@ -120,7 +122,14 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem) -> Result<u32, i64> {
             }
             ch.signals()
         }
-        Object::File(..) => signals::READABLE,
+        Object::File(..) | Object::Disk(..) => signals::READABLE,
+        Object::Input => {
+            if crate::ps2::event_ready() {
+                signals::READABLE
+            } else {
+                0
+            }
+        }
         Object::Console => {
             signals::WRITABLE
                 | if crate::console::ready() {
@@ -207,8 +216,23 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         sys::OBJECT_INFO => match b as u32 {
             info::HANDLE => {
                 let (kind, access) = match p.get(a)? {
+                    Object::Disk(_, flags, _) => (
+                        obj::FILE,
+                        rights::BASIC
+                            | if flags & abi::fs::READ != 0 {
+                                rights::READ
+                            } else {
+                                0
+                            }
+                            | if flags & abi::fs::WRITE != 0 {
+                                rights::WRITE
+                            } else {
+                                0
+                            },
+                    ),
                     Object::File(..) => (obj::FILE, rights::BASIC | rights::READ),
                     Object::Channel(ch) => (obj::CHANNEL, ch.rights),
+                    Object::Input => (obj::INPUT_QUEUE, rights::BASIC | rights::READ),
                     Object::Console => (obj::CONSOLE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Child(..) => (obj::PROCESS, rights::BASIC | rights::MANAGE),
                     Object::Memory(_) => (obj::VMO, rights::BASIC | rights::READ | rights::WRITE),
@@ -317,6 +341,151 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     .push((end, frames, offset + end - base, base + len - end));
             }
             0
+        }
+        sys::INPUT_READ => {
+            if !matches!(p.get(a)?, Object::Input) {
+                return Err(err::WRONG_TYPE);
+            }
+            let mut count = 0;
+            while count < c.min(abi::input::READ_MAX) {
+                let Some(event) = crate::ps2::event() else {
+                    break;
+                };
+                put(
+                    root,
+                    b.checked_add(count * size_of::<abi::InputEvent>())
+                        .ok_or(err::FAULT)?,
+                    &event,
+                )?;
+                count += 1;
+            }
+            if count == 0 && c != 0 {
+                return Err(err::SHOULD_WAIT);
+            }
+            count as i64
+        }
+        sys::FS_OPEN | sys::FS_STAT | sys::FS_MKDIR
+            if crate::disk::path(&bytes(a, b, 4096)?)?.is_some() =>
+        {
+            let path = crate::disk::path(&bytes(a, b, 4096)?)?.unwrap();
+            match f.rax {
+                sys::FS_OPEN => {
+                    let ino = crate::disk::open(&path, c as u32)?;
+                    p.add(Object::Disk(ino, c as u32, Rc::default()))?
+                }
+                sys::FS_STAT => {
+                    if d < size_of::<abi::Stat>() {
+                        return Err(err::BUFFER_TOO_SMALL);
+                    }
+                    put(root, c, &crate::disk::stat(crate::disk::lookup(&path)?)?)?;
+                    0
+                }
+                _ => {
+                    crate::disk::mkdir(&path)?;
+                    0
+                }
+            }
+        }
+        sys::FS_SYNC => {
+            crate::disk::sync()?;
+            0
+        }
+        sys::FILE_READ
+        | sys::FILE_READ_AT
+        | sys::FILE_WRITE
+        | sys::FILE_WRITE_AT
+        | sys::FILE_SYNC
+        | sys::FILE_STAT
+        | sys::FILE_SEEK
+        | sys::FILE_READDIR
+            if matches!(p.get(a)?, Object::Disk(..)) =>
+        {
+            let Object::Disk(ino, flags, cursor) = p.get(a)? else {
+                unreachable!()
+            };
+            match f.rax {
+                sys::FILE_SYNC => {
+                    crate::disk::sync()?;
+                    0
+                }
+                sys::FILE_STAT => {
+                    if c < size_of::<abi::Stat>() {
+                        return Err(err::BUFFER_TOO_SMALL);
+                    }
+                    put(root, b, &crate::disk::stat(*ino)?)?;
+                    0
+                }
+                sys::FILE_SEEK => {
+                    let base = match c as u32 {
+                        abi::fs::SEEK_SET => 0,
+                        abi::fs::SEEK_CUR => cursor.get(),
+                        abi::fs::SEEK_END => crate::disk::stat(*ino)?.size as usize,
+                        _ => return Err(err::INVALID),
+                    };
+                    let pos = base
+                        .checked_add_signed(b as isize)
+                        .filter(|&v| v <= i64::MAX as usize)
+                        .ok_or(err::OUT_OF_RANGE)?;
+                    cursor.set(pos);
+                    pos as i64
+                }
+                sys::FILE_READDIR => {
+                    if flags & abi::fs::READ == 0 {
+                        return Err(err::ACCESS);
+                    }
+                    let mut n = 0;
+                    for entry in crate::disk::entries(*ino)?
+                        .into_iter()
+                        .skip(cursor.get())
+                        .take(c.min(64))
+                    {
+                        put(
+                            root,
+                            b.checked_add(n * size_of::<abi::DirEntry>())
+                                .ok_or(err::FAULT)?,
+                            &entry,
+                        )?;
+                        n += 1;
+                    }
+                    cursor.set(cursor.get() + n);
+                    n as i64
+                }
+                sys::FILE_READ | sys::FILE_READ_AT => {
+                    if flags & abi::fs::READ == 0 {
+                        return Err(err::ACCESS);
+                    }
+                    let off = if f.rax == sys::FILE_READ_AT {
+                        d
+                    } else {
+                        cursor.get()
+                    };
+                    let mut data = vec![0; c.min(4096)];
+                    let n = crate::disk::read(*ino, off as _, &mut data)?;
+                    root.copy_out(b, &data[..n])?;
+                    if f.rax == sys::FILE_READ {
+                        cursor.set(off + n);
+                    }
+                    n as i64
+                }
+                _ => {
+                    if flags & abi::fs::WRITE == 0 {
+                        return Err(err::ACCESS);
+                    }
+                    let off = if f.rax == sys::FILE_WRITE_AT {
+                        d
+                    } else if flags & abi::fs::APPEND != 0 {
+                        crate::disk::stat(*ino)?.size as usize
+                    } else {
+                        cursor.get()
+                    };
+                    let data = bytes(b, c.min(4096), 4096)?;
+                    let n = crate::disk::write(*ino, off as _, &data)?;
+                    if f.rax == sys::FILE_WRITE {
+                        cursor.set(off + n);
+                    }
+                    n as i64
+                }
+            }
         }
         sys::FS_STAT => {
             let node = crate::image::lookup(&bytes(a, b, 4096)?).ok_or(err::NOT_FOUND)?;

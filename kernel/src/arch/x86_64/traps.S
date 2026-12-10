@@ -26,6 +26,69 @@ native_enter:
  mov rsp,r9
  mov cr3,r8
  jmp restore
+// Save caller-saved registers and SIMD across the Rust IRQ handler.
+.globl keyboard_irq
+keyboard_irq:
+ push rax
+ mov al,0
+ jmp ps2_gate
+.globl mouse_irq
+mouse_irq:
+ push rax
+ mov al,1
+ps2_gate:
+ push rdx
+ lea rdx,[rip+ps2_interrupt]
+ jmp device_gate
+.globl pci_irq
+pci_irq:
+ push rax
+ mov al,1
+ jmp pci_gate
+.globl pci_master_irq
+pci_master_irq:
+ push rax
+ mov al,0
+pci_gate:
+ push rdx
+ lea rdx,[rip+pci_interrupt]
+device_gate:
+ push rax
+ push rcx
+ push rdx
+ push rsi
+ push rdi
+ push r8
+ push r9
+ push r10
+ push r11
+ push r12
+ mov r12,rsp
+ and rsp,-16
+ sub rsp,512
+ fxsave64 [rsp]
+ cld
+ call rdx
+ fxrstor64 [rsp]
+ mov rsp,r12
+ pop r12
+ pop r11
+ pop r10
+ pop r9
+ pop r8
+ pop rdi
+ pop rsi
+ pop rdx
+ pop rcx
+ pop rax
+ test al,al
+ mov al,0x20
+ jz 6f
+ out 0xa0,al
+6: out 0x20,al
+ pop rdx
+ pop rax
+ iretq
 .globl serial_irq
 serial_irq:
  push rax

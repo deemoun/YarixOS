@@ -182,6 +182,8 @@ After the boot checks, the native kernel runs the shared /bin/init as PID 1.
 Init launches the shared /bin/sh on COM1 with console=direct. The read-only
 system image uses the standard Yarix image format. Exercise process spawn,
 wait, directory listing and service control in the native QEMU media tests.
+Native x86 also accepts i8042 input and mounts an existing whole-disk vibe-fs volume
+at /data through VirtIO PCI block or SATA AHCI. Use sync to commit writes.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
 context switch mechanics under `kernel/src/arch/<target_arch>/`.
