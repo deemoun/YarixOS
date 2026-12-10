@@ -50,12 +50,17 @@ fn volumes() -> vibe_rt::Result<Vec<Volume>> {
             volumes.push(Volume { path, stats });
         }
     }
+    for base in ["/media","/data"] {
+        if base=="/data"{if let Ok(stats)=fs::statfs(base) && !volumes.iter().any(|v|v.stats.fs_id==stats.fs_id){volumes.push(Volume{path:base.into(),stats})}continue}
+        if let Ok(items)=fs::read_dir(base){for item in items.flatten(){let path=fs::path::join(base,&item.name);if let Ok(stats)=fs::statfs(&path)&&!volumes.iter().any(|v|v.stats.fs_id==stats.fs_id){volumes.push(Volume{path,stats})}}}
+    }
     volumes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(volumes)
 }
 
 #[derive(Clone)]
 enum Msg {
+    Changed,
     Refresh,
     Loaded(Result<Vec<Volume>, Error>),
     Select(usize),
@@ -66,6 +71,8 @@ struct DiskUtility {
     volumes: Vec<Volume>,
     selected: usize,
     loading: bool,
+    pending: bool,
+    watch: Option<vibe_rt::sysinfo::HardwareWatch>,
     list: WidgetId,
     title: WidgetId,
     summary: WidgetId,
@@ -82,6 +89,7 @@ impl DiskUtility {
             volumes: Vec::new(),
             selected: 0,
             loading: false,
+            pending:false, watch:None,
             list: WidgetId::NONE,
             title: WidgetId::NONE,
             summary: WidgetId::NONE,
@@ -141,6 +149,9 @@ impl DiskUtility {
                 });
             });
         });
+        if let Ok(w)=vibe_rt::sysinfo::HardwareWatch::new() && cx.watch(&w,vibe_rt::abi::signals::SIGNALED,|_|Msg::Changed).is_ok() {
+            app.watch=Some(w);
+        }
         app.update(ui, Msg::Refresh);
         app
     }
@@ -210,6 +221,10 @@ impl App for DiskUtility {
     type Msg = Msg;
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            Msg::Changed=>{
+                if let Some(w)=&self.watch {let _=w.acknowledge();}
+                if self.loading {self.pending=true;} else {self.update(ui,Msg::Refresh);}
+            }
             Msg::Refresh if !self.loading => {
                 match self
                     .cx
@@ -225,6 +240,7 @@ impl App for DiskUtility {
             }
             Msg::Loaded(result) => {
                 self.loading = false;
+                if core::mem::take(&mut self.pending) {self.update(ui,Msg::Refresh); return;}
                 ui.set_enabled(self.refresh, true);
                 match result {
                     Ok(volumes) => {

@@ -364,6 +364,7 @@ fn main() {
     {
         println!("init: cannot create Applications folder: {:?}", e);
     }
+    let _journal=vibe_rt::thread::spawn(journal);
     apply_net_conf(&args, root);
     if let Some(prog) = value(&args, "run").filter(|p| !p.is_empty()) {
         match dev.lend(Command::new(prog)).spawn().and_then(|p| p.wait()) {
@@ -497,4 +498,27 @@ fn main() {
 
 fn yes(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
+}
+
+fn journal(){
+    use vibe_rt::{fs,handle::AsHandle,sysinfo::{LogWatch,event_log}};
+    let Ok(w)=LogWatch::new() else{return};
+    let mut cursor=0u64;
+    loop{
+        if w.acknowledge().is_err(){return}
+        if let Ok((end,bytes))=event_log() && end!=cursor {
+            let start=end.saturating_sub(bytes.len() as u64);
+            let mut chunk=alloc::vec::Vec::new();
+            if cursor==0{chunk.extend_from_slice(b"\n--- YarixOS boot ---\n")}
+            if cursor<start{chunk.extend_from_slice(b"[warning] Earlier events dropped\n")}
+            chunk.extend_from_slice(&bytes[cursor.saturating_sub(start).min(bytes.len() as u64) as usize..]);
+            const PATH:&str="/data/log/system.log";
+            if fs::create_dir_all("/data/log").is_ok(){
+                let len=fs::metadata(PATH).map_or(0,|m|m.size);
+                let result=if len.saturating_add(chunk.len() as u64)>4*1024*1024{fs::write_atomic(PATH,&chunk)}else{fs::append(PATH,&chunk).and_then(|_|fs::sync())};
+                if result.is_ok(){cursor=end}
+            }
+        }
+        if w.as_handle().wait(vibe_rt::abi::signals::SIGNALED,None).is_err(){return}
+    }
 }

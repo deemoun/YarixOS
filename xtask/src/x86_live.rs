@@ -133,12 +133,14 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
             .join(binary),
     )
     .map_err(|e| e.to_string())?;
-    let sectors = 74 * 2048;
+    let slot_mib = if kernel { 30 } else { 4 };
+    let optical_start = 65 + slot_mib;
+    let sectors = (optical_start + slot_mib + 1) * 2048;
     let legacy = Partition {
         type_guid: Guid(0x21686148, 0x6449, 0x6e6f, *b"tNeedEFI"),
         guid: Guid::derived("Yarix BIOS"),
         first_lba: 65 * 2048,
-        last_lba: 69 * 2048 - 1,
+        last_lba: optical_start * 2048 - 1,
         name: "BIOS boot".into(),
     };
     let esp = Partition {
@@ -163,7 +165,7 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
         disk[off..off + data.len()].copy_from_slice(&data)
     }
     disk[1 << 20..65 << 20].copy_from_slice(&volume);
-    bios::install(&mut disk, &bios, &dest)?;
+    bios::install(&mut disk, &bios, &dest, (slot_mib as usize) << 20)?;
     let parts = gpt::read(&disk)?;
     let p = parts.first().ok_or("no ESP")?;
     if p.type_guid != gpt::ESP_TYPE
@@ -178,7 +180,12 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
         save(&dest, "img", &disk)?
     }
     if format != "img" {
-        iso::overlay(&mut disk, 69 << 20, &app)?;
+        iso::overlay(
+            &mut disk,
+            (optical_start as usize) << 20,
+            (slot_mib as usize) << 20,
+            &app,
+        )?;
         gpt::read(&disk)?;
         save(&dest, "iso", &disk)?;
     }
@@ -216,27 +223,28 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
         })
         .ok_or("install x86_64-unknown-none for the native userspace build")?;
     let flags = "--cfg yarix_freestanding -C linker=rust-lld -C linker-flavor=ld.lld -C relocation-model=static -C code-model=large -C no-redzone=yes -C panic=abort -C link-arg=-static -C link-arg=--no-dynamic-linker -C link-arg=-z -C link-arg=separate-code -C link-arg=--image-base=0x400000000 -C link-arg=--strip-all";
-    let status = Command::new("cargo")
-        .args([
-            version,
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            target,
-            "-p",
-            "true",
-            "-p",
-            "false",
-            "-p",
-            "init",
-            "-p",
-            "sh",
-            "-p",
-            "sshd",
-        ])
+    let root = crate::root();
+    let programs = crate::userland::programs(&root, false)?;
+    let flags = if target.ends_with("linux-gnu") {
+        format!("{flags} -Aexplicit_builtin_cfgs_in_flags --cfg target_os=\"none\"")
+    } else {
+        flags.to_owned()
+    };
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        version,
+        "build",
+        "--release",
+        "--locked",
+        "--target",
+        target,
+    ]);
+    for p in &programs {
+        cmd.args(["-p", p]);
+    }
+    let status = cmd
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env("RUSTFLAGS", flags)
+        .env("RUSTFLAGS", &flags)
         .env("CARGO_TARGET_DIR", dest)
         .status()
         .map_err(|e| e.to_string())?;
@@ -244,11 +252,27 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
         return Err("native userspace build failed".into());
     }
     let mut files = Vec::new();
-    for name in ["true", "false", "init", "sh", "sshd"] {
-        files.push((
-            format!("bin/{name}"),
-            fs::read(dest.join(target).join("release").join(name)).map_err(|e| e.to_string())?,
-        ));
+    crate::userland::add_programs(
+        &root,
+        &dest.join(target).join("release"),
+        &programs,
+        &mut files,
+    )?;
+    crate::userland::add_shared_tools(
+        &root,
+        &dest.join(target).join("release"),
+        &mut files,
+        |cmd| {
+            cmd.env("YARIX_RUST_TARGET", target)
+                .env("YARIX_C_TARGET", "x86_64-none-elf")
+                .env("YARIX_C_BUILD_DIR", dest.join("c-sdk"))
+                .env("RUSTUP_TOOLCHAIN", &version[1..])
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env("RUSTFLAGS", &flags);
+        },
+    )?;
+    if let Some(roots) = crate::tlsserve::image_roots(&root, &dest.join("roots.txt"))? {
+        files.push(("etc/ssl/roots.bin".into(), roots));
     }
     fs::write(dest.join("system.img"), crate::userland::pack(&files)).map_err(|e| e.to_string())?;
     Ok(())

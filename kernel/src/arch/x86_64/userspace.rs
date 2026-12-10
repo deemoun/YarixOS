@@ -6,7 +6,7 @@ use alloc::{rc::Rc, vec};
 use core::cell::Cell;
 use vibe_abi::{self as abi, err, info, obj, rights, signals, sys};
 const HEAP: usize = 0x20_0000_0000;
-const MAX_HEAP: usize = 8 << 20;
+const MAX_HEAP: usize = 64 << 20;
 
 pub(super) fn program(path: &[u8]) -> Option<&'static [u8]> {
     crate::image::lookup(path)?
@@ -16,26 +16,39 @@ pub(super) fn program(path: &[u8]) -> Option<&'static [u8]> {
 
 #[derive(Clone)]
 pub(super) enum Object {
-    Disk(u64, u32, Rc<Cell<usize>>),
+    Media(alloc::sync::Arc<dyn crate::removable::Node>,Rc<Cell<usize>>),
+    Disk(Rc<crate::disk::OpenFile>, u32, Rc<Cell<usize>>),
+    Display(Rc<core::cell::RefCell<Rc<Vec<memory::FramePage>>>>, Rc<Cell<u64>>),
+    Watch(Rc<Cell<u64>>,bool),
+    Timer(Rc<Cell<u64>>),
+    Worker(Rc<Cell<bool>>),
     Input,
     Console,
     File(crate::image::Node, Rc<core::cell::Cell<usize>>),
     Channel(Endpoint),
-    Memory(Rc<Vec<memory::FramePage>>),
+    Memory(Rc<Vec<memory::FramePage>>, bool),
     Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>),
 }
 pub(super) struct ProcessState {
+    pub(super) linux: bool,
+    module_updater: bool,
+    display_client: bool,
+    terminal: bool,
     handles: Vec<Option<Object>>,
     mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize)>,
-    waiting: Vec<abi::WaitItem>,
-    deadline: u64,
+    main: Option<alloc::sync::Weak<Thread>>,
+    workers: Vec<alloc::sync::Weak<Thread>>,
     exit: Rc<Cell<Option<i64>>>,
 }
 impl ProcessState {
     pub(super) fn new(handles: Vec<Object>) -> Self {
         Self {
-            waiting: Vec::new(),
-            deadline: abi::DEADLINE_INFINITE,
+            linux: false,
+            module_updater: false,
+            display_client: false,
+            terminal:false,
+            workers: Vec::new(),
+            main: None,
             handles: handles.into_iter().map(Some).collect(),
             mappings: Vec::new(),
             exit: Rc::new(Cell::new(None)),
@@ -107,14 +120,46 @@ pub(super) fn startup(
     )
     .unwrap();
 }
-pub(super) fn finish(s: &mut Scheduler, code: i64) {
-    // SAFETY: current process state is exclusive while IRQs are masked.
-    unsafe {
-        (&*s.current.process.get()).exit.set(Some(code));
+pub(super) fn exit_worker(t: &Thread, addr: usize, len: usize) {
+    // SAFETY: native syscall execution is serialized with interrupts masked.
+    let state = unsafe { &mut *t.process.get() };
+    if let Some(i) = state
+        .mappings
+        .iter()
+        .position(|v| v.0 == addr && v.3 == len)
+    {
+        for off in (0..len).step_by(4096) {
+            t.root.unmap_user(addr + off);
+        }
+        state.mappings.swap_remove(i);
+    }
+    t.terminated.set(true);
+}
+fn stop_group(s: &mut Scheduler, t: &Thread, code: i64) {
+    // SAFETY: caller owns the boot CPU scheduler and the target's state is quiescent.
+    let state = unsafe { &*t.process.get() };
+    if state.display_client {
+        crate::ps2::clear_keys();
+        crate::screen::release();
+        crate::bootlog::append(b"Compositor exited; framebuffer console restored\n");
+    }
+    let _=crate::ac97::finish(t.id);
+    state.exit.set(Some(code));
+    for worker in state.workers.iter().filter_map(|w| w.upgrade()) {
+        let _=crate::ac97::finish(worker.id);
+        worker.terminated.set(true);
+        s.queue.take(Arc::as_ptr(&worker));
+    }
+    s.parked.retain(|v| v.pid != t.pid);
+    if let Some(main) = state.main.as_ref().and_then(|w| w.upgrade()) {
+        s.queue.take(Arc::as_ptr(&main));
     }
 }
-
-fn readiness(p: &ProcessState, it: &abi::WaitItem) -> Result<u32, i64> {
+pub(super) fn finish(s: &mut Scheduler, code: i64) {
+    let t = s.current.clone();
+    stop_group(s, &t, code);
+}
+fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64> {
     let ready = match p.get(it.handle as usize)? {
         Object::Channel(ch) => {
             if ch.rights & rights::WAIT == 0 {
@@ -122,7 +167,11 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem) -> Result<u32, i64> {
             }
             ch.signals()
         }
-        Object::File(..) | Object::Disk(..) => signals::READABLE,
+        Object::Display(..) => signals::PRESENT_DONE,
+        Object::Worker(done) if done.get() => signals::TERMINATED,
+        Object::Watch(seen,log) if seen.get()!=crate::bootlog::generation(*log)=>signals::SIGNALED,
+        Object::Timer(t) if t.get() <= now => signals::SIGNALED,
+        Object::File(..) | Object::Media(..) | Object::Disk(..) => signals::READABLE,
         Object::Input => {
             if crate::ps2::event_ready() {
                 signals::READABLE
@@ -151,19 +200,44 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem) -> Result<u32, i64> {
 }
 pub(super) fn has_deadline(t: &Thread) -> bool {
     // SAFETY: only called for parked tasks by the boot CPU with interrupts masked.
-    unsafe { (&*t.process.get()).deadline != abi::DEADLINE_INFINITE }
+    unsafe {
+        let p = &*t.process.get();
+        t.deadline.get() != abi::DEADLINE_INFINITE || t.waiting.borrow().iter().any(|it|matches!(p.get(it.handle as usize),Ok(Object::Timer(t)) if t.get()!=abi::DEADLINE_INFINITE))
+    }
 }
 pub(super) fn wake(s: &mut Scheduler) {
     for i in (0..s.parked.len()).rev() {
         // SAFETY: parked process state is stable under the boot CPU's interrupt gate.
         let p = unsafe { &*s.parked[i].process.get() };
-        if p.waiting
+        if s.parked[i]
+            .waiting
+            .borrow()
             .iter()
-            .any(|it| readiness(p, it).is_ok_and(|r| r != 0))
-            || p.deadline <= s.ticks * 10_000_000
+            .any(|it| readiness(p, it, s.ticks * 10_000_000).is_ok_and(|r| r != 0))
+            || crate::ac97::done(s.parked[i].id)
+            || s.parked[i].deadline.get() <= s.ticks * 10_000_000
         {
             s.queue.insert(s.parked.swap_remove(i));
         }
+    }
+}
+pub(super) fn linux_write(s: &mut Scheduler, f: &Frame) -> i64 {
+    let mut native = *f;
+    // SAFETY: interrupts are masked on the only CPU running userspace.
+    let state = unsafe { &*s.current.process.get() };
+    let h = match f.rdi { 1 => 2, 2 if state.handles.len() > 2 => 3, 2 => 2, _ => return -9 };
+    let channel = matches!(state.get(h), Ok(Object::Channel(_)));
+    native.rax = if channel { sys::CHANNEL_WRITE } else { sys::FILE_WRITE };
+    native.rdi = h as u64;
+    native.rdx = native.rdx.min(abi::limits::MSG_BYTES_MAX as u64);
+    native.r8 = 0;
+    native.r10 = 0;
+    match call(s, &native) {
+        Ok(Some(n)) => if channel { native.rdx as i64 } else { n },
+        Err(err::SHOULD_WAIT) => -11,
+        Err(err::BAD_HANDLE) => -9,
+        Err(err::PEER_CLOSED) => -32,
+        _ => -14,
     }
 }
 pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
@@ -185,15 +259,398 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         root.copy_in(addr, &mut out)?;
         Ok(out)
     };
+    let disk_path = |raw: &[u8]| {
+        let path = crate::disk::path(raw)?;
+        if !p.module_updater
+            && path
+                .as_deref()
+                .is_some_and(|s| s == "/modules" || s.starts_with("/modules/"))
+        {
+            return Err(err::ACCESS);
+        }
+        Ok(path)
+    };
+    let threads = || core::iter::once((&s.current,abi::state::RUNNING))
+        .chain(s.queue.iter().map(|t|(t,abi::state::READY)))
+        .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
+        .filter(|(t,_)|t.pid>=6);
     let n = match f.rax {
+        sys::AUDIO_VOLUME => crate::ac97::volume()? as i64,
+        sys::AUDIO_SET_VOLUME => {
+            if !matches!(p.get(a)?,Object::Display(..)){return Err(err::ACCESS)}
+            if b>100{return Err(err::INVALID)}
+            crate::ac97::set_volume(b as u8)?;
+            0
+        }
+        sys::AUDIO_PLAY => {
+            if crate::ac97::owns(current.id) {
+                current.deadline.set(abi::DEADLINE_INFINITE);
+                crate::ac97::finish(current.id)?;
+                0
+            } else {
+                if b==0 || b%4!=0{return Err(err::INVALID)}
+                crate::ac97::volume()?;
+                crate::ac97::start(current.id,&bytes(a,b,48000*4)?)?;
+                current.waiting.borrow_mut().clear();
+                current.deadline.set((s.ticks+200)*10_000_000);
+                s.parked.push(current.clone());
+                return Ok(None)
+            }
+        }
+        sys::SYS_INFO if a == info::HARDWARE as usize || a == info::HARDWARE_NODES as usize => {
+            use abi::hardware as hw;
+            let nodes = a == info::HARDWARE_NODES as usize;
+            let stride = if nodes {
+                size_of::<hw::Node>()
+            } else {
+                size_of::<hw::Device>()
+            };
+            let mut total = 0;
+            let mut emit = |node: hw::Node| -> Result<(), i64> {
+                if total < c / stride {
+                    let addr = b.checked_add(total * stride).ok_or(err::FAULT)?;
+                    if nodes {
+                        put(root, addr, &node)?
+                    } else {
+                        put(root, addr, &node.device)?
+                    }
+                }
+                total += 1;
+                Ok(())
+            };
+            let disk = crate::disk::device();
+            for d in crate::pci::devices() {
+                let id = ((hw::PCI as u64) << 32) | u64::from(d.first);
+                let driver = disk.as_ref().filter(|n| n.parent == id).map(|n| n.driver);
+                let mut node = hw::Node::new(
+                    *d,
+                    d.first,
+                    hw::BUS_PCI,
+                    if driver.is_some() {
+                        hw::BOUND
+                    } else {
+                        hw::DETECTED
+                    },
+                    "",
+                );
+                if let Some(name) = driver {
+                    node.driver = name;
+                }
+                emit(node)?;
+            }
+            if let Some(disk) = disk {
+                emit(disk)?;
+            }
+            for node in crate::removable::inventory(){emit(node)?;}
+            let mut device = |category, first, second, name: &str| {
+                let mut d = hw::Device {
+                    category,
+                    first,
+                    second,
+                    ..hw::Device::EMPTY
+                };
+                d.name[..name.len()].copy_from_slice(name.as_bytes());
+                emit(hw::Node::new(d, 0, hw::BUS_PLATFORM, hw::BOUND, name))
+            };
+            if let Some(m) = crate::screen::info() {
+                device(hw::DISPLAY, m.width, m.height, "Firmware framebuffer")?;
+            }
+            if crate::ps2::active() {
+                device(
+                    hw::INPUT,
+                    0,
+                    abi::input::KIND_KEYBOARD as u32,
+                    "i8042 keyboard",
+                )?;
+            }
+            total as i64
+        }
+        sys::THREAD_LOCAL_PTR => {
+            if a!=0 {current.errno_cell.set(a);}
+            current.errno_cell.get() as i64
+        }
+        sys::SYS_INFO if a==info::THREADS as usize => {
+            for (i,(t,state)) in threads().take(c/size_of::<abi::ThreadInfo>()).enumerate() {
+                let row=abi::ThreadInfo{tid:(t.id-5) as u64,pid:(t.pid-5) as u64,name:t.name,state,cpu:0,cpu_ns:t.cpu_ticks.load(Ordering::Relaxed)*10_000_000,exit_code:0};
+                put(root,b+i*size_of::<abi::ThreadInfo>(),&row)?;
+            }
+            threads().count() as i64
+        }
+        sys::SYS_INFO if a==info::PROCESSES as usize => {
+            let mains=|| threads().filter(|(t,_)|t.id==t.pid);
+            for (i,(t,state)) in mains().take(c/size_of::<abi::ProcInfo>()).enumerate() {
+                // SAFETY: ProcInfo contains only integers and integer arrays.
+                let mut row:abi::ProcInfo=unsafe{core::mem::zeroed()};
+                row.pid=(t.pid-5) as u64;
+                row.name=t.name;
+                row.state=state;
+                for (worker,_) in threads().filter(|(worker,_)|worker.pid==t.pid) {
+                    row.threads+=1;
+                    row.cpu_ns+=worker.cpu_ticks.load(Ordering::Relaxed)*10_000_000;
+                }
+                row.private_bytes=t.root.private_bytes();
+                row.pss_bytes=row.private_bytes;
+                row.mem_bytes=row.private_bytes;
+                put(root,b+i*size_of::<abi::ProcInfo>(),&row)?;
+            }
+            mains().count() as i64
+        }
+        sys::CLOCK_WALL => crate::rtc::wall_ns(s.ticks).ok_or(err::UNSUPPORTED)?,
+        sys::SYS_INFO if a == info::SYSTEM as usize => {
+            if c < size_of::<abi::SysInfo>() {
+                return Err(err::BUFFER_TOO_SMALL);
+            }
+            // SAFETY: SysInfo contains only integer fields.
+            let mut v: abi::SysInfo = unsafe { core::mem::zeroed() };
+            v.total_ram = crate::bootinfo::get()
+                .ram
+                .as_slice()
+                .iter()
+                .map(|(lo, hi)| (hi - lo) as u64)
+                .sum();
+            v.free_ram = (memory::available() * 4096) as u64;
+            v.cpu_count = 1;
+            v.idle_ns[0]=s.idle_ticks*10_000_000;
+            v.process_count=threads().filter(|(t,_)|t.id==t.pid).count() as u32;
+            v.thread_count=threads().count() as u32;
+            v.uptime_ns = s.ticks * 10_000_000;
+            v.context_switches = s.switches as u64;
+            put(root, b, &v)?;
+            size_of::<abi::SysInfo>() as i64
+        }
+        sys::SYS_INFO if a == info::BOOT_LOG as usize => {
+            let log = crate::bootlog::snapshot();
+            root.copy_out(b, &log[..log.len().min(c)])?;
+            log.len() as i64
+        }
+        sys::THREAD_CREATE => {
+            if d != abi::CPU_ANY as usize || b < 8 || b % 16 != 0 {
+                return Err(err::INVALID);
+            }
+            root.copy_in(a, &mut [0])?;
+            root.copy_out(b - 8, &[0; 8])?;
+            p.workers.retain(|w| w.strong_count() != 0);
+            if p.workers.len() >= 32 {
+                return Err(err::LIMIT);
+            }
+            let worker = Arc::new(Thread {
+                process: current.process.clone(),
+                root: current.root.clone(),
+                name: current.name,
+                errno_cell: Default::default(),
+                cpu_ticks: AtomicU64::new(0),
+                pid: current.pid,
+                id: s.next_pid,
+                waiting: Default::default(),
+                deadline: Cell::new(u64::MAX),
+                futex: Cell::new(None),
+                terminated: Default::default(),
+                fp: UnsafeCell::new(FpState::initial()),
+                vruntime: AtomicU64::new(current.vruntime.load(Ordering::Relaxed)),
+                context: UnsafeCell::new(Frame {
+                    rip: a as _,
+                    rsp: (b - 8) as _,
+                    rdi: c as _,
+                    cs: 0x23,
+                    ss: 0x1b,
+                    flags: 0x202,
+                    ..Default::default()
+                }),
+            });
+            let h = p.add(Object::Worker(worker.terminated.clone()))?;
+            p.workers.push(Arc::downgrade(&worker));
+            s.next_pid += 1;
+            s.queue.insert(worker);
+            h
+        }
+        sys::FUTEX_WAIT => {
+            if a % 4 != 0 {
+                return Err(err::INVALID);
+            }
+            if current.futex.get() == Some(a) {
+                current.futex.set(None);
+                return Err(err::TIMED_OUT);
+            }
+            if current.futex.get() == Some(usize::MAX) {
+                current.futex.set(None);
+                return Ok(Some(0));
+            }
+            if get::<u32>(root, a)? != b as u32 {
+                return Err(err::SHOULD_WAIT);
+            }
+            if c as u64 <= s.ticks * 10_000_000 {
+                return Err(err::TIMED_OUT);
+            }
+            current.futex.set(Some(a));
+            current.waiting.borrow_mut().clear();
+            current.deadline.set(c as _);
+            s.parked.push(current.clone());
+            return Ok(None);
+        }
+        sys::FUTEX_WAKE => {
+            if a % 4 != 0 {
+                return Err(err::INVALID);
+            }
+            let mut n = 0;
+            for i in (0..s.parked.len()).rev() {
+                if n == b {
+                    break;
+                }
+                if s.parked[i].pid == current.pid && s.parked[i].futex.get() == Some(a) {
+                    let t = s.parked.swap_remove(i);
+                    t.futex.set(Some(usize::MAX));
+                    s.queue.insert(t);
+                    n += 1;
+                }
+            }
+            n as i64
+        }
+        sys::LOG_WATCH | sys::HARDWARE_WATCH => {
+            let log=f.rax==sys::LOG_WATCH;
+            if a==0{p.add(Object::Watch(Rc::new(Cell::new(crate::bootlog::generation(log))),log))?}
+            else {let Object::Watch(seen,kind)=p.get(a)? else{return Err(err::WRONG_TYPE)}; if *kind!=log{return Err(err::WRONG_TYPE)}seen.set(crate::bootlog::generation(log));0}
+        }
+        sys::SYS_INFO if a==info::LOG_STREAM as usize=>{let data=crate::bootlog::stream();if c<data.len(){return Err(err::BUFFER_TOO_SMALL)}root.copy_out(b,&data)?;data.len() as i64}
+        sys::TIMER_CREATE => p.add(Object::Timer(Rc::new(Cell::new(abi::DEADLINE_INFINITE))))?,
+        sys::TIMER_SET => {
+            let Object::Timer(timer) = p.get(a)? else {
+                return Err(err::WRONG_TYPE);
+            };
+            timer.set(b as u64);
+            0
+        }
+        sys::SERVICE_REGISTER | sys::SERVICE_CONNECT => {
+            let name = bytes(a, b, abi::limits::SERVICE_NAME_MAX)?;
+            if name != b"compositor" {
+                return Err(err::NOT_FOUND);
+            }
+            if f.rax == sys::SERVICE_REGISTER {
+                if !p.display_client {
+                    return Err(err::ACCESS);
+                }
+                if s.compositor
+                    .as_ref()
+                    .is_some_and(|ep| ep.signals() & signals::PEER_CLOSED == 0)
+                {
+                    return Err(err::ALREADY_EXISTS);
+                }
+                let (mut listener, sender) = Endpoint::pair();
+                listener.rights = rights::BASIC | rights::READ;
+                let h = p.add(Object::Channel(listener))?;
+                s.compositor = Some(sender);
+                h
+            } else {
+                let sender = s
+                    .compositor
+                    .as_ref()
+                    .filter(|ep| ep.signals() & signals::PEER_CLOSED == 0)
+                    .ok_or(err::NOT_FOUND)?;
+                let (client, server) = Endpoint::pair();
+                let h = p.add(Object::Channel(client))?;
+                if let Err(e) = sender.send(
+                    ((current.pid - 5) as u64).to_le_bytes().to_vec(),
+                    vec![Object::Channel(server)],
+                ) {
+                    p.handles[h as usize - 1] = None;
+                    return Err(e);
+                }
+                h
+            }
+        }
+        sys::FILE_GET_VMO => {
+            let Object::File(node, _) = p.get(a)? else {
+                return Err(err::WRONG_TYPE);
+            };
+            let data = node.data.ok_or(err::IS_DIR)?;
+            if data.len().div_ceil(4096) + 1024 > memory::available() {
+                return Err(err::NO_MEMORY);
+            }
+            let mut pages = Vec::new();
+            for chunk in data.chunks(4096) {
+                let frame = memory::FramePage(memory::pages(0));
+                // SAFETY: destination is a fresh zeroed frame, source is immutable boot image.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame.0 as *mut u8, chunk.len());
+                }
+                pages.push(frame);
+            }
+            p.add(Object::Memory(Rc::new(pages), false))?
+        }
+        sys::DISPLAY_INFO | sys::DISPLAY_FRAMEBUFFER | sys::DISPLAY_PRESENT | sys::DISPLAY_SET_MODE => {
+            let Object::Display(frames, seq) = p.get(a)?.clone() else {
+                return Err(err::WRONG_TYPE);
+            };
+            let mut mode = crate::screen::info().ok_or(err::UNSUPPORTED)?;
+            match f.rax {
+                sys::DISPLAY_INFO => {
+                    if c < size_of::<abi::DisplayInfo>() {
+                        return Err(err::BUFFER_TOO_SMALL);
+                    }
+                    mode.submitted_seq = seq.get();
+                    mode.presented_seq = seq.get();
+                    put(root, b, &mode)?;
+                    size_of::<abi::DisplayInfo>() as i64
+                }
+                sys::DISPLAY_SET_MODE=>{
+                    if !(320..=4096).contains(&b)||!(240..=4096).contains(&c){return Err(err::INVALID)}
+                    let count=(b*c*4).div_ceil(4096);
+                    if count+2048>memory::available()||count>8192{return Err(err::NO_MEMORY)}
+                    *frames.borrow_mut()=Rc::new((0..count).map(|_|memory::FramePage(memory::pages(0))).collect());
+                    crate::screen::resize(b,c);0
+                }
+                sys::DISPLAY_FRAMEBUFFER => {
+                    if b != 0 {
+                        return Err(err::UNSUPPORTED);
+                    }
+                    p.add(Object::Memory(frames.borrow().clone(), true))?
+                }
+                _ => {
+                    if c > abi::display::RECTS_MAX {
+                        return Err(err::INVALID);
+                    }
+                    if c == 0 {
+                        return Ok(Some(seq.get() as i64));
+                    }
+                    let mut rects = Vec::with_capacity(c);
+                    for i in 0..c {
+                        rects.push(get::<abi::DisplayRect>(
+                            root,
+                            b.checked_add(i * size_of::<abi::DisplayRect>())
+                                .ok_or(err::FAULT)?,
+                        )?);
+                    }
+                    for rect in rects {
+                        crate::screen::present(&frames.borrow(), rect);
+                    }
+                    seq.set(seq.get() + 1);
+                    seq.get() as i64
+                }
+            }
+        }
+        sys::FS_UNLINK | sys::FS_RMDIR => {
+            let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
+            crate::disk::remove(&path, f.rax == sys::FS_RMDIR)?;
+            0
+        }
+        sys::FS_RENAME => {
+            let from = disk_path(&bytes(a, b, 4096)?)?.ok_or(err::READ_ONLY)?;
+            let to = disk_path(&bytes(c, d, 4096)?)?.ok_or(err::READ_ONLY)?;
+            crate::disk::rename(&from, &to)?;
+            0
+        }
         sys::DEBUG_WRITE => {
             let data = bytes(a, b, 4096)?;
+            if current.id == 6 || p.display_client {
+                crate::bootlog::append(&data);
+            }
             crate::console::output(&data);
             b as i64
         }
         sys::HANDLE_CLOSE => {
-            p.get(a)?;
+            let writable = matches!(p.get(a)?, Object::Disk(_, flags, _) if flags & abi::fs::WRITE != 0);
+            let result = if writable { crate::disk::sync() } else { Ok(()) };
             p.handles[a - 1] = None;
+            result?;
             0
         }
         sys::HANDLE_DUPLICATE => {
@@ -207,6 +664,14 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         return Err(err::ACCESS);
                     }
                     ch.rights = b as u32;
+                }
+            } else if let Object::Memory(_, write) = &mut obj {
+                if b != rights::SAME as usize {
+                    let base = rights::BASIC | rights::READ | rights::MAP;
+                    if b != base as usize {
+                        return Err(err::UNSUPPORTED);
+                    }
+                    *write = false;
                 }
             } else if b != rights::SAME as usize {
                 return Err(err::UNSUPPORTED);
@@ -230,12 +695,25 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                                 0
                             },
                     ),
-                    Object::File(..) => (obj::FILE, rights::BASIC | rights::READ),
+                    Object::File(..) | Object::Media(..) => (obj::FILE, rights::BASIC | rights::READ),
                     Object::Channel(ch) => (obj::CHANNEL, ch.rights),
                     Object::Input => (obj::INPUT_QUEUE, rights::BASIC | rights::READ),
                     Object::Console => (obj::CONSOLE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Child(..) => (obj::PROCESS, rights::BASIC | rights::MANAGE),
-                    Object::Memory(_) => (obj::VMO, rights::BASIC | rights::READ | rights::WRITE),
+                    Object::Memory(_, w) => (
+                        obj::VMO,
+                        rights::BASIC
+                            | rights::MAP
+                            | rights::READ
+                            | if *w { rights::WRITE } else { 0 },
+                    ),
+                    Object::Display(..) => (
+                        obj::DISPLAY,
+                        rights::BASIC | rights::MAP | rights::READ | rights::WRITE,
+                    ),
+                    Object::Worker(_) => (obj::THREAD, rights::BASIC),
+                    Object::Watch(_,log)=>(if *log{obj::LOG_WATCH}else{obj::HARDWARE_WATCH},rights::BASIC|rights::READ),
+                    Object::Timer(_) => (obj::TIMER, rights::BASIC | rights::WRITE),
                 };
                 if d < size_of::<abi::HandleInfo>() {
                     return Err(err::BUFFER_TOO_SMALL);
@@ -251,6 +729,31 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 )?;
                 0
             }
+            info::IS_TERMINAL => {
+                if d<size_of::<u32>() {return Err(err::BUFFER_TOO_SMALL);}
+                let tty=match p.get(a)? {Object::Console=>true,Object::Channel(ch)=>ch.terminal,_=>false};
+                put(root,c,&u32::from(tty))?;4
+            }
+            info::VMO => {
+                let Object::Memory(pages, _) = p.get(a)? else {
+                    return Err(err::WRONG_TYPE);
+                };
+                if d < size_of::<abi::VmoInfo>() {
+                    return Err(err::BUFFER_TOO_SMALL);
+                }
+                let size = (pages.len() * 4096) as u64;
+                put(
+                    root,
+                    c,
+                    &abi::VmoInfo {
+                        size,
+                        committed: size,
+                        kind: 1,
+                        _reserved: 0,
+                    },
+                )?;
+                size_of::<abi::VmoInfo>() as i64
+            }
             info::PROCESS => {
                 let Object::Child(id, status, _) = p.get(a)? else {
                     return Err(err::WRONG_TYPE);
@@ -262,7 +765,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 let mut value: abi::ProcInfo = unsafe { core::mem::zeroed() };
                 let code = status.get();
                 value.pid = (id - 5) as _;
-                value.parent = (current.id - 5) as _;
+                value.parent = (current.pid - 5) as _;
                 value.state = if code.is_none() {
                     abi::state::READY
                 } else {
@@ -282,21 +785,25 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if memory::available() < count + 1024 {
                 return Err(err::NO_MEMORY);
             }
-            p.add(Object::Memory(Rc::new(
-                (0..count)
-                    .map(|_| memory::FramePage(memory::pages(0)))
-                    .collect(),
-            )))?
+            p.add(Object::Memory(
+                Rc::new(
+                    (0..count)
+                        .map(|_| memory::FramePage(memory::pages(0)))
+                        .collect(),
+                ),
+                true,
+            ))?
         }
         sys::VM_MAP => {
-            let Object::Memory(frames) = p.get(a)?.clone() else {
+            let Object::Memory(frames, writable) = p.get(a)?.clone() else {
                 return Err(err::WRONG_TYPE);
             };
             if !b.is_multiple_of(4096)
                 || c == 0
                 || c > MAX_HEAP
                 || b.checked_add(c).is_none_or(|end| end > frames.len() * 4096)
-                || d != (abi::vm::READ | abi::vm::WRITE) as usize
+                || (d != abi::vm::READ as usize
+                    && !(writable && d == (abi::vm::READ | abi::vm::WRITE) as usize))
                 || f.r8 != 0
             {
                 return Err(err::UNSUPPORTED);
@@ -314,7 +821,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::NO_MEMORY);
             }
             for off in (0..len).step_by(4096) {
-                root.map_borrowed(start + off, frames[(b + off) / 4096].0, USER | WRITE | NX);
+                root.map_borrowed(
+                    start + off,
+                    frames[(b + off) / 4096].0,
+                    USER | NX
+                        | if d & abi::vm::WRITE as usize != 0 {
+                            WRITE
+                        } else {
+                            0
+                        },
+                );
             }
             p.mappings.push((start, frames, b, len));
             start as i64
@@ -365,13 +881,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             count as i64
         }
         sys::FS_OPEN | sys::FS_STAT | sys::FS_MKDIR
-            if crate::disk::path(&bytes(a, b, 4096)?)?.is_some() =>
+            if disk_path(&bytes(a, b, 4096)?)?.is_some() =>
         {
-            let path = crate::disk::path(&bytes(a, b, 4096)?)?.unwrap();
+            let path = disk_path(&bytes(a, b, 4096)?)?.unwrap();
             match f.rax {
                 sys::FS_OPEN => {
                     let ino = crate::disk::open(&path, c as u32)?;
-                    p.add(Object::Disk(ino, c as u32, Rc::default()))?
+                    p.add(Object::Disk(Rc::new(ino), c as u32, Rc::default()))?
                 }
                 sys::FS_STAT => {
                     if d < size_of::<abi::Stat>() {
@@ -412,14 +928,14 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     if c < size_of::<abi::Stat>() {
                         return Err(err::BUFFER_TOO_SMALL);
                     }
-                    put(root, b, &crate::disk::stat(*ino)?)?;
+                    put(root, b, &crate::disk::stat(ino.ino)?)?;
                     0
                 }
                 sys::FILE_SEEK => {
                     let base = match c as u32 {
                         abi::fs::SEEK_SET => 0,
                         abi::fs::SEEK_CUR => cursor.get(),
-                        abi::fs::SEEK_END => crate::disk::stat(*ino)?.size as usize,
+                        abi::fs::SEEK_END => crate::disk::stat(ino.ino)?.size as usize,
                         _ => return Err(err::INVALID),
                     };
                     let pos = base
@@ -434,7 +950,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         return Err(err::ACCESS);
                     }
                     let mut n = 0;
-                    for entry in crate::disk::entries(*ino)?
+                    for entry in crate::disk::entries(ino.ino)?
                         .into_iter()
                         .skip(cursor.get())
                         .take(c.min(64))
@@ -460,7 +976,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         cursor.get()
                     };
                     let mut data = vec![0; c.min(4096)];
-                    let n = crate::disk::read(*ino, off as _, &mut data)?;
+                    let n = crate::disk::read(ino.ino, off as _, &mut data)?;
                     root.copy_out(b, &data[..n])?;
                     if f.rax == sys::FILE_READ {
                         cursor.set(off + n);
@@ -474,12 +990,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     let off = if f.rax == sys::FILE_WRITE_AT {
                         d
                     } else if flags & abi::fs::APPEND != 0 {
-                        crate::disk::stat(*ino)?.size as usize
+                        crate::disk::stat(ino.ino)?.size as usize
                     } else {
                         cursor.get()
                     };
                     let data = bytes(b, c.min(4096), 4096)?;
-                    let n = crate::disk::write(*ino, off as _, &data)?;
+                    let n = crate::disk::write(ino.ino, off as _, &data)?;
                     if f.rax == sys::FILE_WRITE {
                         cursor.set(off + n);
                     }
@@ -487,8 +1003,32 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 }
             }
         }
+        sys::FILE_READ | sys::FILE_READ_AT | sys::FILE_SEEK | sys::FILE_STAT | sys::FILE_READDIR | sys::FILE_WRITE if matches!(p.get(a)?,Object::Media(..)) =>{
+            let Object::Media(node,cursor)=p.get(a)? else{unreachable!()};
+            match f.rax{
+              sys::FILE_STAT=>{if c<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,b,&node.stat())?;0}
+              sys::FILE_SEEK=>{let base=match c as u32{abi::fs::SEEK_SET=>0,abi::fs::SEEK_CUR=>cursor.get(),abi::fs::SEEK_END=>node.size() as usize,_=>return Err(err::INVALID)};let pos=base.checked_add_signed(b as isize).filter(|p|*p<=i64::MAX as usize).ok_or(err::OUT_OF_RANGE)?;cursor.set(pos);pos as i64}
+              sys::FILE_READDIR=>{let mut entries=vec![abi::DirEntry::empty();c.min(64)];let (n,next)=node.readdir(cursor.get() as u64,&mut entries)?;for (i,e) in entries[..n].iter().enumerate(){put(root,b.checked_add(i*size_of::<abi::DirEntry>()).ok_or(err::FAULT)?,e)?}cursor.set(next as usize);n as i64}
+              sys::FILE_WRITE=>return Err(err::READ_ONLY),
+              _=>{let offset=if f.rax==sys::FILE_READ_AT{d}else{cursor.get()};let mut buf=vec![0;c.min(4096)];let n=node.read_at(offset as u64,&mut buf)?;root.copy_out(b,&buf[..n])?;if f.rax==sys::FILE_READ{cursor.set(offset+n)}n as i64}
+            }
+        }
+        sys::FS_STATFS=>{
+            if d<size_of::<abi::StatFs>(){return Err(err::BUFFER_TOO_SMALL)}
+            let raw=bytes(a,b,4096)?;let path=core::str::from_utf8(&raw).map_err(|_|err::INVALID)?;
+            let st=if let Some(s)=crate::removable::stats(path){s}else if let Some(p)=disk_path(&raw)?{crate::disk::lookup(&p)?;crate::disk::stats()?}else{crate::image::lookup(&raw).ok_or(err::NOT_FOUND)?;crate::image::stats()};
+            put(root,c,&st)?;0
+        }
         sys::FS_STAT => {
-            let node = crate::image::lookup(&bytes(a, b, 4096)?).ok_or(err::NOT_FOUND)?;
+            let raw=bytes(a,b,4096)?;
+            if let Some(node)=crate::removable::path(&raw){
+                let node=node?;
+                if f.rax==sys::FS_STAT{if d<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,c,&node.stat())?;return Ok(Some(0))}
+                if c as u32 & !(abi::fs::READ|abi::fs::DIRECTORY)!=0{return Err(err::READ_ONLY)}
+                if c as u32 & abi::fs::DIRECTORY!=0 && node.kind()!=abi::fs::KIND_DIR{return Err(err::NOT_DIR)}
+                return Ok(Some(p.add(Object::Media(node,Rc::default()))?))
+            }
+            let node=crate::image::lookup(&raw).ok_or(err::NOT_FOUND)?;
             if d < size_of::<abi::Stat>() {
                 return Err(err::BUFFER_TOO_SMALL);
             }
@@ -496,7 +1036,15 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             0
         }
         sys::FS_OPEN => {
-            let node = crate::image::lookup(&bytes(a, b, 4096)?).ok_or(err::NOT_FOUND)?;
+            let raw=bytes(a,b,4096)?;
+            if let Some(node)=crate::removable::path(&raw){
+                let node=node?;
+                if f.rax==sys::FS_STAT{if d<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,c,&node.stat())?;return Ok(Some(0))}
+                if c as u32 & !(abi::fs::READ|abi::fs::DIRECTORY)!=0{return Err(err::READ_ONLY)}
+                if c as u32 & abi::fs::DIRECTORY!=0 && node.kind()!=abi::fs::KIND_DIR{return Err(err::NOT_DIR)}
+                return Ok(Some(p.add(Object::Media(node,Rc::default()))?))
+            }
+            let node=crate::image::lookup(&raw).ok_or(err::NOT_FOUND)?;
             if c as u32 & !(abi::fs::READ | abi::fs::DIRECTORY) != 0 {
                 return Err(err::READ_ONLY);
             }
@@ -571,6 +1119,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             n as i64
         }
+        sys::FILE_WRITE if matches!(p.get(a)?,Object::Channel(_)) => {
+            let Object::Channel(ch)=p.get(a)? else {unreachable!()};
+            if ch.rights & rights::WRITE == 0 {return Err(err::ACCESS)}
+            let len=c.min(4096);
+            if len>0 {ch.send(bytes(b,len,4096)?,Vec::new())?;}
+            len as i64
+        }
         sys::FILE_WRITE => {
             if !matches!(p.get(a)?, Object::Console) {
                 return Err(err::WRONG_TYPE);
@@ -578,6 +1133,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let data = bytes(b, c.min(4096), 4096)?;
             crate::console::output(&data);
             data.len() as i64
+        }
+        sys::FILE_READ if matches!(p.get(a)?,Object::Channel(_)) => {
+            let Object::Channel(ch)=p.get(a)? else {unreachable!()};
+            ch.read_bytes(c,|data|root.copy_out(b,data))? as i64
         }
         sys::FILE_READ => {
             if !matches!(p.get(a)?, Object::Console) {
@@ -603,7 +1162,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     .checked_add(i * size_of::<abi::WaitItem>())
                     .ok_or(err::FAULT)?;
                 let mut it: abi::WaitItem = get(root, address)?;
-                it.observed = readiness(p, &it)?;
+                it.observed = readiness(p, &it, s.ticks * 10_000_000)?;
                 count += i64::from(it.observed != 0);
                 put(root, address, &it)?;
                 items.push(it);
@@ -613,17 +1172,18 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             } else if c as u64 <= s.ticks * 10_000_000 {
                 return Err(err::TIMED_OUT);
             } else {
-                p.waiting = items;
-                p.deadline = c as u64;
+                *current.waiting.borrow_mut() = items;
+                current.deadline.set(c as u64);
                 s.parked.push(current.clone());
                 return Ok(None);
             }
         }
         sys::CHANNEL_CREATE => {
-            if b != 0 {
+            if b as u64 & !abi::CHANNEL_TERMINAL != 0 {
                 return Err(err::UNSUPPORTED);
             }
-            let (l, r) = Endpoint::pair();
+            let (mut l, mut r) = Endpoint::pair();
+            l.terminal=b!=0; r.terminal=b!=0;
             if p.handles.iter().flatten().count() > 62 {
                 return Err(err::LIMIT);
             }
@@ -719,26 +1279,95 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::WRONG_TYPE);
             };
             if let Some(t) = target.upgrade() {
-                if t.id == current.id {
+                if t.pid == current.pid {
                     return Err(err::UNSUPPORTED);
                 }
-                s.queue.take(Arc::as_ptr(&t));
-                s.parked.retain(|v| v.id != t.id);
+                stop_group(s, &t, -1);
                 status.set(Some(-1));
             }
             0
         }
         sys::PROCESS_SPAWN => {
             let req: abi::SpawnArgs = get(root, a)?;
+            let linux = req.flags == abi::SPAWN_LINUX;
             if req.args_len as usize > abi::limits::ARGS_MAX
                 || req.handle_count > 16
-                || req.flags != 0
+                || (req.flags != 0 && !linux)
                 || req.cpu != abi::CPU_ANY
             {
                 return Err(err::INVALID);
             }
             let path = bytes(req.path as _, req.path_len as _, 4096)?;
             let data = program(&path).ok_or(err::NOT_FOUND)?;
+            if path.as_slice() == b"/bin/update"
+                && s.updater
+                    .as_ref()
+                    .and_then(|w| w.upgrade())
+                    .is_some_and(|exit| exit.get().is_none())
+            {
+                return Err(err::BUSY);
+            }
+            let module = core::str::from_utf8(&path).ok().and_then(|name| {
+                if crate::platform::base_system() {
+                    return None;
+                }
+                crate::modules::executable(name, yarix_update::Arch::X86_64, |path, max| {
+                    if path == "/etc/update.pub" {
+                        return Some(crate::image::lookup(path.as_bytes())?.data?.to_vec());
+                    }
+                    let ino = crate::disk::lookup(path.strip_prefix("/data")?).ok()?;
+                    let len = usize::try_from(crate::disk::stat(ino).ok()?.size).ok()?;
+                    if len > max {
+                        return None;
+                    }
+                    let mut buf = Vec::new();
+                    buf.try_reserve_exact(len).ok()?;
+                    buf.resize(len, 0);
+                    (crate::disk::read(ino, 0, &mut buf).ok()? == len).then_some(buf)
+                })
+            });
+            if let Some(candidate) = &module {
+                let parsed = elf::parse(
+                    &|off, out| {
+                        let end = off.checked_add(out.len()).ok_or(err::BAD_ELF)?;
+                        out.copy_from_slice(candidate.get(off..end).ok_or(err::BAD_ELF)?);
+                        Ok(())
+                    },
+                    candidate.len(),
+                    62,
+                    CODE,
+                    err::BAD_ELF,
+                )?;
+                let pages: usize = parsed
+                    .segments
+                    .iter()
+                    .map(|seg| ((seg.vaddr % 4096) + seg.memsz).div_ceil(4096))
+                    .sum();
+                if pages.saturating_add(1536) > memory::available() {
+                    return Err(err::NO_MEMORY);
+                }
+            }
+            let data = module.as_deref().unwrap_or(data);
+            if linux {
+                let parsed = elf::parse(&|off,out| {
+                    out.copy_from_slice(data.get(off..off.checked_add(out.len()).ok_or(err::BAD_ELF)?).ok_or(err::BAD_ELF)?);
+                    Ok(())
+                },data.len(),62,CODE,err::BAD_ELF)?;
+                let off = u64::from_le_bytes(data[32..40].try_into().unwrap()) as usize;
+                let count = u16::from_le_bytes([data[56],data[57]]) as usize;
+                for hdr in data[off..off+count*56].chunks_exact(56) {
+                    if hdr[..4] == 3u32.to_le_bytes() { return Err(err::UNSUPPORTED); }
+                }
+                let mut budget = memory::available().saturating_sub(1536);
+                for seg in parsed.segments {
+                    let start = seg.vaddr & !4095;
+                    let pages = (seg.vaddr + seg.memsz - start).div_ceil(4096);
+                    budget = budget.checked_sub(pages).ok_or(err::NO_MEMORY)?;
+                    for i in 0..pages {
+                        if root.mapped(start + i * 4096) { return Err(err::BAD_ELF); }
+                    }
+                }
+            }
             let args = bytes(req.args as _, req.args_len as _, abi::limits::ARGS_MAX)?;
             let mut moved = Vec::new();
             let mut ids = Vec::new();
@@ -759,18 +1388,43 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 moved.push(object.clone());
                 ids.push(h);
             }
-            if memory::available() < 1536 || s.queue.len() + s.parked.len() >= 8 {
+            if memory::available() < 1536 || s.queue.len() + s.parked.len() >= 64 {
                 return Err(err::NO_MEMORY);
             }
             let id = s.next_pid;
             let child = thread(s.image, id, Some(data), &args, moved);
             // SAFETY: child is newly initialized and has never run.
-            let status = unsafe { (&*child.process.get()).exit.clone() };
+            let status = unsafe {
+                let state = &mut *child.process.get();
+                state.linux = linux;
+                if linux {
+                    let strings = STACK + 256*1024 - args.len() - 1;
+                    child.root.copy_out(strings,&args)?;
+                    let mut words = vec![args.split(|&b| b==0).count() as u64];
+                    let mut addr = strings;
+                    for arg in args.split(|&b| b==0) { words.push(addr as u64); addr += arg.len()+1; }
+                    words.extend_from_slice(&[0,0,6,4096,9,(*child.context.get()).rip,0,0]);
+                    let sp = (strings - words.len()*8) & !15;
+                    for (i,w) in words.iter().enumerate() { put(&child.root,sp+i*8,w)?; }
+                    (*child.context.get()).rsp = sp as u64;
+                    (*child.context.get()).rdi = 0;
+                }
+                state.main = Some(Arc::downgrade(&child));
+                state.terminal=path.as_slice()==b"/bin/terminal";
+                state.display_client = path.as_slice() == b"/bin/compositor";
+                state.module_updater = path.as_slice() == b"/bin/update";
+                state.exit.clone()
+            };
+            if path.as_slice() == b"/bin/update" {
+                s.updater = Some(Rc::downgrade(&status));
+            }
             let h = p.add(Object::Child(id, status, Arc::downgrade(&child)))?;
             for id in ids {
                 p.handles[id - 1] = None;
             }
             s.next_pid += 1;
+            if p.terminal && path.as_slice()==b"/bin/sh" {crate::warn!("native desktop: terminal shell started");}
+            if path.as_slice()==b"/bin/bootlog"{crate::warn!("native: bootlog started");}
             s.queue.insert(child);
             h
         }

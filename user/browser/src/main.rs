@@ -8,6 +8,7 @@ use yarix_sdk::{
 };
 yarix_sdk::entry!(main);
 
+mod manual;
 mod page;
 
 use page::Page;
@@ -45,11 +46,14 @@ struct Browser {
     page: Page,
     pressed: Option<usize>,
     busy: bool,
+    help: bool,
 }
 impl Browser {
     fn build(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Self {
         let none = WidgetId::NONE;
+        let help = vibe_rt::process::args().nth(1) == Some("--manual");
         let mut a = Self {
+            help,
             cx: cx.clone(),
             address: none,
             body: none,
@@ -86,13 +90,16 @@ impl Browser {
                             .bind(&mut a.forward);
                         b.button("Home").on_click(Msg::Home).bind(&mut a.home);
                         b.button("Reload").on_click(Msg::Reload).bind(&mut a.reload);
-                        b.text_field(&initial)
+                        b.text_field(if help { "" } else { &initial })
+                            .placeholder(if help { "Search manuals" } else { "Address" })
                             .fill()
                             .script_id("address")
                             .on_submit(Msg::Go)
                             .bind(&mut a.address);
                         b.button("Text").on_click(Msg::Text);
-                        b.button("Go").on_click(Msg::Go).bind(&mut a.go);
+                        b.button(if help { "Search" } else { "Go" })
+                            .on_click(Msg::Go)
+                            .bind(&mut a.go);
                     });
                     b.canvas(ui_color)
                         .fill()
@@ -109,7 +116,7 @@ impl Browser {
                 });
         });
         ui.set_visible(a.plain, false);
-        a.update(ui, Msg::Go);
+        a.update(ui, if help { Msg::Home } else { Msg::Go });
         a
     }
     fn controls(&self, ui: &mut Ui<Msg>) {
@@ -146,20 +153,33 @@ impl App for Browser {
                                 self.history[i] = page.url.clone();
                             }
                         }
-                        ui.set_text(self.address, &page.url);
+                        ui.set_text(
+                            self.address,
+                            if self.help {
+                                page.url.strip_prefix(manual::SEARCH).unwrap_or("")
+                            } else {
+                                &page.url
+                            },
+                        );
                         self.page = page;
                         self.pressed = None;
                         ui.set_visible(self.plain, false);
                         ui.set_visible(self.body, true);
                         ui.set_text(self.plain, "");
                         ui.draw_canvas(self.body, |d| self.page.draw(d));
-                        self.message = format!("Links: {}", self.page.count());
+                        self.message = if self.help {
+                            String::new()
+                        } else {
+                            format!("Links: {}", self.page.count())
+                        };
                         ui.set_text(self.status, &self.message);
                     }
                     Err(e) => {
                         self.message = format!("Load failed: {e}");
                         ui.set_text(self.status, &self.message);
-                        if let Some(url) = self.history.get(self.index) {
+                        if !self.help
+                            && let Some(url) = self.history.get(self.index)
+                        {
                             ui.set_text(self.address, url);
                         }
                     }
@@ -172,8 +192,19 @@ impl App for Browser {
                 return;
             }
             _ if self.busy => return,
+            Msg::Go if self.help => {
+                let query = ui.text(self.address).trim();
+                (
+                    Nav::New,
+                    if query.is_empty() {
+                        manual::HOME.into()
+                    } else {
+                        format!("{}{query}", manual::SEARCH)
+                    },
+                )
+            }
             Msg::Go => (Nav::New, String::from(ui.text(self.address).trim())),
-            Msg::Home => (Nav::New, HOME.into()),
+            Msg::Home => (Nav::New, if self.help { manual::HOME } else { HOME }.into()),
             Msg::Text => {
                 let show = ui.is_visible(self.body);
                 if show {
@@ -268,8 +299,17 @@ impl App for Browser {
             })
             .w
             .max(320);
+        let help = self.help;
         match self.cx.background(
-            move || page::read(&target, theme, width),
+            move || {
+                if help && let Some(query) = target.strip_prefix(manual::SEARCH) {
+                    let mut result = page::render(manual::results(query)?, theme, width)?;
+                    result.url = target;
+                    Ok(result)
+                } else {
+                    page::read(&target, theme, width)
+                }
+            },
             move |r| Msg::Done(nav, r.map_err(|e| format!("{e:?}")).and_then(|v| v)),
         ) {
             Ok(_) => {
@@ -282,11 +322,17 @@ impl App for Browser {
     }
 }
 fn main() -> i32 {
+    let help = vibe_rt::process::args().nth(1) == Some("--manual");
+    let name = if help { "Help" } else { "Browser" };
     run(
-        WindowOptions::new("Browser", 1140, 710)
-            .min_size(600, 340)
-            .app("Browser", Icon::Browser)
-            .open_functions(),
+        WindowOptions::new(
+            name,
+            if help { 800 } else { 1140 },
+            if help { 570 } else { 710 },
+        )
+        .min_size(600, 340)
+        .app(name, if help { Icon::Info } else { Icon::Browser })
+        .open_functions(),
         Browser::build,
     )
 }

@@ -13,6 +13,9 @@
 extern crate alloc;
 
 mod arch;
+mod modules;
+mod bootlog;
+#[cfg(feature="pi-zero-2w")] mod usb_mass;
 mod bootargs;
 mod bootinfo;
 mod console;
@@ -40,6 +43,7 @@ use arch::smp;
 
 fn kernel_main(info: bootinfo::BootInfo) -> ! {
     let info = bootinfo::publish(info);
+    bootlog::append(concat!("YarixOS ARM64 ",env!("YARIX_BUILD_ID"),"\n").as_bytes());
     bootargs::init(info.command_line);
     if bootargs::has("debug") {
         console::set_max_level(console::Level::Debug);

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>gzip — Compress files</title>
+<h1>gzip — Compress files</h1>
+<h2>Syntax</h2><pre>gzip [-d] [-c] [-k] [-f] [-t] [-n] [-v] [-q] [-1..-9] [FILE...]
+  -d decompress   -c write to the output, keep files   -k keep input files
+  -f overwrite, compress names with .gz again   -t test integrity
+  -1 fastest .. -9 best (default 6)   -n do not store name and time
+  without FILE: the input stream to the output</pre>
+<p>Compress files. Use -c to stream the result into another command and keep the source intact.</p>
+<h2>Try it</h2><pre>gzip -c /examples/web.html | wc -c</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

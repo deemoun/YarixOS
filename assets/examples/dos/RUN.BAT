@@ -1,0 +1,2 @@
+@ECHO OFF
+COLOR.EXE

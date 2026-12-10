@@ -61,3 +61,20 @@ The YarixOS frontend supplies local files, HTTP/HTTPS, keyboard navigation and h
 It sends each document to a fresh `/bin/links-render` process. The formatter emits UTF-8
 text and numbered destinations. Forms are display-only. Upstream menus, bookmarks,
 downloads, cookies and graphics mode are outside this port.
+
+## DOSBox Pure
+
+Both native guest images include DOSBox Pure 1.0-preview8. Open the DOSBox Pure
+desktop icon or run `dosbox` in Terminal. The prompt starts in the directory
+containing the DOS examples. Type `COLOR.COM` to display a red screen and press
+a key to turn it green. Press another key to return. In Files, double-click a
+DOS COM, EXE or BAT file to start it in its own window. From Terminal, use
+`dosbox /examples/dos/RUN.BAT`. This frontend supports keyboard, mouse and
+software VGA output. Audio output is currently silent.
+
+Build ARM64 with `cargo xtask build --release` and native x86-64 with
+`./build-x86.sh --native`. Both cross-compile the interpreter into a guest ELF.
+The build needs Clang and LLVM libc++ headers. Set `YARIX_LIBCXX_HEADERS` if
+they are outside the default SDK location. The vendored DOSBox Pure source
+archive comes from Codeberg revision `34362414999c5cf55e1481d93c3332d460df539d`
+with SHA-256 `04a2259a841531c2b8b8712bafc795da369005d960a90d12396f9fe8a3634c93`.

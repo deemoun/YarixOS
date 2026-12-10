@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>gfxbench — score software graphics</title>
+<h1>Benchmark software graphics</h1>
+<p>Open Terminal and run <code>gfxbench</code>. Both native platforms draw the same 320 by 240 pixel scene into memory using the desktop graphics library. No display handle is required.</p>
+<h2>Read the results</h2>
+<p>Opaque fills measure clearing and painting rectangles. Alpha blends mix translucent rectangles with existing pixels. Antialiased lines exercise edge coverage. Each number is the median of three timed samples in nanoseconds per pass. Smaller times are faster.</p>
+<p>The score is one second divided by the sum of the three median times. Higher scores mean more complete sets of drawing operations per second. Display refresh, GPU presentation and compositor latency are outside this measurement.</p>
+<h2>Compare runs</h2>
+<pre>gfxbench &gt; /data/graphics.txt
+cat /data/graphics.txt</pre>
+<p>Use the same benchmark version and release profile. Record the board or VM model and accelerator with each result. A TCG score includes CPU emulation overhead.</p>
+<p><a href="commands.html">Command reference</a></p>

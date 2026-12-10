@@ -175,6 +175,8 @@ impl Control {
     /// Signals to wait for incoming notices (and hang-up).
     pub const SIGNALS: u32 = signals::READABLE | signals::PEER_CLOSED;
 
+    pub fn into_handle(self) -> Handle { self.ch.into_handle() }
+
     pub fn channel(&self) -> &Channel {
         &self.ch
     }

@@ -21,6 +21,7 @@ int fputs(const char *, FILE *);
 char *fgets(char *, int, FILE *);
 int feof(FILE *);
 int ferror(FILE *);
+int vfprintf(FILE *, const char *, va_list);
 int fprintf(FILE *, const char *, ...);
 int printf(const char *, ...);
 int sprintf(char *, const char *, ...);

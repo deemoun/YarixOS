@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>curl — Fetch a URL</title>
+<h1>curl — Fetch a URL</h1>
+<h2>Syntax</h2><pre>curl [-o FILE | -O] [-L] [-I] [-i] [-s] [-v] [-f] [-X METHOD] [-H &#x27;Name: value&#x27;] [-d DATA] [-A AGENT] [--max-time SECS] [--connect-timeout SECS] URL</pre>
+<p>Fetch a URL. -L follows redirects, -I requests headers, -i includes headers, -s quiets output, -v reports details and -f fails on HTTP errors. -o names the output, -O uses the remote name. -X chooses method, -H adds a header, -d supplies data and -A sets the user agent. Timeouts are in seconds.</p>
+<h2>Try it</h2><pre>curl -I -L --max-time 10 https://example.org</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

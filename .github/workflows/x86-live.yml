@@ -6,7 +6,7 @@ on:
       target:
         description: Desktop or native kernel
         type: choice
-        default: desktop
+        default: native
         options: [desktop, native]
       format:
         description: Live media to build and test
@@ -32,7 +32,7 @@ jobs:
 
       - name: Install Rust target and UEFI emulator
         run: |
-          rustup target add x86_64-unknown-uefi
+          rustup target add x86_64-unknown-uefi x86_64-unknown-none
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf clang seabios libarchive-tools
 
@@ -40,7 +40,7 @@ jobs:
         env:
           FORMAT: ${{ inputs.format }}
         run: |
-          ./build-x86.sh $TARGET_FLAG "--$FORMAT"
+          ./build-x86.sh ${TARGET_FLAG:---standalone} "--$FORMAT"
           (cd "$MEDIA_DIR" && sha256sum -c *.sha256)
 
       - name: Boot ISO as CD-ROM and USB
@@ -64,8 +64,20 @@ jobs:
         if: inputs.format != 'iso'
         run: python3 xtask/tests/x86_live.py $TARGET_FLAG --no-build --bios --img
 
+      - name: Verify personal files across two boots
+        if: inputs.target == 'native' && inputs.format != 'img'
+        run: python3 xtask/tests/x86_persistence.py
+
+      - name: Package empty personal data disk
+        if: inputs.target == 'native'
+        run: |
+          python3 xtask/tests/x86_data.py "$RUNNER_TEMP/YarixOS-data.img"
+          gzip -nc "$RUNNER_TEMP/YarixOS-data.img" > "$MEDIA_DIR/YarixOS-data.img.gz"
+
       - uses: actions/upload-artifact@v4
         with:
           name: YarixOS-x86_64-${{ inputs.target }}-${{ inputs.format }}
-          path: ${{ env.MEDIA_DIR }}/YarixOS-x86_64.*
+          path: |
+            ${{ env.MEDIA_DIR }}/YarixOS-x86_64.*
+            ${{ env.MEDIA_DIR }}/YarixOS-data.img.gz
           if-no-files-found: error

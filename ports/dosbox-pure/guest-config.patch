@@ -1,0 +1,314 @@
+--- a/dosbox_pure_libretro.cpp
++++ b/dosbox_pure_libretro.cpp
+@@ -2515,8 +2515,10 @@
+ static void init_dosbox_load_dosboxconf(const std::string& cfg, Section*& ref_autoexec, bool force_puremenu, bool& skip_c_mount)
+ {
+ 	std::string line; Section* section = NULL; std::string::size_type loc;
+-	for (std::istringstream in(cfg); std::getline(in, line);)
+-	{
++	for (size_t pos = 0; pos < cfg.size();) {
++		size_t end = cfg.find('\n', pos);
++		line = cfg.substr(pos, end - pos);
++		pos = end == cfg.npos ? cfg.size() : end + 1;
+ 		trim(line);
+ 		switch (line.size() ? line[0] : 0)
+ 		{
+--- a/src/misc/setup.cpp
++++ b/src/misc/setup.cpp
+@@ -187,54 +187,36 @@
+ 	return retval;
+ }
+ 
+-bool Value::set_hex(std::string const& in) {
+-	istringstream input(in);
+-	input.flags(ios::hex);
+-	Bits result = INT_MIN;
+-	input >> result;
+-	if(result == INT_MIN) return false;
+-	_hex = result;
+-	return true;
+-}
+-
+-bool Value::set_int(string const &in) {
+-	istringstream input(in);
+-	Bits result = INT_MIN;
+-	input >> result;
+-	if(result == INT_MIN) return false;
+-	_int = result;
+-	return true;
+-}
+-bool Value::set_double(string const &in) {
+-	istringstream input(in);
+-#ifdef C_DBP_LIBRETRO // fix infinity compile warning with Clang
+-	double result = 0;
+-	input >> result;
+-	if(input.fail()) return false;
+-#else
+-	double result = std::numeric_limits<double>::infinity();
+-	input >> result;
+-	if(result == std::numeric_limits<double>::infinity()) return false;
+-#endif
+-	_double = result;
+-	return true;
+-}
+-
+-bool Value::set_bool(string const &in) {
+-	istringstream input(in);
+-	string result;
+-	input >> result;
+-	lowcase(result);
+-	_bool = true; // TODO
+-	if(!result.size()) return false;
+-
+-	if(result=="0" || result=="disabled" || result=="false" || result=="off") {
+-		_bool = false;
+-	} else if(result=="1" || result=="enabled" || result=="true" || result=="on") {
+-		_bool = true;
+-	} else return false;
+-
+-	return true;
++bool Value::set_hex(const string &in) {
++    char *end;
++    long v = strtol(in.c_str(), &end, 16);
++    if (end == in.c_str() || v < INT_MIN || v > UINT_MAX) return false;
++    _hex = (int)v;
++    return true;
++}
++bool Value::set_int(const string &in) {
++    char *end;
++    long v = strtol(in.c_str(), &end, 10);
++    if (end == in.c_str() || v < INT_MIN || v > INT_MAX) return false;
++    _int = (int)v;
++    return true;
++}
++bool Value::set_double(const string &in) {
++    char *end;
++    double v = strtod(in.c_str(), &end);
++    if (end == in.c_str()) return false;
++    _double = v;
++    return true;
++}
++bool Value::set_bool(const string &in) {
++    size_t start = in.find_first_not_of(" \t\r\n");
++    if (start == in.npos) return false;
++    string result = in.substr(start, in.find_first_of(" \t\r\n", start) - start);
++    lowcase(result);
++    if (result=="0" || result=="disabled" || result=="false" || result=="off") _bool=false;
++    else if (result=="1" || result=="enabled" || result=="true" || result=="on") _bool=true;
++    else return false;
++    return true;
+ }
+ 
+ void Value::set_string(string const & in) {
+@@ -243,32 +225,16 @@
+ }
+ 
+ string Value::ToString() const {
+-	ostringstream oss;
+-	switch(type) {
+-		case V_HEX:
+-			oss.flags(ios::hex);
+-			oss << _hex;
+-			break;
+-		case V_INT:
+-			oss << _int;
+-			break;
+-		case V_BOOL:
+-			oss << boolalpha << _bool;
+-			break;
+-		case V_STRING:
+-			oss << *_string;
+-			break;
+-		case V_DOUBLE:
+-			oss.precision(2);
+-			oss << fixed << _double;
+-			break;
+-		case V_NONE:
+-		case V_CURRENT:
+-		default:
+-			E_Exit("ToString messed up ?");
+-			break;
+-	}
+-	return oss.str();
++	char buf[384];
++    switch(type) {
++        case V_STRING: return *_string;
++        case V_BOOL: return _bool ? "true" : "false";
++        case V_HEX: snprintf(buf, sizeof(buf), "%x", (unsigned)(int)_hex); break;
++        case V_INT: snprintf(buf, sizeof(buf), "%d", _int); break;
++        case V_DOUBLE: snprintf(buf, sizeof(buf), "%.2f", _double); break;
++        default: E_Exit("Invalid configuration value type"); return "";
++    }
++    return buf;
+ }
+ 
+ bool Property::CheckValue(Value const& in, bool warn){
+--- a/src/hardware/gus.cpp
++++ b/src/hardware/gus.cpp
+@@ -875,12 +875,9 @@
+ 
+ 		// ULTRASND=Port,DMA1,DMA2,IRQ1,IRQ2
+ 		// [GUS port], [GUS DMA (recording)], [GUS DMA (playback)], [GUS IRQ (playback)], [GUS IRQ (MIDI)]
+-		ostringstream temp;
+-		temp << "SET ULTRASND=" << hex << setw(3) << portat << ","
+-		     << dec << (Bitu)myGUS.dma1 << "," << (Bitu)myGUS.dma2 << ","
+-		     << (Bitu)myGUS.irq1 << "," << (Bitu)myGUS.irq2 << ends;
+-		// Create autoexec.bat lines
+-		autoexecline[0].Install(temp.str());
++		char temp[96];
++		snprintf(temp, sizeof(temp), "SET ULTRASND=%03x,%u,%u,%u,%u", (unsigned)portat, (unsigned)myGUS.dma1, (unsigned)myGUS.dma2, (unsigned)myGUS.irq1, (unsigned)myGUS.irq2);
++		autoexecline[0].Install(temp);
+ 		autoexecline[1].Install(std::string("SET ULTRADIR=") + section->Get_string("ultradir"));
+ 	}
+ 
+--- a/src/hardware/sblaster.cpp
++++ b/src/hardware/sblaster.cpp
+@@ -1740,13 +1740,12 @@
+ 		else sb.chan->Enable(false);
+ 
+ 		// Create set blaster line
+-		ostringstream temp;
+-		temp << "SET BLASTER=A" << setw(3)<< hex << sb.hw.base
+-		     << " I" << dec << (Bitu)sb.hw.irq << " D" << (Bitu)sb.hw.dma8;
+-		if (sb.type==SBT_16) temp << " H" << (Bitu)sb.hw.dma16;
+-		temp << " T" << static_cast<unsigned int>(sb.type) << ends;
+-
+-		autoexecline.Install(temp.str());
++		char temp[96];
++		snprintf(temp, sizeof(temp), "SET BLASTER=A%03x I%u D%u", (unsigned)sb.hw.base, (unsigned)sb.hw.irq, (unsigned)sb.hw.dma8);
++		size_t used = strlen(temp);
++		if (sb.type == SBT_16) snprintf(temp + used, sizeof(temp) - used, " H%u T%u", (unsigned)sb.hw.dma16, (unsigned)sb.type);
++		else snprintf(temp + used, sizeof(temp) - used, " T%u", (unsigned)sb.type);
++		autoexecline.Install(temp);
+ 
+ 		/* Soundblaster midi interface */
+ 		if (!MIDI_Available()) sb.midi = false;
+--- a/src/dos/cdrom.h
++++ b/src/dos/cdrom.h
+@@ -276,9 +276,9 @@
+ 	// cue sheet processing
+ 	bool	LoadCueSheet(char *cuefile);
+ 	bool	GetRealFileName(std::string& filename, std::string& pathname);
+-	bool	GetCueKeyword(std::string &keyword, std::istream &in);
+-	bool	GetCueFrame(int &frames, std::istream &in);
+-	bool	GetCueString(std::string &str, std::istream &in);
++	bool	GetCueKeyword(std::string &keyword, const char *&in);
++	bool	GetCueFrame(int &frames, const char *&in);
++	bool	GetCueString(std::string &str, const char *&in);
+ 	bool	AddTrack(Track &curr, int &shift, int prestart, int &totalPregap, int currPregap);
+ #ifdef C_DBP_SUPPORT_CDROM_CHD_IMAGE
+ 	bool	LoadChdFile(char *filename);
+--- a/src/dos/cdrom_image.cpp
++++ b/src/dos/cdrom_image.cpp
+@@ -810,8 +810,7 @@
+ #ifdef C_DBP_SUPPORT_CDROM_MOUNT_DOSFILE
+ 	std::string dosfilebuf;
+ 	if (!ReadAndClose(FindAndOpenDosFile(cuefile), dosfilebuf)) return false;
+-	istringstream inString(dosfilebuf);
+-	istream& in = (istream&)inString;
++	size_t cursor = 0;
+ #else
+ 	char tmp[MAX_FILENAME_LENGTH];	// dirname can change its argument
+ 	safe_strncpy(tmp, cuefile, MAX_FILENAME_LENGTH);
+@@ -819,16 +818,14 @@
+ 	ifstream in;
+ 	in.open(cuefile, ios::in);
+ #endif
+-	if (in.fail()) return false;
+-	
+-	while(!in.eof()) {
+-		// get next line
+-		char buf[MAX_LINE_LENGTH];
+-		in.getline(buf, MAX_LINE_LENGTH);
+-		if (in.fail() && !in.eof()) return false;  // probably a binary file
+-		istringstream line(buf);
+-		
+-		string command;
++	while (cursor < dosfilebuf.size()) {
++        size_t end = dosfilebuf.find('\n', cursor);
++        size_t length = (end == dosfilebuf.npos ? dosfilebuf.size() : end) - cursor;
++        if (length >= MAX_LINE_LENGTH) return false;
++        string storage = dosfilebuf.substr(cursor, length);
++        cursor += length + 1;
++        const char *line = storage.c_str();
++        string command;
+ 		GetCueKeyword(command, line);
+ 		
+ 		if (command == "TRACK") {
+@@ -840,7 +837,7 @@
+ 			currPregap = 0;
+ 			prestart = -1; //DBP: Fixed multi-file BIN with pregaps
+ 	
+-			line >> track.number;
++			track.number = strtol(line, (char**)&line, 10);
+ 			string type;
+ 			GetCueKeyword(type, line);
+ 			
+@@ -876,7 +873,7 @@
+ 		}
+ 		else if (command == "INDEX") {
+ 			int index;
+-			line >> index;
++			index = strtol(line, (char**)&line, 10);
+ 			int frame;
+ 			success = GetCueFrame(frame, line);
+ 			
+@@ -1088,41 +1085,36 @@
+ }
+ #endif
+ 
+-bool CDROM_Interface_Image::GetCueKeyword(string &keyword, istream &in)
+-{
+-	in >> keyword;
++bool CDROM_Interface_Image::GetCueKeyword(string &keyword, const char *&in)
++{
++	if (!GetCueString(keyword, in)) return false;
+ 	for(Bitu i = 0; i < keyword.size(); i++) keyword[i] = toupper(keyword[i]);
+ 	
+ 	return true;
+ }
+ 
+-bool CDROM_Interface_Image::GetCueFrame(int &frames, istream &in)
++bool CDROM_Interface_Image::GetCueFrame(int &frames, const char *&in)
+ {
+ 	string msf;
+-	in >> msf;
++	if (!GetCueString(msf, in)) return false;
+ 	int min, sec, fr;
+ 	bool success = sscanf(msf.c_str(), "%d:%d:%d", &min, &sec, &fr) == 3;
+-	frames = MSF_TO_FRAMES(min, sec, fr);
++	if (success) frames = MSF_TO_FRAMES(min, sec, fr);
+ 	
+ 	return success;
+ }
+ 
+-bool CDROM_Interface_Image::GetCueString(string &str, istream &in)
+-{
+-	int pos = (int)in.tellg();
+-	in >> str;
+-	if (str[0] == '\"') {
+-		if (str[str.size() - 1] == '\"') {
+-			str.assign(str, 1, str.size() - 2);
+-		} else {
+-			in.seekg(pos, ios::beg);
+-			char buffer[MAX_FILENAME_LENGTH];
+-			in.getline(buffer, MAX_FILENAME_LENGTH, '\"');	// skip
+-			in.getline(buffer, MAX_FILENAME_LENGTH, '\"');
+-			str = buffer;
+-		}
+-	}
+-	return true;
++bool CDROM_Interface_Image::GetCueString(string &str, const char *&in)
++{
++    in += strspn(in, " \t\r\n");
++    if (!*in) { str.clear(); return false; }
++    bool quoted = *in == '"';
++    if (quoted) ++in;
++    size_t n = strcspn(in, quoted ? "\"" : " \t\r\n");
++    str.assign(in, n);
++    in += n;
++    if (quoted && *in++ != '"') return false;
++    return true;
+ }
+ 
+ void CDROM_Interface_Image::ClearTracks()

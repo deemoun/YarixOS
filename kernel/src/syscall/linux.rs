@@ -1,0 +1,902 @@
+//! Linux AArch64 syscall numbers form a separate ABI from native syscalls.
+use crate::{
+    fs,
+    object::{Error, KResult, vmo::Vmo},
+    proc::{
+        self,
+        usercopy::{copy_from_user, copy_to_user},
+    },
+};
+use vibe_abi::{limits, rights, sys};
+
+const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-yarix");
+const HOSTNAME: &str = "yarix";
+
+/// Snapshot on open so short reads see consistent counters, and reopening refreshes them.
+struct ProcSnapshot(alloc::string::String);
+
+impl fs::Node for ProcSnapshot {
+    fn kind(&self) -> u32 {
+        vibe_abi::fs::KIND_FILE
+    }
+
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> KResult<usize> {
+        let data = self.0.as_bytes().get(offset as usize..).unwrap_or_default();
+        let count = data.len().min(buf.len());
+        buf[..count].copy_from_slice(&data[..count]);
+        Ok(count)
+    }
+}
+
+fn proc_snapshot(path: &str) -> Option<alloc::sync::Arc<fs::File>> {
+    use crate::mm::{self, PAGE_SIZE};
+    const PAGE_KIB: usize = PAGE_SIZE / 1024;
+    let text = match path {
+        "/proc/sys/kernel/osrelease" => alloc::format!("{RELEASE}\n"),
+        "/proc/sys/kernel/hostname" => alloc::format!("{HOSTNAME}\n"),
+        "/proc/meminfo" => {
+            let frames = mm::frame::stats();
+            let total = frames.managed_pages * PAGE_KIB;
+            let free = frames.free_pages * PAGE_KIB;
+            // No swap or Linux-style reclaimable buffer/page cache.
+            alloc::format!(
+                "MemTotal: {total} kB\nMemFree: {free} kB\nMemAvailable: {free} kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+            )
+        }
+        "/proc/self/status" => {
+            let rss = proc::current().vm.resident_pages() * PAGE_KIB;
+            alloc::format!("VmRSS: {rss} kB\n")
+        }
+        _ => return None,
+    };
+    Some(fs::File::new(alloc::sync::Arc::new(ProcSnapshot(text))))
+}
+
+fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
+    let mut bytes = alloc::vec::Vec::new();
+    for i in 0..limits::PATH_MAX {
+        let mut byte = [0];
+        copy_from_user(
+            &mut byte,
+            (ptr as usize).checked_add(i).ok_or(Error::FAULT)?,
+        )?;
+        if byte[0] == 0 {
+            let s = core::str::from_utf8(&bytes).map_err(|_| Error::INVALID)?;
+            if s.is_empty() {
+                return Err(Error::NOT_FOUND);
+            }
+            if s.starts_with('/') {
+                return Ok(s.into());
+            }
+            if at as i32 != -100 {
+                let h = u32::try_from(at.checked_sub(3).ok_or(Error::BAD_HANDLE)?)
+                    .map_err(|_| Error::BAD_HANDLE)?;
+                let f = proc::current().get::<fs::File>(h, 0)?;
+                if f.node().kind() != vibe_abi::fs::KIND_DIR {
+                    return Err(Error::NOT_DIR);
+                }
+                return Ok(alloc::format!(
+                    "{}/{s}",
+                    f.opened_path.trim_end_matches('/')
+                ));
+            }
+            return Ok(alloc::format!(
+                "{}/{s}",
+                proc::current()
+                    .linux
+                    .as_ref()
+                    .unwrap()
+                    .cwd
+                    .lock()
+                    .trim_end_matches('/')
+            ));
+        }
+        bytes.push(byte[0]);
+    }
+    Err(Error::NAME_TOO_LONG)
+}
+fn convert(e: Error) -> i64 {
+    match e {
+        Error::BAD_HANDLE => -9,
+        Error::NOT_FOUND => -2,
+        Error::FAULT => -14,
+        Error::ACCESS => -13,
+        Error::NO_MEMORY => -12,
+        Error::SHOULD_WAIT => -11,
+        Error::PEER_CLOSED => -32,
+        Error::NOT_DIR => -20,
+        Error::READ_ONLY => -30,
+        Error::ALREADY_EXISTS => -17,
+        Error::IS_DIR => -21,
+        Error::TIMED_OUT => -110,
+        Error::NO_SPACE => -28,
+        Error::UNSUPPORTED => -38,
+        Error::WRONG_TYPE => -25,
+        _ => -22,
+    }
+}
+pub fn call(n: u64, a: [u64; 6], fds: [u32; 3]) -> i64 {
+    let result = dispatch(n, a, fds);
+    if crate::bootargs::has("linux-trace") {
+        crate::warn!(
+            "linux {}({:#x},{:#x},{:#x}) -> {:?}",
+            n,
+            a[0],
+            a[1],
+            a[2],
+            result
+        );
+    }
+    result.map(|v| v as i64).unwrap_or_else(convert)
+}
+pub fn clone_thread(tf: &crate::arch::TrapFrame, a: [u64; 6]) -> i64 {
+    // glibc pthread clone shares VM, files, signal handlers and the thread group.
+    if a[0] & 0x10f00 != 0x10f00 || a[0] & 0xff != 0 || a[1] == 0 || a[1] % 16 != 0 {
+        return -38;
+    }
+    let mut frame = *tf;
+    frame.x[0] = 0;
+    frame.sp_el0 = a[1];
+    proc::current()
+        .create_with_frame(
+            frame,
+            a[3],
+            if a[0] & 0x200000 != 0 { a[4] } else { 0 },
+            if a[0] & 0x100000 != 0 { a[2] } else { 0 },
+            None,
+        )
+        .map(|t| t.tid() as i64)
+        .unwrap_or_else(convert)
+}
+fn dispatch(n: u64, a: [u64; 6], fds: [u32; 3]) -> KResult<u64> {
+    let p = proc::current();
+    let state = p.linux.as_ref().ok_or(Error::BAD_STATE)?;
+    let handle = |fd: u64| -> KResult<u32> {
+        if fd < 3 {
+            return fds
+                .get(fd as usize)
+                .copied()
+                .filter(|&v| v != 0)
+                .ok_or(Error::BAD_HANDLE);
+        }
+        u32::try_from(fd - 3).map_err(|_| Error::BAD_HANDLE)
+    };
+    let transfer = |write: bool, fd: u64, ptr: u64, len: u64| -> KResult<u64> {
+        let h = handle(fd)?;
+        let len = len.min(limits::MSG_BYTES_MAX as u64);
+        let a = [h as u64, ptr, len, 0, 0, 0];
+        loop {
+            let result = match super::handlers::call(
+                if write {
+                    sys::FILE_WRITE
+                } else {
+                    sys::FILE_READ
+                },
+                &a,
+            ) {
+                Err(Error::WRONG_TYPE) if write => {
+                    super::handlers::call(sys::CHANNEL_WRITE, &a).map(|_| len)
+                }
+                r => r,
+            };
+            if result != Err(Error::SHOULD_WAIT) || state.nonblock.lock().contains(&fd) {
+                return result;
+            }
+            let e = p.handle(h)?;
+            e.require(rights::WAIT)?;
+            let signals = e.obj.signals().ok_or(Error::WRONG_TYPE)?;
+            let mask = if write {
+                vibe_abi::signals::WRITABLE
+            } else {
+                vibe_abi::signals::READABLE
+            };
+            if !matches!(
+                crate::object::signal::wait(
+                    &[(signals, mask | vibe_abi::signals::PEER_CLOSED)],
+                    None,
+                    proc::current_should_stop
+                ),
+                crate::object::signal::WaitOutcome::Satisfied
+            ) {
+                return Err(Error::CANCELED);
+            }
+        }
+    };
+    match n {
+        17 => {
+            let cwd = state.cwd.lock().clone();
+            let mut bytes = if cwd.is_empty() {
+                b"/".to_vec()
+            } else {
+                cwd.into_bytes()
+            };
+            bytes.push(0);
+            if bytes.len() as u64 > a[1] {
+                return Err(Error::OUT_OF_RANGE);
+            }
+            copy_to_user(a[0] as usize, &bytes)?;
+            Ok(bytes.len() as u64)
+        }
+        43 => {
+            let stat = fs::ops::statfs(&path(-100i64 as u64, a[0])?)?;
+            let mut b = [0u8; 120];
+            for (i, word) in [
+                0,
+                stat.block_size as u64,
+                stat.total_blocks,
+                stat.free_blocks,
+                stat.avail_blocks,
+                0,
+                0,
+                stat.fs_id,
+                limits::NAME_MAX as u64,
+                stat.block_size as u64,
+                stat.flags as u64,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                b[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            copy_to_user(a[1] as usize, &b).map(|_| 0)
+        }
+        49 => {
+            let next = path(-100i64 as u64, a[0])?;
+            if fs::ops::stat(&next)?.kind != vibe_abi::fs::KIND_DIR {
+                return Err(Error::NOT_DIR);
+            }
+            *state.cwd.lock() = next;
+            Ok(0)
+        }
+        29 => {
+            let e = p.handle(handle(a[0])?)?;
+            if !(crate::object::downcast_ref::<crate::object::channel::Channel>(&e.obj)
+                .is_some_and(|c| c.is_terminal())
+                || crate::object::downcast_ref::<fs::console::Console>(&e.obj).is_some())
+            {
+                return Err(Error::WRONG_TYPE);
+            }
+            match a[1] {
+                0x5401 => {
+                    let attrs = *state.termios.lock();
+                    copy_to_user(a[2] as usize, &attrs)?;
+                }
+                0x5402..=0x5404 => {
+                    let mut attrs = [0; 36];
+                    copy_from_user(&mut attrs, a[2] as usize)?;
+                    *state.termios.lock() = attrs;
+                }
+                0x5413 => {
+                    let ctl = state.tty.lock().0;
+                    if let Ok(ch) = p.get::<crate::object::channel::Channel>(ctl, rights::READ) {
+                        for _ in 0..64 {
+                            let Ok(msg) = ch.read_if(|_, _| Ok(())) else {
+                                break;
+                            };
+                            if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = msg.data.as_slice() {
+                                state.tty.lock().1 = [*r0, *r1, *c0, *c1, *w0, *w1, *h0, *h1];
+                            }
+                        }
+                    }
+                    let size = state.tty.lock().1;
+                    copy_to_user(a[2] as usize, &size)?;
+                }
+                _ => return Err(Error::WRONG_TYPE),
+            }
+            Ok(0)
+        }
+        135 => {
+            let t = proc::current_thread().ok_or(Error::BAD_STATE)?;
+            let old = t.linux_mask.load(core::sync::atomic::Ordering::Relaxed);
+            if a[1] != 0 {
+                let mut b = [0; 8];
+                copy_from_user(&mut b, a[1] as usize)?;
+                let bits = u64::from_le_bytes(b);
+                t.linux_mask.store(
+                    match a[0] {
+                        0 => old | bits,
+                        1 => old & !bits,
+                        2 => bits,
+                        _ => return Err(Error::INVALID),
+                    },
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            if a[2] != 0 {
+                copy_to_user(a[2] as usize, &old.to_le_bytes())?;
+            }
+            Ok(0)
+        }
+        98 => match a[1] & 127 {
+            1 => super::handlers::call(sys::FUTEX_WAKE, &[a[0], a[2], 0, 0, 0, 0]),
+            0 | 9 if a[3] == 0 => {
+                super::handlers::call(sys::FUTEX_WAIT, &[a[0], a[2], u64::MAX, 0, 0, 0])
+            }
+            _ => Err(Error::UNSUPPORTED),
+        },
+        20 => {
+            let mut sets = state.epolls.lock();
+            let id = (1000..1064)
+                .find(|n| !sets.contains_key(n))
+                .ok_or(Error::LIMIT)?;
+            sets.insert(id, Default::default());
+            Ok(id)
+        }
+        21 => {
+            let mut data = [0; 16];
+            if a[1] != 2 {
+                copy_from_user(&mut data, a[3] as usize)?;
+            }
+            p.handle(handle(a[2])?)?;
+            let mut sets = state.epolls.lock();
+            let set = sets.get_mut(&a[0]).ok_or(Error::BAD_HANDLE)?;
+            match a[1] {
+                1 | 3 => {
+                    if set.len() >= 64 {
+                        return Err(Error::LIMIT);
+                    }
+                    set.insert(
+                        a[2],
+                        (
+                            u32::from_le_bytes(data[..4].try_into().unwrap()),
+                            u64::from_le_bytes(data[8..].try_into().unwrap()),
+                        ),
+                    );
+                }
+                2 => {
+                    set.remove(&a[2]).ok_or(Error::NOT_FOUND)?;
+                }
+                _ => return Err(Error::INVALID),
+            }
+            Ok(0)
+        }
+        22 => {
+            if a[2] == 0 || a[2] > i32::MAX as u64 {
+                return Err(Error::INVALID);
+            }
+            let set = state
+                .epolls
+                .lock()
+                .get(&a[0])
+                .cloned()
+                .ok_or(Error::BAD_HANDLE)?;
+            let objects = set
+                .iter()
+                .filter_map(|(fd, (mask, token))| {
+                    p.handle(handle(*fd).ok()?)
+                        .ok()
+                        .map(|e| (e.obj.clone(), *mask, *token))
+                })
+                .collect::<alloc::vec::Vec<_>>();
+            let mut pairs = alloc::vec::Vec::new();
+            for (o, m, _) in &objects {
+                if let Some(s) = o.signals() {
+                    pairs.push((
+                        s,
+                        (if m & 1 != 0 { 1 } else { 0 }) | (if m & 4 != 0 { 2 } else { 0 }) | 4,
+                    ));
+                }
+            }
+            let timeout = a[3] as i32;
+            let deadline = if timeout < 0 {
+                None
+            } else {
+                Some(crate::time::Instant::from_nanos(
+                    crate::time::now_ns().saturating_add(timeout as u64 * 1_000_000),
+                ))
+            };
+            loop {
+                let mut count = 0;
+                for (o, m, t) in &objects {
+                    let v = o.signals().map_or(3, |s| s.get());
+                    let events = (if v & 1 != 0 { m & 1 } else { 0 })
+                        | (if v & 2 != 0 { m & 4 } else { 0 })
+                        | (if v & 4 != 0 { 16 } else { 0 });
+                    if events != 0 {
+                        let mut b = [0; 16];
+                        b[..4].copy_from_slice(&events.to_le_bytes());
+                        b[8..].copy_from_slice(&t.to_le_bytes());
+                        copy_to_user(
+                            a[1].checked_add(count * 16).ok_or(Error::FAULT)? as usize,
+                            &b,
+                        )?;
+                        count += 1;
+                        if count == a[2] {
+                            break;
+                        }
+                    }
+                }
+                if count != 0 || deadline.is_some_and(|d| d <= crate::time::Instant::now()) {
+                    return Ok(count);
+                }
+                if matches!(
+                    crate::object::signal::wait(&pairs, deadline, proc::current_should_stop),
+                    crate::object::signal::WaitOutcome::Canceled
+                ) {
+                    return Err(Error::CANCELED);
+                }
+            }
+        }
+        25 => {
+            p.handle(handle(a[0])?)?;
+            match a[1] {
+                1 => Ok(0),
+                2 => Ok(0),
+                3 => Ok(if state.nonblock.lock().contains(&a[0]) {
+                    2048
+                } else {
+                    0
+                }),
+                4 => {
+                    let mut s = state.nonblock.lock();
+                    if a[2] & 2048 != 0 {
+                        s.insert(a[0]);
+                    } else {
+                        s.remove(&a[0]);
+                    }
+                    Ok(0)
+                }
+                _ => Err(Error::UNSUPPORTED),
+            }
+        }
+        199 if a[0] == 1 && (a[1] & 15 == 1 || a[1] & 15 == 2) && a[2] == 0 => {
+            let (l, r) = crate::object::channel::Channel::with_terminal(false);
+            let rights = rights::BASIC | rights::READ | rights::WRITE;
+            let l = p.add_handle(l, rights)?;
+            let r = match p.add_handle(r, rights) {
+                Ok(h) => h,
+                Err(e) => {
+                    p.close_handle(l)?;
+                    return Err(e);
+                }
+            };
+            let mut bytes = [0; 8];
+            bytes[..4].copy_from_slice(&(l + 3).to_le_bytes());
+            bytes[4..].copy_from_slice(&(r + 3).to_le_bytes());
+            if let Err(e) = copy_to_user(a[3] as usize, &bytes) {
+                p.close_handle(l)?;
+                p.close_handle(r)?;
+                return Err(e);
+            }
+            if a[1] & 2048 != 0 {
+                state
+                    .nonblock
+                    .lock()
+                    .extend([(l + 3) as u64, (r + 3) as u64]);
+            }
+            Ok(0)
+        }
+        73 => {
+            if a[1] > 256 {
+                return Err(Error::INVALID);
+            }
+            let mut arr = alloc::vec![0u8;a[1] as usize*8];
+            copy_from_user(&mut arr, a[0] as usize)?;
+            let mut objects = alloc::vec::Vec::new();
+            for e in arr.chunks_exact_mut(8) {
+                let fd = i32::from_le_bytes(e[..4].try_into().unwrap());
+                let obj = if fd < 0 {
+                    None
+                } else {
+                    handle(fd as u64)
+                        .and_then(|h| p.handle(h))
+                        .ok()
+                        .map(|h| h.obj.clone())
+                };
+                objects.push(obj);
+            }
+            let mut pairs = alloc::vec::Vec::new();
+            for (e, obj) in arr.chunks_exact(8).zip(&objects) {
+                if let Some(s) = obj.as_ref().and_then(|o| o.signals()) {
+                    let events = i16::from_le_bytes([e[4], e[5]]);
+                    let mask = (if events & 1 != 0 {
+                        vibe_abi::signals::READABLE
+                    } else {
+                        0
+                    }) | (if events & 4 != 0 {
+                        vibe_abi::signals::WRITABLE
+                    } else {
+                        0
+                    }) | vibe_abi::signals::PEER_CLOSED;
+                    pairs.push((s, mask));
+                }
+            }
+            let deadline = if a[2] == 0 {
+                None
+            } else {
+                let mut t = [0; 16];
+                copy_from_user(&mut t, a[2] as usize)?;
+                let sec = i64::from_le_bytes(t[..8].try_into().unwrap());
+                let ns = i64::from_le_bytes(t[8..].try_into().unwrap());
+                if sec < 0 || !(0..1_000_000_000).contains(&ns) {
+                    return Err(Error::INVALID);
+                }
+                Some(crate::time::Instant::from_nanos(
+                    crate::time::Instant::now()
+                        .as_nanos()
+                        .saturating_add((sec as u64).saturating_mul(1_000_000_000))
+                        .saturating_add(ns as u64),
+                ))
+            };
+            loop {
+                let mut ready = 0;
+                for (e, obj) in arr.chunks_exact_mut(8).zip(&objects) {
+                    let fd = i32::from_le_bytes(e[..4].try_into().unwrap());
+                    let events = i16::from_le_bytes([e[4], e[5]]);
+                    let r = if fd < 0 {
+                        0
+                    } else if let Some(o) = obj {
+                        if let Some(s) = o.signals() {
+                            let v = s.get();
+                            (if v & vibe_abi::signals::READABLE != 0 {
+                                events & 1
+                            } else {
+                                0
+                            }) | (if v & vibe_abi::signals::WRITABLE != 0 {
+                                events & 4
+                            } else {
+                                0
+                            }) | (if v & vibe_abi::signals::PEER_CLOSED != 0 {
+                                16
+                            } else {
+                                0
+                            })
+                        } else {
+                            events & 5
+                        }
+                    } else {
+                        32
+                    };
+                    e[6..].copy_from_slice(&r.to_le_bytes());
+                    if r != 0 {
+                        ready += 1;
+                    }
+                }
+                if ready != 0 || deadline.is_some_and(|d| d <= crate::time::Instant::now()) {
+                    copy_to_user(a[0] as usize, &arr)?;
+                    return Ok(ready);
+                }
+                if matches!(
+                    crate::object::signal::wait(&pairs, deadline, proc::current_should_stop),
+                    crate::object::signal::WaitOutcome::Canceled
+                ) {
+                    return Err(Error::CANCELED);
+                }
+            }
+        }
+        134 => {
+            if !(1..=64).contains(&a[0]) || a[3] != 8 {
+                return Err(Error::INVALID);
+            }
+            let mut action = [0; 32];
+            if a[1] != 0 {
+                copy_from_user(&mut action, a[1] as usize)?;
+            }
+            let old = state.signals.lock().get(&a[0]).copied().unwrap_or([0; 32]);
+            if a[2] != 0 {
+                copy_to_user(a[2] as usize, &old)?;
+            }
+            if a[1] != 0 {
+                state.signals.lock().insert(a[0], action);
+            }
+            Ok(0)
+        }
+        261 if a[0] == 0 && a[1] == 3 && a[2] == 0 => {
+            let mut buf = [0xff; 16];
+            buf[..8].copy_from_slice(&(limits::MAIN_STACK_SIZE as u64).to_le_bytes());
+            if a[3] != 0 {
+                copy_to_user(a[3] as usize, &buf)?;
+            }
+            Ok(0)
+        }
+        113 => {
+            let ns = match a[0] {
+                0 => crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?,
+                1 | 4 | 6 | 7 => crate::time::Instant::now().as_nanos(),
+                _ => return Err(Error::INVALID),
+            };
+            let mut buf = [0; 16];
+            buf[..8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
+            buf[8..].copy_from_slice(&(ns % 1_000_000_000).to_le_bytes());
+            copy_to_user(a[1] as usize, &buf).map(|_| 0)
+        }
+        34 => fs::ops::mkdir(&path(a[0], a[1])?).map(|_| 0),
+        35 => {
+            let path = path(a[0], a[1])?;
+            match a[2] {
+                0 => fs::ops::unlink(&path),
+                512 => fs::ops::rmdir(&path),
+                _ => Err(Error::INVALID),
+            }
+            .map(|_| 0)
+        }
+        38 | 276 if n == 38 || a[4] == 0 => {
+            fs::ops::rename(&path(a[0], a[1])?, &path(a[2], a[3])?).map(|_| 0)
+        }
+        46 => p
+            .get::<fs::File>(handle(a[0])?, rights::WRITE)?
+            .node()
+            .truncate(a[1])
+            .map(|_| 0),
+        62 => p
+            .get::<fs::File>(handle(a[0])?, 0)?
+            .seek(a[1] as i64, a[2] as u32),
+        82 | 83 => {
+            p.get::<fs::File>(handle(a[0])?, 0)?;
+            fs::sync_all().map(|_| 0)
+        }
+        56 => {
+            let path = path(a[0], a[1])?;
+            use vibe_abi::fs as vf;
+            let mut flags = match a[2] & 3 {
+                0 => vf::READ,
+                1 => vf::WRITE,
+                2 => vf::READ | vf::WRITE,
+                _ => return Err(Error::INVALID),
+            };
+            for (linux, native) in [
+                (64, vf::CREATE),
+                (128, vf::EXCL),
+                (512, vf::TRUNC),
+                (1024, vf::APPEND),
+                (0x4000, vf::DIRECTORY),
+            ] {
+                if a[2] & linux != 0 {
+                    flags |= native;
+                }
+            }
+            if let Some(file) = proc_snapshot(&path) {
+                if flags & vf::DIRECTORY != 0 {
+                    return Err(Error::NOT_DIR);
+                }
+                if flags & (vf::WRITE | vf::TRUNC) != 0 {
+                    return Err(Error::READ_ONLY);
+                }
+                if flags & (vf::CREATE | vf::EXCL) == vf::CREATE | vf::EXCL {
+                    return Err(Error::ALREADY_EXISTS);
+                }
+                return Ok(p.add_handle(file, rights::BASIC | rights::READ)? as u64 + 3);
+            }
+            let (file, r) = fs::ops::open(&path, flags)?;
+            Ok(p.add_handle(file, r)? as u64 + 3)
+        }
+        57 if a[0] >= 3 => {
+            if state.epolls.lock().remove(&a[0]).is_some() {
+                return Ok(0);
+            }
+            p.close_handle(handle(a[0])?)?;
+            state.nonblock.lock().remove(&a[0]);
+            for ep in state.epolls.lock().values_mut() {
+                ep.remove(&a[0]);
+            }
+            Ok(0)
+        }
+        63 | 64 => transfer(n == 64, a[0], a[1], a[2]),
+        66 => {
+            if a[2] > 1024 {
+                return Err(Error::INVALID);
+            }
+            let mut total = 0;
+            for i in 0..a[2] {
+                let mut v = [0; 16];
+                copy_from_user(
+                    &mut v,
+                    a[1].checked_add(i * 16).ok_or(Error::FAULT)? as usize,
+                )?;
+                let len = u64::from_le_bytes(v[8..].try_into().unwrap());
+                let bytes = transfer(
+                    true,
+                    a[0],
+                    u64::from_le_bytes(v[..8].try_into().unwrap()),
+                    len,
+                )?;
+                total += bytes;
+                if bytes < len {
+                    break;
+                }
+            }
+            Ok(total)
+        }
+        78 => {
+            let name = path(a[0], a[1])?;
+            let fd = name
+                .strip_prefix("/proc/self/fd/")
+                .ok_or(Error::INVALID)?
+                .parse::<u64>()
+                .map_err(|_| Error::NOT_FOUND)?;
+            if a[3] == 0 {
+                return Err(Error::INVALID);
+            }
+            let e = p.handle(handle(fd)?).map_err(|_| Error::NOT_FOUND)?;
+            let target = if let Some(file) = crate::object::downcast_ref::<fs::File>(&e.obj) {
+                file.opened_path.clone()
+            } else if crate::object::downcast_ref::<fs::console::Console>(&e.obj).is_some() {
+                "/dev/console".into()
+            } else if let Some(ch) =
+                crate::object::downcast_ref::<crate::object::channel::Channel>(&e.obj)
+            {
+                if ch.is_terminal() {
+                    "/dev/tty".into()
+                } else {
+                    alloc::format!("pipe:[{}]", e.obj.koid())
+                }
+            } else {
+                return Err(Error::INVALID);
+            };
+            if target.is_empty() {
+                return Err(Error::NOT_FOUND);
+            }
+            let len = target.len().min(a[3] as usize);
+            copy_to_user(a[2] as usize, &target.as_bytes()[..len])?;
+            Ok(len as u64)
+        }
+        160 => {
+            // Linux utsname has six consecutive 65-byte NUL-terminated fields.
+            let mut buf = [0u8; 390];
+            for (slot, value) in buf
+                .chunks_exact_mut(65)
+                .zip(["Linux", HOSTNAME, RELEASE, "YarixOS", "aarch64", "(none)"])
+            {
+                let count = value.len().min(64);
+                slot[..count].copy_from_slice(&value.as_bytes()[..count]);
+            }
+            copy_to_user(a[0] as usize, &buf).map(|_| 0)
+        }
+        179 => {
+            // Linux LP64 sysinfo. Memory counts are pages, scaled by mem_unit.
+            let frames = crate::mm::frame::stats();
+            let mut buf = [0u8; 112];
+            buf[..8].copy_from_slice(&(crate::time::now_ns() / 1_000_000_000).to_le_bytes());
+            buf[32..40].copy_from_slice(&(frames.managed_pages as u64).to_le_bytes());
+            buf[40..48].copy_from_slice(&(frames.free_pages as u64).to_le_bytes());
+            let processes = crate::proc::live_processes().min(u16::MAX as usize) as u16;
+            buf[80..82].copy_from_slice(&processes.to_le_bytes());
+            buf[104..108].copy_from_slice(&(crate::mm::PAGE_SIZE as u32).to_le_bytes());
+            copy_to_user(a[0] as usize, &buf).map(|_| 0)
+        }
+        79 | 80 => {
+            let stat = if n == 79 {
+                let name = path(a[0], a[1])?;
+                match proc_snapshot(&name) {
+                    Some(file) => file.stat()?,
+                    None => fs::ops::stat(&name)?,
+                }
+            } else {
+                p.get::<fs::File>(handle(a[0])?, 0)?.stat()?
+            };
+            let mut buf = [0u8; 128];
+            buf[8..16].copy_from_slice(&stat.ino.to_le_bytes());
+            let mode = stat.mode
+                | if stat.kind == vibe_abi::fs::KIND_DIR {
+                    0o040000
+                } else {
+                    0o100000
+                };
+            buf[16..20].copy_from_slice(&mode.to_le_bytes());
+            buf[20..24].copy_from_slice(&stat.nlink.to_le_bytes());
+            buf[48..56].copy_from_slice(&stat.size.to_le_bytes());
+            buf[56..60].copy_from_slice(&4096u32.to_le_bytes());
+            buf[64..72].copy_from_slice(&stat.alloc_bytes.div_ceil(512).to_le_bytes());
+            buf[88..96].copy_from_slice(&(stat.mtime / 1_000_000_000).to_le_bytes());
+            copy_to_user(a[if n == 79 { 2 } else { 1 }] as usize, &buf).map(|_| 0)
+        }
+        61 => {
+            let f = p.get::<fs::File>(handle(a[0])?, rights::READ)?;
+            let mut out = alloc::vec::Vec::new();
+            let max = (a[2] as usize).min(32768);
+            while out.len() + 280 <= max {
+                let mut e = [vibe_abi::DirEntry::empty()];
+                if f.readdir(&mut e)? == 0 {
+                    break;
+                }
+                let e = &e[0];
+                let len = (20 + e.name_len as usize).next_multiple_of(8);
+                let off = out.len();
+                out.resize(off + len, 0);
+                out[off..off + 8].copy_from_slice(&1u64.to_le_bytes());
+                out[off + 16..off + 18].copy_from_slice(&(len as u16).to_le_bytes());
+                out[off + 18] = if e.kind == vibe_abi::fs::KIND_DIR {
+                    4
+                } else {
+                    8
+                };
+                out[off + 19..off + 19 + e.name_len as usize]
+                    .copy_from_slice(&e.name[..e.name_len as usize]);
+            }
+            if max < 280 {
+                return Err(Error::INVALID);
+            }
+            copy_to_user(a[1] as usize, &out)?;
+            Ok(out.len() as u64)
+        }
+        93 => super::handlers::call(sys::THREAD_EXIT, &[a[0] & 255, 0, 0, 0, 0, 0]),
+        94 => super::handlers::call(sys::PROCESS_EXIT, &[a[0] & 255, 0, 0, 0, 0, 0]),
+        96 | 178 => {
+            let t = proc::current_thread().ok_or(Error::BAD_STATE)?;
+            if n == 96 {
+                t.linux_clear_tid
+                    .store(a[0], core::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(t.tid())
+        }
+        172 => Ok(p.pid()),
+        174..=177 => Ok(0),
+        214 => Ok(0),
+        215 => p.vm.unmap(a[0] as usize, a[1] as usize).map(|_| 0),
+        222 => {
+            let len = (a[1] as usize)
+                .checked_next_multiple_of(4096)
+                .ok_or(Error::INVALID)?;
+            let prot = u32::try_from(a[2]).map_err(|_| Error::INVALID)?;
+            let flags = a[3];
+            if prot & !7 != 0 || prot & 6 == 6 || flags & 3 != 2 || len == 0 {
+                return Err(Error::INVALID);
+            }
+            let v = Vmo::new_anon(len)?;
+            if flags & 32 == 0 {
+                let f = p.get::<fs::File>(handle(a[4])?, rights::READ)?;
+                if a[5] % 4096 != 0 {
+                    return Err(Error::INVALID);
+                }
+                let end = f.node().size().saturating_sub(a[5]).min(len as u64) as usize;
+                let mut data = alloc::vec![0;4096];
+                let mut at = 0;
+                while at < end {
+                    let chunk = (end - at).min(data.len());
+                    let nr = f.node().read_at(a[5] + at as u64, &mut data[..chunk])?;
+                    if nr == 0 {
+                        return Err(Error::BAD_STATE);
+                    }
+                    v.write(at, &data[..nr])?;
+                    at += nr;
+                }
+                if prot & 4 != 0 {
+                    for idx in 0..end.div_ceil(4096) {
+                        if let Some(pa) = v.page_if_committed(idx) {
+                            crate::arch::cpu::dcache_clean_pou(pa.to_virt().as_usize(), 4096);
+                        }
+                    }
+                    crate::arch::cpu::icache_invalidate_all();
+                }
+            } else if prot & 4 != 0 {
+                return Err(Error::ACCESS);
+            }
+            let fixed = if flags & 16 != 0 {
+                p.vm.unmap(a[0] as usize, len)?;
+                Some(a[0] as usize)
+            } else {
+                None
+            };
+            p.vm.map(
+                v,
+                0,
+                len,
+                prot,
+                if prot & 4 != 0 { 5 } else { 3 },
+                fixed,
+                false,
+            )
+            .map(|v| v as u64)
+        }
+        278 => {
+            let len = a[1].min(256 * 1024) as usize;
+            crate::random::fill_user(a[0] as usize, len).map(|_| len as u64)
+        }
+        67 => {
+            let f = p.get::<fs::File>(handle(a[0])?, rights::READ)?;
+            let mut buf = alloc::vec![0;(a[2] as usize).min(65536)];
+            let n = f.node().read_at(a[3], &mut buf)?;
+            copy_to_user(a[1] as usize, &buf[..n])?;
+            Ok(n as u64)
+        }
+        226 => {
+            p.vm.protect(a[0] as usize, a[1] as usize, a[2] as u32)
+                .map(|_| 0)
+        }
+        _ => Err(Error::UNSUPPORTED),
+    }
+}

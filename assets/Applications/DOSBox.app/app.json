@@ -1,0 +1,8 @@
+{
+  "id": "com.yarixos.dosbox",
+  "name": "DOSBox Pure",
+  "entry": "bin/dosbox",
+  "kind": "gui",
+  "icon": "terminal",
+  "version": "1.0-preview8"
+}

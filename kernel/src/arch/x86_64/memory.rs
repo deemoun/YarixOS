@@ -80,6 +80,7 @@ impl Drop for FramePage {
 }
 pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>);
 impl Root {
+    pub fn private_bytes(&self) -> u64 { self.1.borrow().len() as u64 * 4096 }
     pub fn new() -> Self {
         {
             let page = pages(0);
@@ -115,6 +116,7 @@ impl Root {
     pub fn kernel(image: usize) -> Self {
         let root = Self::new();
         crate::ahci::map(&root);
+        crate::screen::map(&root);
         let &(start, end) = crate::bootinfo::get().ram.as_slice().first().unwrap();
         for p in (start..end).step_by(4096) {
             root.map(p, p, WRITE | NX)
@@ -150,6 +152,17 @@ impl Root {
 
 impl Root {
     /// Translate a userspace address through this process's four-level tables.
+    pub fn mapped(&self, va: usize) -> bool {
+        let mut table = self.0;
+        for shift in [39, 30, 21, 12] {
+            // SAFETY: present intermediate table frames belong to this root.
+            let entry = unsafe { *((table as *const u64).add((va >> shift) & 511)) };
+            if entry & 1 == 0 { return false; }
+            table = (entry & 0x000f_ffff_ffff_f000) as usize;
+        }
+        true
+    }
+
     fn user_byte(&self, va: usize, writable: bool) -> Result<usize, i64> {
         if va >= 1 << 47 {
             return Err(vibe_abi::err::FAULT);

@@ -25,7 +25,15 @@ mod bootinfo;
 mod rq;
 use tasks::Thread;
 mod acpi;
+mod ac97;
 mod ahci;
+#[path = "../../modules.rs"]
+mod modules;
+mod screen;
+mod dispi;
+#[path="../../bootlog.rs"]
+mod bootlog;
+#[path="../../usb_mass.rs"] mod usb_mass;
 mod console;
 #[cfg(not(feature = "bios"))]
 #[path = "../../../../boot/efi/src/efi.rs"]
@@ -36,8 +44,11 @@ mod freestanding;
 mod image;
 mod memory;
 mod platform;
+mod rtc;
 mod pci;
 mod ps2;
+mod uhci;
+mod removable;
 mod virtio;
 mod disk;
 mod tasks;
@@ -49,6 +60,7 @@ use core::{
 struct Log;
 impl Write for Log {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        crate::bootlog::record(&[s.as_bytes()]);
         for b in s.bytes() {
             // SAFETY: port E9 is the boot diagnostic output on the PC test platform.
             unsafe { asm!("out 0xe9, al",in("al")b,options(nostack,nomem)) };
@@ -81,8 +93,8 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
             t.madt, t.cpus, t.apic
         )
     }
-    pci::discover();
     memory::init(info);
+    pci::discover();
     crate::image::mount();
     tasks::boot(image)
 }

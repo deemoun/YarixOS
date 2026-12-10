@@ -32,3 +32,5 @@ pub mod partition;
 pub mod pci;
 pub mod rtc;
 pub mod virtio;
+
+pub(crate) mod inventory;

@@ -442,6 +442,8 @@ pub mod sys {
     /// `NET_INFO` is called with it. `NetInfo::generation` counts those changes. Waiting on a
     /// watch costs nothing while the network is quiet. Errors: `LIMIT`, `NO_MEMORY`.
     pub const NET_WATCH: u64 = 154;
+    pub const HARDWARE_WATCH:u64=180;
+    pub const LOG_WATCH:u64=181;
     /// First and last numbers of the network range (`NOSYS` for unassigned ones).
     /// Publish a bounded HTTP client activity record or read recent records newest first.
     pub const NET_REQUEST_NOTE: u64 = 155;
@@ -467,11 +469,13 @@ pub mod sys {
     pub const AUDIO_PLAY: u64 = 161;
     /// Read master gain (0..=100), or NOT_FOUND without a sound device.
     pub const AUDIO_VOLUME: u64 = 162;
-    /// Set master gain with a MANAGE resource handle.
+    /// Set master gain with a MANAGE resource handle (native x86 uses the desktop display handle).
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 164;
+    pub const COUNT: u64 = 165;
+    /// Native x86 thread-local pointer. Zero queries, a nonzero argument installs it.
+    pub const THREAD_LOCAL_PTR: u64 = 164;
 }
 
 /// Error codes. Syscalls return `-(code)`.
@@ -587,6 +591,8 @@ pub mod obj {
     pub const SOCKET: u32 = 11;
     /// Change notification for the network interface (`sys::NET_WATCH`).
     pub const NET_WATCH: u32 = 12;
+    pub const HARDWARE_WATCH:u32=13;
+    pub const LOG_WATCH:u32=14;
 }
 
 /// Handle rights.
@@ -775,6 +781,47 @@ impl DisplayRect {
     pub const fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
         Self { x, y, w, h }
     }
+
+    pub const fn is_empty(&self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    pub const fn right(&self) -> u32 {
+        self.x.saturating_add(self.w)
+    }
+
+    pub const fn bottom(&self) -> u32 {
+        self.y.saturating_add(self.h)
+    }
+
+    /// Intersection with `[0, width) x [0, height)`; `None` if empty.
+    pub fn clip(&self, width: u32, height: u32) -> Option<DisplayRect> {
+        let r = self.right().min(width);
+        let b = self.bottom().min(height);
+        (self.x < r && self.y < b).then(|| DisplayRect::new(self.x, self.y, r - self.x, b - self.y))
+    }
+
+    /// Smallest rectangle containing both (an empty side is ignored).
+    pub fn union(&self, o: &DisplayRect) -> DisplayRect {
+        if self.is_empty() {
+            return *o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        DisplayRect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
+    }
+
+    pub const fn area(&self) -> u64 {
+        self.w as u64 * self.h as u64
+    }
 }
 
 /// `DISPLAY_INFO`.
@@ -809,6 +856,7 @@ pub struct DisplayInfo {
 }
 
 /// Input event codes (Linux evdev numbering, `linux/input-event-codes.h`) and limits.
+pub mod hid;
 pub mod input {
     pub const EV_SYN: u16 = 0x00;
     pub const EV_KEY: u16 = 0x01;
@@ -1261,6 +1309,72 @@ pub mod info {
     pub const CMDLINE: u32 = 19;
     /// `SYS_INFO`: `MemInfo` (physical memory and the kernel heap in detail).
     pub const MEMORY: u32 = 20;
+    /// Read-only array of hardware::Device. Returns the full record count.
+    pub const HARDWARE: u32 = 21;
+    pub const BOOT_LOG: u32 = 22;
+    /// Array of hardware::Node; enriched inventory with boot-local identities.
+    pub const HARDWARE_NODES:u32=23;
+    pub const LOG_STREAM:u32=24;
+}
+
+/// Read-only inventory records. Numeric fields depend on the device category.
+pub mod hardware {
+    pub const BOARD: u32 = 1;
+    pub const DISPLAY: u32 = 2;
+    pub const DISK: u32 = 3;
+    pub const INPUT: u32 = 4;
+    pub const PCI: u32 = 5;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Device {
+        pub category: u32,
+        /// Display width, block size, input ID, or PCI bus/device/function.
+        pub first: u32,
+        /// Display height, disk read-only flag, input kind, or PCI class.
+        pub second: u32,
+        /// PCI vendor (high half) and device ID (low half).
+        pub ids: u32,
+        /// Disk capacity in logical blocks.
+        pub blocks: u64,
+        /// Board model, driver, or registered device name. NUL-padded UTF-8.
+        pub name: [u8; 64],
+    }
+
+    pub const BUS_PLATFORM:u32=1;
+    pub const BUS_PCI:u32=2;
+    pub const BUS_USB:u32=3;
+    pub const DETECTED:u32=1;
+    pub const BOUND:u32=2;
+    pub const FAILED:u32=3;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Node {
+        pub device:Device,
+        pub id:u64,
+        /// Bus family; parent is zero when topology is unknown.
+        pub bus:u32,
+        pub state:u32,
+        pub parent:u64,
+        pub driver:[u8;64],
+    }
+    impl Node {
+        pub const EMPTY:Self=Self{device:Device::EMPTY,id:0,bus:0,state:0,parent:0,driver:[0;64]};
+        pub fn new(device:Device,index:u32,bus:u32,state:u32,driver:&str)->Self {
+            let id=((device.category as u64)<<32) | (index as u64);
+            let mut node=Self{device,id,bus,state,..Self::EMPTY};
+            let mut n=driver.len().min(63);
+            while !driver.is_char_boundary(n){n-=1;}
+            node.driver[..n].copy_from_slice(&driver.as_bytes()[..n]);
+            node
+        }
+    }
+    impl Device {
+        pub const EMPTY: Self = Self {
+            category: 0, first: 0, second: 0, ids: 0, blocks: 0, name: [0; 64],
+        };
+    }
+    const _: () = assert!(core::mem::size_of::<Device>() == 88);
 }
 
 /// Exit codes the kernel assigns.
@@ -1348,9 +1462,11 @@ pub struct SpawnArgs {
     pub name_len: u64,
     /// CPU to pin the main thread to, or `CPU_ANY`.
     pub cpu: u32,
-    /// Must be 0 (reserved).
+    /// Zero for native startup, or SPAWN_LINUX for Linux ELF startup.
     pub flags: u32,
 }
+
+pub const SPAWN_LINUX: u32 = 1;
 
 /// The block a new process's main thread receives a pointer to in `x0`. Lives at the top of
 /// its stack, together with the data it points to.

@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>Automate Calculator with YarixScript</title>
+<h1>Automate Calculator with YarixScript</h1>
+<p>On a desktop with automation support, open Terminal and run the installed example:</p>
+<p><code>ys /examples/calculator.ys</code></p>
+<p>The script launches Calculator, evaluates 6 × 7 and checks that the result is 42. Read its three lines with <code>cat /examples/calculator.ys</code>.</p>
+<h2>Try your own calculation</h2>
+<p>In Editor, type the following lines and save as <code>/data/home/math.ys</code>:</p>
+<p><code>let calc = launch("Calculator")</code></p>
+<p><code>expect calc.evaluate("8*9") == "72"</code></p>
+<p><code>calc.result()</code></p>
+<p>Run <code>ys /data/home/math.ys</code> from the desktop Terminal. Changing the expected value to 73 makes the check fail.</p>
+<p>For an example that clicks a widget, read <code>cat /examples/counter.ys</code>. If the interpreter reports missing automation authority, use the desktop Terminal on a build that grants it.</p>
+<p><a href="scripting.html">YarixScript language and worked examples</a></p>

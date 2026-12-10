@@ -1,4 +1,10 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
+static BASE_SYSTEM: AtomicBool = AtomicBool::new(false);
+pub fn base_system() -> bool {
+    BASE_SYSTEM.load(Ordering::Relaxed)
+}
+
 pub fn abort() -> ! {
     loop {
         // SAFETY: terminal halt on the boot processor.
@@ -11,6 +17,12 @@ extern "efiapi" fn efi_main() -> ! {
     // SAFETY: stage two validates this E820 region and saves it at 5400h.
     // The BIOS identity map covers low memory including the ACPI search windows.
     unsafe {
+        let fb = (0x5228 as *const u32).read_unaligned() as usize;
+        crate::screen::configure(fb, 1024 * 768 * 4, 1024, 768, 1024);
+        BASE_SYSTEM.store(
+            (0x417 as *const u8).read_volatile() & 3 != 0,
+            Ordering::Relaxed,
+        );
         let entry = 0x5400 as *const u64;
         let end = entry
             .read()
@@ -22,7 +34,10 @@ extern "efiapi" fn efi_main() -> ! {
             .into_iter()
             .flat_map(|(s, n)| (s..s + n).step_by(16))
             .find_map(|p| crate::acpi::parse(p));
-        crate::start(16 << 20, 20 << 20, end - (20 << 20), tables)
+        let image = 16usize << 20;
+        let pe = image + ((image + 60) as *const u32).read_unaligned() as usize;
+        let heap = (image + ((pe + 80) as *const u32).read_unaligned() as usize).next_multiple_of(4096);
+        crate::start(image, heap, end - heap, tables)
     }
 }
 #[cfg(not(feature = "bios"))]
@@ -34,16 +49,33 @@ extern "efiapi" fn efi_main(image: crate::efi::Handle, st: *mut crate::efi::Syst
     // are exclusively ours, including map scratch. No firmware calls after exit.
     unsafe {
         let bs = &*(*st).boot_services;
+        let mut gop = null_mut();
+        if (bs.locate_protocol)(&GOP_GUID, null_mut(), &mut gop) == SUCCESS && !gop.is_null() {
+            let mode = &*(*(gop as *const Gop)).mode;
+            let info = &*mode.info;
+            if info.pixel_format <= 1 {
+                crate::screen::rgb_order(info.pixel_format == 0);
+                crate::screen::configure(
+                    mode.frame_buffer_base as usize,
+                    mode.frame_buffer_size,
+                    info.horizontal_resolution as usize,
+                    info.vertical_resolution as usize,
+                    info.pixels_per_scan_line as usize,
+                );
+            }
+        }
+        recovery_choice(st, bs);
         let mut loaded = null_mut();
         if (bs.handle_protocol)(image, &LOADED_IMAGE_GUID, &mut loaded) != SUCCESS {
             return LOAD_ERROR;
         }
         let base = (*(loaded as *const LoadedImage)).image_base as usize;
-        let mut arena = u32::MAX as u64;
-        let pages = 8192;
-        if (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, 2, pages, &mut arena) != SUCCESS {
-            return OUT_OF_RESOURCES;
-        }
+        // A high-resolution compositor needs memory for the framebuffer, wallpaper
+        // and windows. Smaller firmware allocations still boot the base desktop.
+        let Some((arena,pages))=[65536,32768,16384].into_iter().find_map(|pages|{
+            let mut arena=u32::MAX as u64;
+            ((bs.allocate_pages)(ALLOCATE_MAX_ADDRESS,2,pages,&mut arena)==SUCCESS).then_some((arena,pages))
+        }) else{return OUT_OF_RESOURCES};
         let mut tables = None;
         for i in 0..(*st).number_of_table_entries {
             let t = &*(*st).configuration_table.add(i);
@@ -84,5 +116,49 @@ extern "efiapi" fn efi_main(image: crate::efi::Handle, st: *mut crate::efi::Syst
             }
         }
         INVALID_PARAMETER
+    }
+}
+
+#[cfg(not(feature = "bios"))]
+unsafe fn recovery_choice(st: *mut crate::efi::SystemTable, bs: &crate::efi::BootServices) {
+    use crate::efi::{Handle, SUCCESS};
+    #[repr(C)]
+    struct Input {
+        reset: usize,
+        read: unsafe extern "efiapi" fn(*mut Input, *mut [u16; 2]) -> usize,
+        wait: Handle,
+    }
+    // SAFETY: firmware console protocols and event services remain live until ExitBootServices.
+    unsafe {
+        let input = (*st).con_in as *mut Input;
+        let out = (*st).con_out;
+        if input.is_null() || out.is_null() {
+            return;
+        }
+        let mut msg = [0u16; 64];
+        for (dst, c) in msg
+            .iter_mut()
+            .zip(b"YarixOS: press B to boot base system\r\n")
+        {
+            *dst = *c as u16;
+        }
+        ((*out).output_string)(out, msg.as_ptr());
+        let mut timer = core::ptr::null_mut();
+        if (bs.create_event)(0x80000000, 4, 0, core::ptr::null_mut(), &mut timer) != SUCCESS {
+            return;
+        }
+        if (bs.set_timer)(timer, 2, 10_000_000) == SUCCESS {
+            let mut events = [(*input).wait, timer];
+            let mut i = 0;
+            if (bs.wait_for_event)(2, events.as_mut_ptr(), &mut i) == SUCCESS && i == 0 {
+                let mut key = [0; 2];
+                if ((*input).read)(input, &mut key) == SUCCESS && matches!(key[1], 66 | 98) {
+                    BASE_SYSTEM.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let close: unsafe extern "efiapi" fn(Handle) -> usize =
+            core::mem::transmute(bs.close_event);
+        close(timer);
     }
 }

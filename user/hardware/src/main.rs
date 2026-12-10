@@ -1,0 +1,215 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+use alloc::{format, string::String, vec, vec::Vec};
+use vibe_app::format::size;
+use vibe_rt::{abi::hardware as hw, net, sysinfo};
+use yarix_sdk::{
+    prelude::*,
+    ui::{Column, ListItem, VecModel},
+};
+yarix_sdk::entry!(main);
+
+type Rows = Vec<(String, String)>;
+
+fn snapshot() -> Rows {
+    let mut rows = Rows::new();
+    let mut add = |name: &str, value: String| rows.push((name.into(), value));
+    match sysinfo::system() {
+        Ok(s) => {
+            add(
+                "Processor",
+                format!(
+                    "{} · {} online",
+                    if cfg!(target_arch = "x86_64") {
+                        "x86-64"
+                    } else {
+                        "AArch64"
+                    },
+                    s.cpu_count
+                ),
+            );
+            add(
+                "Memory",
+                format!(
+                    "{} total · {} available",
+                    size(s.total_ram),
+                    size(s.free_ram)
+                ),
+            );
+        }
+        Err(e) => add("System", format!("Unavailable ({e:?})")),
+    }
+    match sysinfo::hardware_nodes() {
+        Ok(devices) => {
+            for node in devices {
+                let d = node.device;
+                let name = sysinfo::name_str(&d.name);
+                match d.category {
+                    hw::BOARD => add("Board", name.into()),
+                    hw::DISPLAY => add("Display", format!("{name} · {} × {}", d.first, d.second)),
+                    hw::DISK => add(
+                        "Storage",
+                        format!(
+                            "{name} · {} · {}",
+                            size(d.blocks.saturating_mul(u64::from(d.first))),
+                            if d.second != 0 {
+                                "read-only"
+                            } else {
+                                "read-write"
+                            }
+                        ),
+                    ),
+                    hw::INPUT => add("Input", format!("#{id} · {name}", id = d.first)),
+                    hw::PCI => add(
+                        "PCI",
+                        format!(
+                            "{:02x}:{:02x}.{} · {:04x}:{:04x} · {}",
+                            d.first >> 8,
+                            (d.first >> 3) & 31,
+                            d.first & 7,
+                            d.ids >> 16,
+                            d.ids & 65535,
+                            if node.state == hw::BOUND {
+                                sysinfo::name_str(&node.driver)
+                            } else {
+                                "Detected, no bound driver"
+                            }
+                        ),
+                    ),
+                    _ => (),
+                }
+            }
+        }
+        Err(e) => add("Devices", format!("Unavailable ({e:?})")),
+    }
+    match net::interface() {
+        Ok(n) if n.present => {
+            let [a, b, c, d, e, f] = n.mac;
+            add(
+                "Network",
+                format!(
+                    "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x} · {} · MTU {}",
+                    if n.link_up { "link up" } else { "link down" },
+                    n.mtu
+                ),
+            );
+        }
+        Ok(_) => add("Network", "No interface registered".into()),
+        Err(e) => add("Network", format!("Unavailable ({e:?})")),
+    }
+    rows
+}
+
+#[derive(Clone)]
+enum Msg {
+    Changed,
+    Refresh,
+    Loaded(vibe_rt::Result<Rows>),
+}
+struct Inspector {
+    cx: Context<Msg>,
+    table: WidgetId,
+    refresh: WidgetId,
+    status: WidgetId,
+    loading: bool,
+    pending: bool,
+    watch: Option<vibe_rt::sysinfo::HardwareWatch>,
+}
+impl Inspector {
+    fn build(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Self {
+        let mut app = Self {
+            cx: cx.clone(),
+            table: WidgetId::NONE,
+            refresh: WidgetId::NONE,
+            status: WidgetId::NONE,
+            loading: false,
+            pending: false,
+            watch: None,
+        };
+        ui.build(|b| {
+            b.column().fill().padding(14).spacing(8).children(|b| {
+                b.row().spacing(10).children(|b| {
+                    b.button("Refresh")
+                        .script_id("refresh")
+                        .on_click(Msg::Refresh)
+                        .bind(&mut app.refresh);
+                    b.caption("").bind(&mut app.status);
+                });
+                b.list(VecModel::new())
+                    .columns(vec![
+                        Column::fixed("Hardware", 110),
+                        Column::flex("Details", 1),
+                    ])
+                    .header(true)
+                    .fill()
+                    .script_id("devices")
+                    .bind(&mut app.table);
+            });
+        });
+        if let Ok(w) = vibe_rt::sysinfo::HardwareWatch::new()
+            && cx
+                .watch(&w, vibe_rt::abi::signals::SIGNALED, |_| Msg::Changed)
+                .is_ok()
+        {
+            app.watch = Some(w);
+        }
+        app.update(ui, Msg::Refresh);
+        app
+    }
+}
+impl App for Inspector {
+    type Msg = Msg;
+    fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
+        match msg {
+            Msg::Changed => {
+                if let Some(w) = &self.watch {
+                    let _ = w.acknowledge();
+                }
+                if self.loading {
+                    self.pending = true;
+                } else {
+                    self.update(ui, Msg::Refresh);
+                }
+            }
+            Msg::Refresh if !self.loading => match self.cx.background(snapshot, Msg::Loaded) {
+                Ok(_) => {
+                    self.loading = true;
+                    ui.set_enabled(self.refresh, false);
+                    ui.set_text(self.status, "Reading hardware…");
+                }
+                Err(e) => ui.set_text(self.status, &format!("Cannot start refresh ({e:?})")),
+            },
+            Msg::Loaded(result) => {
+                self.loading = false;
+                if core::mem::take(&mut self.pending) {
+                    self.update(ui, Msg::Refresh);
+                    return;
+                }
+                ui.set_enabled(self.refresh, true);
+                match result {
+                    Ok(rows) => {
+                        let items = rows
+                            .into_iter()
+                            .map(|(k, v)| ListItem::new(&k).cell(&v))
+                            .collect();
+                        ui.set_list_model(self.table, VecModel { items });
+                        ui.set_text(self.status, "");
+                    }
+                    Err(e) => ui.set_text(self.status, &format!("Cannot refresh hardware ({e:?})")),
+                }
+            }
+            _ => (),
+        }
+    }
+}
+fn main() -> i32 {
+    run(
+        WindowOptions::new("Hardware Inspector", 640, 450)
+            .min_size(420, 280)
+            .app("Hardware Inspector", Icon::Cpu)
+            .open_functions(),
+        Inspector::build,
+    )
+}

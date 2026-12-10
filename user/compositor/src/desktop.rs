@@ -32,18 +32,23 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
             }
         }
     }
+    links.push(AppEntry::new("DOSBox Pure", Icon::Terminal, "/Applications/DOSBox.app"));
     links.sort_by(|a, b| a.name.cmp(&b.name));
     links
 }
 
 pub fn open(path: &str) -> vibe_rt::Result<vibe_rt::process::Process> {
     if fs::metadata(path)?.is_dir() {
+        if path.ends_with(".app") { return Kind::Bundle.open(path); }
         return Kind::Folder.open(path);
     }
     if path.ends_with(desktop::SUFFIX) && let Ok((kind, target)) = desktop::read(path) {
         return kind.open(&target);
     }
     let lower = path.to_ascii_lowercase();
+    if [".com", ".exe", ".bat"].iter().any(|ext| lower.ends_with(ext)) {
+        return vibe_rt::launch::open_with("com.yarixos.dosbox", path);
+    }
     if lower.ends_with(".apk") {
         return vibe_rt::process::Command::new("/bin/apk").args(["inspect", "--gui", "--", path]).spawn();
     }

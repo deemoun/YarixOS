@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>apk — Inspect an APK or open the GUI</title>
+<h1>apk — Inspect an APK or open the GUI</h1>
+<h2>Syntax</h2><pre>apk pack WORKSPACE --out NEW.apk [--unsigned | --ks FILE --ks-key-alias ALIAS &lt; PASSWORDS] | apk unpack APK --out NEW_DIR | apk smali [--class DESCRIPTOR | --finding N | --out NEW_DIR] APK | apk gui | apk scan|inspect [--rules FILE] [--json] APK | apk diff [--json] OLD.apk NEW.apk</pre>
+<p>Inspect an APK or open the GUI. scan applies rules, inspect reads metadata, diff compares two APKs, --json produces structured output. smali selects a class or numbered finding. unpack writes a workspace and pack creates a new APK. --out names the destination, --unsigned skips signing, and --ks with --ks-key-alias selects a signing key.</p>
+<h2>Try it</h2><pre>apk inspect --json /data/sample.apk</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

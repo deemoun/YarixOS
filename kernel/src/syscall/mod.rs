@@ -10,6 +10,7 @@
 
 mod fs;
 mod gfx;
+mod linux;
 mod handlers;
 pub mod net;
 
@@ -21,6 +22,14 @@ pub type SysResult = Result<u64, Error>;
 
 pub fn dispatch(tf: &mut TrapFrame) {
     let (number, a) = tf.syscall();
+    let process = crate::proc::current();
+    if let Some(linux) = &process.linux {
+        let fds = *linux.stdio.lock();
+        let result = if number==220 {linux::clone_thread(tf,a)} else {linux::call(number,a,fds)};
+        tf.set_result(result as u64);
+        return;
+    }
+    drop(process);
     let r = handlers::call(number, &a);
     tf.set_result(match r {
         Ok(v) => v,

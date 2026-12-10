@@ -35,6 +35,13 @@ fn list<T: Copy>(topic: u32, empty: T) -> Result<Vec<T>> {
     }
 }
 
+/// Registered hardware at the time of the call; no device handles or raw MMIO access.
+pub fn hardware_nodes()->Result<Vec<vibe_abi::hardware::Node>> {list(info::HARDWARE_NODES,vibe_abi::hardware::Node::EMPTY)}
+
+pub fn hardware() -> Result<Vec<vibe_abi::hardware::Device>> {
+    list(info::HARDWARE, vibe_abi::hardware::Device::EMPTY)
+}
+
 pub fn processes() -> Result<Vec<ProcInfo>> {
     list(
         info::PROCESSES,
@@ -117,4 +124,34 @@ impl AsHandle for Timer {
     fn as_handle(&self) -> &Handle {
         &self.0
     }
+}
+
+/// Per-client hardware change signal. Acknowledge before taking a fresh snapshot.
+pub struct HardwareWatch(Handle);
+impl HardwareWatch {
+    pub fn new()->Result<Self>{
+        let raw=sys::hardware_watch(0)? as u32;
+        // SAFETY: successful creation transfers a fresh watch handle.
+        Ok(Self(unsafe{Handle::from_raw(raw)}))
+    }
+    pub fn acknowledge(&self)->Result<()> {sys::hardware_watch(self.0.raw()).map(drop)}
+}
+impl AsHandle for HardwareWatch {fn as_handle(&self)->&Handle{&self.0}}
+
+/// Per-client system event signal. Acknowledge before taking a fresh snapshot.
+pub struct LogWatch(Handle);
+impl LogWatch {
+    pub fn new()->Result<Self>{
+        let raw=sys::log_watch(0)? as u32;
+        // SAFETY: successful creation transfers a fresh watch handle.
+        Ok(Self(unsafe{Handle::from_raw(raw)}))
+    }
+    pub fn acknowledge(&self)->Result<()> {sys::log_watch(self.0.raw()).map(drop)}
+}
+impl AsHandle for LogWatch {fn as_handle(&self)->&Handle{&self.0}}
+
+pub fn event_log()->Result<(u64,Vec<u8>)>{
+    let mut b=alloc::vec![0;8200];let n=sys::sys_info(info::LOG_STREAM,b.as_mut_ptr(),b.len())? as usize;
+    if !(8..=b.len()).contains(&n){return Err(crate::Error::BAD_STATE)}b.truncate(n);
+    let end=u64::from_le_bytes(b[..8].try_into().unwrap());b.drain(..8);Ok((end,b))
 }

@@ -10,6 +10,7 @@ use vibe_fs::{BlockDevice, Error, Result};
 const BASE: usize = 0xffff_c000_0000_0000;
 static HBA: Once<(Function, usize, u8)> = Once::new();
 static PORT: AtomicUsize = AtomicUsize::new(0);
+pub fn bdf()->Option<u32>{HBA.get().map(|(f,_,_)|f.bdf())}
 pub fn probe(f: Function) {
     let bar = f.read(0x24);
     let irq = f.read(0x3c) as u8;

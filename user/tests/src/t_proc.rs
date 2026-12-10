@@ -201,7 +201,7 @@ fn spawn_hostile() {
     a.name_len = 4;
     check_eq!(sys::process_spawn(&a), Err(Error::FAULT));
     let mut a = spawn_args(path, args, &[]);
-    a.flags = 1;
+    a.flags = !vibe_rt::abi::SPAWN_LINUX;
     check_eq!(sys::process_spawn(&a), Err(Error::INVALID));
     let mut a = spawn_args(path, args, &[]);
     a.cpu = 1000;

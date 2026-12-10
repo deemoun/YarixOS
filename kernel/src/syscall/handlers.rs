@@ -53,6 +53,12 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             Ok(0)
         }
         sys::NOP => Ok(0),
+        sys::HARDWARE_WATCH | sys::LOG_WATCH => {
+            use crate::drivers::inventory::Watch;
+            let p=proc::current();
+            if a[0]==0 {p.add_handle(Watch::new(nr==sys::LOG_WATCH)?,rights::BASIC|rights::READ).map(u64::from)}
+            else {p.get::<Watch>(hv(a[0])?,rights::READ)?.clear(nr==sys::LOG_WATCH)?;Ok(0)}
+        }
         sys::DEBUG_WRITE => debug_write(a[0], a[1]),
         sys::CLOCK_GET => Ok(time::now_ns()),
         sys::HANDLE_CLOSE => handle_close(hv(a[0])?),
@@ -129,6 +135,7 @@ fn add(p: &Process, obj: ObjRef, rights: u32) -> SysResult {
 
 fn debug_write(ptr: u64, len: u64) -> SysResult {
     let buf = copy_vec_from_user(usize_arg(ptr), usize_arg(len), limits::DEBUG_WRITE_MAX)?;
+    if proc::current().session_diagnostics.load(core::sync::atomic::Ordering::Acquire) && (buf.starts_with(b"init:") || buf.starts_with(b"compositor:")) {crate::bootlog::append(&buf);}
     Ok(crate::console::write_bytes(&buf) as u64)
 }
 
@@ -327,7 +334,7 @@ fn read_u32s(addr: u64, n: usize) -> KResult<Vec<u32>> {
 
 fn process_spawn(args_ptr: u64) -> SysResult {
     let a: SpawnArgs = read_user(usize_arg(args_ptr))?;
-    if a.flags != 0 {
+    if a.flags & !vibe_abi::SPAWN_LINUX != 0 {
         return Err(Error::INVALID);
     }
     let path_len = usize_arg(a.path_len);
@@ -355,6 +362,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
     let child = proc::spawn::spawn(proc::spawn::Request {
         path,
         args: &args,
+        linux: a.flags == vibe_abi::SPAWN_LINUX,
         handles,
         name: Some(&name),
         parent: p.pid(),
@@ -900,6 +908,27 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
                 threads.iter().take(cap).map(|t| t.info()).collect();
             copy_to_user(buf, slice_bytes(&infos))?;
             Ok(threads.len() as u64)
+        }
+        info::HARDWARE | info::HARDWARE_NODES => {
+            use vibe_abi::hardware::Device;
+            let stride=if topic==info::HARDWARE {size_of::<Device>()} else {size_of::<vibe_abi::hardware::Node>()};
+            let capacity = len / stride;
+            let mut total = 0usize;
+            crate::drivers::inventory::visit(|record| {
+                if total < capacity {
+                    let address = buf.checked_add(total * stride).ok_or(Error::FAULT)?;
+                    if topic==info::HARDWARE {write_user(address,&record.device)?;}else{write_user(address,&record)?;}
+                }
+                total += 1;
+                Ok(())
+            })?;
+            Ok(total as u64)
+        }
+        info::LOG_STREAM => {let data=crate::bootlog::stream(); if len<data.len(){return Err(Error::BUFFER_TOO_SMALL)} copy_to_user(buf,&data)?;Ok(data.len() as u64)}
+        info::BOOT_LOG => {
+            let log=crate::bootlog::snapshot();
+            copy_to_user(buf,&log[..len.min(log.len())])?;
+            Ok(log.len() as u64)
         }
         info::CMDLINE => {
             let s = crate::bootargs::get().as_bytes();

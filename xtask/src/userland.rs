@@ -15,16 +15,17 @@ use vibe_abi::image::{ALIGN, ENTRY_SIZE, Entry, HEADER_SIZE, Header, MAGIC, VERS
 pub const USER_TARGET: &str = "aarch64-unknown-none";
 
 /// User program package names (directories under `user/` with a Cargo.toml).
-pub fn programs(root: &Path) -> Result<Vec<String>, String> {
+pub fn programs(root: &Path, include_tests: bool) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let dir = root.join("user");
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return Ok(out);
-    };
-    for e in rd.flatten() {
-        let manifest = e.path().join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let manifest = entry.path().join("Cargo.toml");
+        let text = match std::fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", manifest.display())),
         };
         let name = text
             .lines()
@@ -36,7 +37,9 @@ pub fn programs(root: &Path) -> Result<Vec<String>, String> {
                     .map(|r| r.trim().trim_matches('"').to_string())
             })
             .ok_or_else(|| format!("{}: no package name", manifest.display()))?;
-        out.push(name);
+        if include_tests || name != TEST_PROGRAM {
+            out.push(name);
+        }
     }
     out.sort();
     Ok(out)
@@ -137,7 +140,11 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn collect_assets(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+pub fn collect_assets(
+    dir: &Path,
+    rel: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Ok(());
     };
@@ -163,6 +170,89 @@ fn collect_assets(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) -> Re
     Ok(())
 }
 
+pub fn add_programs(
+    root: &Path,
+    bin_dir: &Path,
+    progs: &[String],
+    files: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    let mut bundle_bins = Vec::new();
+    for item in std::fs::read_dir(root.join("assets/Applications")).map_err(|e| e.to_string())? {
+        let dir = item.map_err(|e| e.to_string())?.path();
+        if dir.extension().is_none_or(|ext| ext != "app") {
+            continue;
+        }
+        let bytes = std::fs::read(dir.join("app.json")).map_err(|e| e.to_string())?;
+        let manifest = vibe_json::parse(&bytes)
+            .map_err(|_| format!("invalid manifest in {}", dir.display()))?;
+        let entry = manifest
+            .get("entry")
+            .and_then(|e| e.as_str())
+            .ok_or("missing bundle entry")?;
+        if let Some(binary) = entry
+            .strip_prefix("bin/")
+            .filter(|b| progs.iter().any(|p| p == b))
+        {
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("invalid bundle path")?;
+            bundle_bins.push((binary.to_owned(), format!("Applications/{name}/{entry}")));
+        }
+    }
+    let mut sizes = Vec::new();
+    for p in progs {
+        let elf = std::fs::read(bin_dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
+        let stripped = strip_elf(&elf).map_err(|e| format!("{p}: {e}"))?;
+        sizes.push(format!("{p} {} KiB", stripped.len().div_ceil(1024)));
+        if p == "ys" {
+            files.push(("bin/yarixscript".into(), stripped.clone()));
+        }
+        for (binary, dest) in &bundle_bins {
+            if binary == p {
+                files.push((dest.clone(), stripped.clone()));
+            }
+        }
+        files.push((format!("bin/{p}"), stripped));
+    }
+    eprintln!("xtask: user programs: {}", sizes.join(", "));
+    Ok(())
+}
+
+/// Both native images ship the same C tools and desktop assets.
+pub fn add_shared_tools(
+    root: &Path,
+    bin_dir: &Path,
+    files: &mut Vec<(String, Vec<u8>)>,
+    configure: impl Fn(&mut Command),
+) -> Result<(), String> {
+    for (name, script, args) in [
+        ("xxd", "sdk/c/cc", &["ports/xxd/xxd.c", "-o"][..]),
+        ("links-render", "ports/links/build.sh", &[][..]),
+        ("dosbox", "ports/dosbox-pure/build-session.sh", &[][..]),
+        ("dosbox-check", "ports/dosbox-pure/build-guest-check.sh", &[][..]),
+    ] {
+        let output = bin_dir.join(name);
+        let mut cmd = Command::new(root.join(script));
+        cmd.current_dir(root).args(args).arg(&output);
+        configure(&mut cmd);
+        if !cmd
+            .status()
+            .map_err(|e| format!("building {name}: {e}"))?
+            .success()
+        {
+            return Err(format!("building {name} failed"));
+        }
+        let elf = std::fs::read(output).map_err(|e| format!("reading {name}: {e}"))?;
+        let stripped = strip_elf(&elf)?;
+        if name == "dosbox" {
+            files.push(("Applications/DOSBox.app/bin/dosbox".into(), stripped.clone()));
+        }
+        files.push((format!("bin/{name}"), stripped));
+    }
+    collect_assets(&root.join("assets"), "", files)
+}
+
 /// Builds all user programs and packs the system image; returns its path.
 pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
     build_to(root, release, image_path(root, release))
@@ -171,10 +261,7 @@ pub fn build(root: &Path, release: bool) -> Result<PathBuf, String> {
 pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out.parent().expect("image directory")).map_err(|e| e.to_string())?;
     let profile = if release { "release" } else { "debug" };
-    let mut progs = programs(root)?;
-    if !crate::selftest() {
-        progs.retain(|p| p != TEST_PROGRAM);
-    }
+    let progs = programs(root, crate::selftest())?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     if !progs.is_empty() {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -192,64 +279,15 @@ pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, Str
             return Err("userland build failed".into());
         }
         let bin_dir = root.join("target").join(USER_TARGET).join(profile);
-        let mut bundle_bins = Vec::new();
-        for item in
-            std::fs::read_dir(root.join("assets/Applications")).map_err(|e| e.to_string())?
-        {
-            let dir = item.map_err(|e| e.to_string())?.path();
-            if dir.extension().is_none_or(|ext| ext != "app") {
-                continue;
-            }
-            let bytes = std::fs::read(dir.join("app.json")).map_err(|e| e.to_string())?;
-            let manifest = vibe_json::parse(&bytes)
-                .map_err(|_| format!("invalid manifest in {}", dir.display()))?;
-            let entry = manifest
-                .get("entry")
-                .and_then(|e| e.as_str())
-                .ok_or("missing bundle entry")?;
-            if let Some(binary) = entry
-                .strip_prefix("bin/")
-                .filter(|b| progs.iter().any(|p| p == b))
-            {
-                let name = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or("invalid bundle path")?;
-                bundle_bins.push((binary.to_owned(), format!("Applications/{name}/{entry}")));
-            }
-        }
-        let mut sizes = Vec::new();
-        for p in &progs {
-            let elf = std::fs::read(bin_dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
-            let stripped = strip_elf(&elf).map_err(|e| format!("{p}: {e}"))?;
-            sizes.push(format!("{p} {} KiB", stripped.len().div_ceil(1024)));
-            if p == "ys" {
-                files.push(("bin/yarixscript".into(), stripped.clone()));
-            }
-            for (binary, dest) in &bundle_bins {
-                if binary == p {
-                    files.push((dest.clone(), stripped.clone()));
-                }
-            }
-            files.push((format!("bin/{p}"), stripped));
-        }
-        eprintln!("xtask: user programs: {}", sizes.join(", "));
+        add_programs(root, &bin_dir, &progs, &mut files)?;
     }
-    let xxd = root.join("target").join(USER_TARGET).join(profile).join("xxd");
-    let status = Command::new(root.join("sdk/c/cc"))
-        .arg(root.join("ports/xxd/xxd.c"))
-        .arg("-o").arg(&xxd)
-        .status().map_err(|e| format!("building xxd with the C SDK: {e}"))?;
-    if !status.success() { return Err("xxd build failed".into()); }
-    let elf = std::fs::read(&xxd).map_err(|e| format!("reading xxd: {e}"))?;
-    files.push(("bin/xxd".into(), strip_elf(&elf)?));
-    let renderer = root.join("target").join(USER_TARGET).join(profile).join("links-render");
-    let status = Command::new(root.join("ports/links/build.sh"))
-        .arg(&renderer).status().map_err(|e| format!("building Links: {e}"))?;
-    if !status.success() { return Err("Links formatter build failed".into()); }
-    let elf = std::fs::read(renderer).map_err(|e| format!("reading Links formatter: {e}"))?;
-    files.push(("bin/links-render".into(), strip_elf(&elf)?));
-    collect_assets(&root.join("assets"), "", &mut files)?;
+    add_shared_tools(
+        root,
+        &root.join("target").join(USER_TARGET).join(profile),
+        &mut files,
+        |_| {},
+    )?;
+    collect_assets(&root.join("ports/linux-runtime/aarch64"), "linux", &mut files)?;
     let list = out.with_file_name(if crate::selftest() {
         "roots-selftest.txt"
     } else {

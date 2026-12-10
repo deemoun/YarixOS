@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>sort — Order lines</title>
+<h1>sort — Order lines</h1>
+<h2>Syntax</h2><pre>sort [-rnfbus] [-t SEP] [-k N[.C][bfnr][,M[.C][bfnr]]]... [FILE...]</pre>
+<p>Order lines. -r reverses, -n compares numbers, -f folds case, -b ignores leading blanks, -u drops equal keys and -s preserves tie order. -t sets a field separator. -k selects start and end fields with optional character positions and per-key modifiers.</p>
+<h2>Try it</h2><pre>printf &#x27;b:2\na:10\n&#x27; | sort -t : -k 2,2n</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

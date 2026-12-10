@@ -1,0 +1,14 @@
+[package]
+name = "hardware"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "hardware"
+test = false
+bench = false
+
+[dependencies]
+yarix-sdk.workspace = true
+vibe-rt.workspace = true
+vibe-app.workspace = true

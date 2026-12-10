@@ -73,6 +73,8 @@ enum Msg {
     ReplaceAll,
     GotoLine,
     GotoSubmit,
+    Preview,
+    PreviewReady(u64,vibe_rt::Result<String>),
     ToggleWrap,
     ToggleNumbers,
     ToggleMono,
@@ -134,6 +136,7 @@ struct Editor {
     /// Run after a successful save (Save chosen in an unsaved-changes question).
     after_save: After,
     area: WidgetId,
+    preview:WidgetId,preview_request:u64,
     notice: WidgetId,
     notice_text: WidgetId,
     findbar: WidgetId,
@@ -192,6 +195,7 @@ impl Editor {
             },
             ask: Ask::None,
             after_save: After::Nothing,
+            preview:WidgetId::NONE,preview_request:0,
             area: WidgetId::NONE,
             notice: WidgetId::NONE,
             notice_text: WidgetId::NONE,
@@ -222,6 +226,7 @@ impl Editor {
             last_cpu: 0,
         };
         e.build(ui);
+        ui.set_visible(e.preview,false);
         e.doc.saved_rev = ui.text_revision(e.area);
         ui.on_key(|key, m, _| shortcut(key, m));
         ui.on_close_requested(Msg::Close);
@@ -293,6 +298,7 @@ impl Editor {
                             .tooltip("Find (Ctrl+F)")
                             .on_click(Msg::Find);
                         b.spacer().fill();
+                        b.button("Preview").script_id("markdown-preview").tooltip("Toggle Markdown reading view (F6)").on_click(Msg::Preview);
                         b.button("Wrap")
                             .flat()
                             .tooltip("Word wrap (Alt+Z)")
@@ -390,6 +396,7 @@ impl Editor {
                     .on_select(|_| Msg::Cursor)
                     .on_context_menu(|_| Msg::Context)
                     .bind(&mut e.area);
+                b.text_area("").read_only(true).wrap(true).fill().bind(&mut e.preview);
                 b.row()
                     .insets(Insets::xy(12, 4))
                     .spacing(18)
@@ -546,6 +553,7 @@ impl Editor {
             saved_rev: 0,
             mtime: md.modified(),
         };
+        ui.set_visible(self.preview,false);ui.set_visible(self.area,true);self.preview_request=self.preview_request.wrapping_add(1);
         ui.load_text(self.area, d.text);
         let mut o = ui.text_options(self.area);
         o.read_only = lossy;
@@ -579,6 +587,7 @@ impl Editor {
     }
 
     fn reset_doc(&mut self, ui: &mut Ui<Msg>, path: Option<String>) {
+        ui.set_visible(self.preview,false);ui.set_visible(self.area,true);self.preview_request=self.preview_request.wrapping_add(1);
         ui.load_text(self.area, String::new());
         let mut o = ui.text_options(self.area);
         o.read_only = false;
@@ -1113,6 +1122,7 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
         };
     }
     match key {
+        Key::F(6) => Some(Msg::Preview),
         Key::F(3) => Some(if m.shift {
             Msg::FindPrev
         } else {
@@ -1255,6 +1265,12 @@ impl Editor {
                     ui.after(250, Msg::Research(self.find_gen));
                 }
             }
+            Msg::Preview=>{
+                self.preview_request=self.preview_request.wrapping_add(1);
+                if ui.is_visible(self.preview){ui.set_visible(self.preview,false);ui.set_visible(self.area,true);ui.focus(self.area)}
+                else{let text=String::from(ui.text(self.area));let request=self.preview_request;ui.set_visible(self.area,false);ui.set_visible(self.preview,true);ui.load_text(self.preview,String::from("Rendering Markdown…"));if let Err(e)=self.cx.background(move||editor::markdown::render(&text),move|r|Msg::PreviewReady(request,r)){ui.load_text(self.preview,format!("Cannot render: {e:?}"));}}
+            }
+            Msg::PreviewReady(request,result)=>{if self.preview_request==request && ui.is_visible(self.preview){ui.load_text(self.preview,result.unwrap_or_else(|e|format!("Cannot render: {e:?}")));}}
             Msg::Cursor => self.status_pos(ui),
             Msg::Context => self.context_menu(ui),
             Msg::Menu => self.menu(ui),

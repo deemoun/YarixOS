@@ -1,5 +1,8 @@
 //! Read-only FAT16/32 on a whole device or an MBR primary partition.
-use super::*;
+use crate::{Error, Result};
+use alloc::{format, sync::Arc};
+
+use crate::SectorReader;
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 fn u16at(s: &[u8], i: usize) -> u64 {
     u16::from_le_bytes(s[i..i + 2].try_into().unwrap()) as u64
@@ -8,7 +11,7 @@ fn u32at(s: &[u8], i: usize) -> u64 {
     u32::from_le_bytes(s[i..i + 4].try_into().unwrap()) as u64
 }
 struct Fat {
-    disk: Arc<Disk>,
+    disk: Arc<dyn SectorReader>,
     fat: u64,
     data: u64,
     spc: u64,
@@ -16,18 +19,20 @@ struct Fat {
     wide: bool,
     root: u64,
 }
-struct Entry {
+/// A file or directory on a mounted FAT volume.
+pub struct Entry {
     fat: Arc<Fat>,
     start: u64,
     len: u64,
     dir: bool,
     depth: u8,
 }
-pub(super) fn probe(disk: &Arc<Disk>, m: &[u8; 512]) -> Option<Arc<dyn Node>> {
-    if m[510..] != [85, 170] {
+/// Locate the root directory using the supplied sector zero and sector reader.
+pub fn probe(disk: Arc<dyn SectorReader>, m: &[u8; 512]) -> Option<Entry> {
+    if disk.sector_size() != 512 || m[510..] != [85, 170] {
         return None;
     }
-    if let Some(root) = boot(disk, 0, disk.blocks, m) {
+    if let Some(root) = boot(&disk, 0, disk.sector_count(), m) {
         return Some(root);
     }
     for p in m[446..510].chunks_exact(16) {
@@ -36,18 +41,18 @@ pub(super) fn probe(disk: &Arc<Disk>, m: &[u8; 512]) -> Option<Arc<dyn Node>> {
         }
         let base = u32at(p, 8);
         let len = u32at(p, 12);
-        if base == 0 || base + len > disk.blocks {
+        if base == 0 || base + len > disk.sector_count() {
             continue;
         }
         let mut sector = [0; 512];
-        disk.sector(base, &mut sector).ok()?;
-        if let Some(root) = boot(disk, base, len, &sector) {
+        disk.read_sector(base, &mut sector).ok()?;
+        if let Some(root) = boot(&disk, base, len, &sector) {
             return Some(root);
         }
     }
     None
 }
-fn boot(disk: &Arc<Disk>, base: u64, len: u64, s: &[u8]) -> Option<Arc<dyn Node>> {
+fn boot(disk: &Arc<dyn SectorReader>, base: u64, len: u64, s: &[u8]) -> Option<Entry> {
     let spc = s[13] as u64;
     let reserved = u16at(s, 14);
     let copies = s[16] as u64;
@@ -93,19 +98,19 @@ fn boot(disk: &Arc<Disk>, base: u64, len: u64, s: &[u8]) -> Option<Arc<dyn Node>
         wide,
         root: base + overhead - fixed,
     });
-    Some(Arc::new(Entry {
+    Some(Entry {
         fat,
         start,
         len: 0,
         dir: true,
         depth: 0,
-    }))
+    })
 }
 impl Fat {
-    fn next(&self, c: u64) -> KResult<Option<u64>> {
+    fn next(&self, c: u64) -> Result<Option<u64>> {
         let pos = c * if self.wide { 4 } else { 2 };
         let mut b = [0; 512];
-        self.disk.sector(self.fat + pos / 512, &mut b)?;
+        self.disk.read_sector(self.fat + pos / 512, &mut b)?;
         let i = (pos % 512) as usize;
         let n = if self.wide {
             u32at(&b, i) & 0xfffffff
@@ -116,13 +121,13 @@ impl Fat {
             return Ok(None);
         }
         if !(2..self.count + 2).contains(&n) || n >= if self.wide { 0xffffff0 } else { 0xfff0 } {
-            return Err(Error::IO);
+            return Err(Error::Io);
         }
         Ok(Some(n))
     }
 }
 impl Entry {
-    fn sectors(&self, skip: u64, mut visit: impl FnMut(&[u8; 512]) -> bool) -> KResult<()> {
+    fn sectors(&self, skip: u64, mut visit: impl FnMut(&[u8; 512]) -> bool) -> Result<()> {
         let f = &self.fat;
         let mut c = self.start;
         let mut seen = BTreeSet::new();
@@ -133,16 +138,16 @@ impl Entry {
                 (f.root, f.data - f.root)
             } else {
                 if !(2..f.count + 2).contains(&c) || seen.len() >= 16384 || !seen.insert(c) {
-                    return Err(Error::IO);
+                    return Err(Error::Io);
                 }
                 (f.data + (c - 2) * f.spc, f.spc)
             };
             for j in 0..count {
                 if self.dir && at >= 512 {
-                    return Err(Error::IO);
+                    return Err(Error::Io);
                 }
                 if at >= skip {
-                    f.disk.sector(base + j, &mut b)?;
+                    f.disk.read_sector(base + j, &mut b)?;
                     if !visit(&b) {
                         return Ok(());
                     }
@@ -157,12 +162,13 @@ impl Entry {
         }
         Ok(())
     }
-    fn children(&self, mut visit: impl FnMut(&str, Entry) -> bool) -> KResult<()> {
+    /// Visit live directory entries in disk order until the callback returns false.
+    pub fn children(&self, mut visit: impl FnMut(&str, Entry) -> bool) -> Result<()> {
         if !self.dir {
-            return Err(Error::NOT_DIR);
+            return Err(Error::NotDir);
         }
         if self.depth >= 32 {
-            return Err(Error::IO);
+            return Err(Error::Io);
         }
         let mut lfn = Vec::<u16>::new();
         let mut expected = 0;
@@ -247,44 +253,32 @@ impl Entry {
         })
     }
 }
-impl Node for Entry {
-    fn kind(&self) -> u32 {
-        if self.dir { KIND_DIR } else { KIND_FILE }
+impl Entry {
+    /// Whether this entry is a directory.
+    pub fn is_dir(&self) -> bool {
+        self.dir
     }
-    fn size(&self) -> u64 {
+    /// File length in bytes, or zero for directories.
+    pub fn size(&self) -> u64 {
         self.len
     }
-    fn lookup(&self, name: &str) -> KResult<Arc<dyn Node>> {
+    /// Resolve a single child name with ASCII case folding.
+    pub fn lookup(&self, name: &str) -> Result<Entry> {
         let mut found = None;
         self.children(|n, e| {
             if name.eq_ignore_ascii_case(n) {
-                found = Some(Arc::new(e) as Arc<dyn Node>);
+                found = Some(e);
                 false
             } else {
                 true
             }
         })?;
-        found.ok_or(Error::NOT_FOUND)
+        found.ok_or(Error::NotFound)
     }
-    fn readdir(&self, cookie: u64, out: &mut [DirEntry]) -> KResult<(usize, u64)> {
-        if out.is_empty() {
-            return Ok((0, cookie));
-        }
-        let mut pos = 0;
-        let mut count = 0;
-        self.children(|name, e| {
-            pos += 1;
-            if pos > cookie {
-                out[count] = fs::dirent(name, e.kind(), e.len, 0);
-                count += 1
-            }
-            count < out.len()
-        })?;
-        Ok((count, cookie + count as u64))
-    }
-    fn read_at(&self, offset: u64, out: &mut [u8]) -> KResult<usize> {
+    /// Read bytes from a file, returning zero at end of file.
+    pub fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
         if self.dir {
-            return Err(Error::IS_DIR);
+            return Err(Error::IsDir);
         }
         let len = out.len().min(self.len.saturating_sub(offset) as usize);
         if len == 0 {
@@ -300,7 +294,7 @@ impl Node for Entry {
             done < len
         })?;
         if done != len {
-            return Err(Error::IO);
+            return Err(Error::Io);
         }
         Ok(done)
     }

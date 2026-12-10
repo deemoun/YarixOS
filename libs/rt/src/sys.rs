@@ -730,6 +730,8 @@ pub fn net_packet_history(out: &mut [u8]) -> Result<usize> {
         .map(|n| n as usize)
 }
 
+pub fn hardware_watch(h:u32)->Result<u64>{ret(raw(sys::HARDWARE_WATCH,h.into(),0,0,0,0,0))}
+
 pub fn net_watch() -> Result<u32> {
     ret(raw(sys::NET_WATCH, 0, 0, 0, 0, 0, 0)).map(|v| v as u32)
 }
@@ -830,3 +832,5 @@ pub fn http_view(resource: u32, id: u64, response: bool, offset: usize, buf: &mu
     ret(raw(sys::HTTP_INSPECT, if id == 0 { 3 } else { 4 + response as u64 }, id, offset as u64,
         buf.as_mut_ptr() as u64, buf.len() as u64, resource as u64)).map(|n| n as usize)
 }
+
+pub fn log_watch(h:u32)->Result<u64>{ret(raw(sys::LOG_WATCH,h.into(),0,0,0,0,0))}

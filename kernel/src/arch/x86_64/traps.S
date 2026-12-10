@@ -17,6 +17,7 @@ native_enter:
  mov r9,rdx
  mov ecx,0xc0000080
  rdmsr
+ and eax,-2 // SCE off: Linux SYSCALL is dispatched from the user #UD frame.
  or eax,0x800
  wrmsr
  mov ax,16

@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><title>YarixScript language and examples</title>
+<h1>YarixScript language and examples</h1>
+<h2>First run</h2><p>Open Terminal and run this command. The interpreter launches Calculator, asks it to evaluate an expression and checks the returned text. A failed expectation stops the script.</p><pre>ys /examples/calculator.ys</pre><h2>Read a script</h2><p>let binds a name to a result. A dot invokes an operation on that result. Quotation marks delimit strings. expect checks a condition. This entire example is installed as /examples/calculator.ys.</p><pre>let calc = launch(&quot;Calculator&quot;)
+expect calc.evaluate(&quot;6*7&quot;) == &quot;42&quot;
+calc.result()</pre><h2>Discover a target</h2><p>Open Counter, then list windows and inspect Counter. If several copies are open, substitute the numeric PID from the list. Inspection shows which operations this instance exposes. An app must opt in to desktop automation.</p><pre>ys windows
+ys inspect Counter</pre><h2>Use a control or an application function</h2><p>click sends a widget action through the UI. increment calls a Counter-specific function. Both change the same underlying value. The example expects a fresh counter starting at zero.</p><pre>let counter = launch(&quot;Counter&quot;).window()
+expect counter.value() == &quot;0&quot;
+counter.click(&quot;Add one&quot;)
+expect counter.value() == &quot;1&quot;
+expect counter.increment() == &quot;2&quot;</pre><h2>Wait for the right document</h2><p>The installed edit-note script expects /data/notes.txt and modifies it. It opens the file through Files, waits up to five seconds for the matching Editor window, appends text, saves, then checks the actual file. Use a disposable note when trying it.</p><pre># Create /data/notes.txt before running this example.
+let files = launch(&quot;Files&quot;).window()
+files.go(&quot;/data&quot;)
+files.item(&quot;notes.txt&quot;).open()
+let editor = wait window(app: &quot;Editor&quot;, title: &quot;notes.txt&quot;, timeout: 5s)
+editor.press(&quot;Ctrl+End&quot;)
+editor.type(&quot;\nEdited by YarixScript&quot;)
+editor.press(&quot;Ctrl+S&quot;)
+expect read_text(&quot;/data/notes.txt&quot;).ends_with(&quot;Edited by YarixScript&quot;)</pre><h2>Drive a web page</h2><p>web opens a document for the script. should_see checks visible text. link follows a named link and url inspects the resulting address. fill changes a form field and submit selects its button. requests, status and text expose what happened. The installed example starts from local files.</p><pre>let page = web(&quot;/examples/web.html&quot;)
+page.should_see(&quot;YarixScript web example&quot;)
+page.link(&quot;sample form&quot;).click()
+page.should_see(&quot;Message&quot;)
+expect page.url().ends_with(&quot;/post.html&quot;)
+page.url()
+
+let response = web(&quot;/examples/post.html&quot;)
+response.fill(&quot;message&quot;, &quot;Hello from YarixScript&quot;)
+response.submit(&quot;Send&quot;)
+response.requests()
+response.status()
+response.text()</pre><h2>Write your own script</h2><p>In Editor, save the three lines from the Calculator example as /data/answer.ys. Change the expression to 7*8 and the expected string to "56". Run <code>ys /data/answer.ys</code> in Terminal. Change only the expected result and run it again to see which assertion failed. Double-quoted strings accept JSON escapes such as <code>\n</code> for a newline.</p><h2>Troubleshoot</h2><p>If a window wait expires, use ys windows and inspect its title or PID. Run desktop scripts from the guest Terminal or serial shell with automation authority. A local web-only script can run independently of desktop window access.</p><pre>ys apps
+ys inspect --focused</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

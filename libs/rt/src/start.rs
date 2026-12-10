@@ -223,6 +223,8 @@ macro_rules! entry {
 /// C SDK threads keep their errno cell on their own stack for their entire lifetime.
 #[cfg(all(feature = "c-sdk", target_os = "none"))]
 pub(crate) fn install_errno(cell: *mut i32) {
+    #[cfg(target_arch="x86_64")]
+    crate::sys::syscall(vibe_abi::sys::THREAD_LOCAL_PTR,[cell as u64,0,0,0,0,0]);
     // SAFETY: TPIDR_EL0 is userspace-owned and context-switched by the kernel.
     #[cfg(target_arch = "aarch64")]
     unsafe {

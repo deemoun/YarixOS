@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>cut — Select byte (-b), character (-c) or field (-f) positions</title>
+<h1>cut — Select byte (-b), character (-c) or field (-f) positions</h1>
+<h2>Syntax</h2><pre>cut -b LIST | -c LIST | -f LIST [-d DELIM] [-s] [--complement] [FILE...]</pre>
+<p>Select byte (-b), character (-c) or field (-f) positions. Lists use one-based numbers and ranges. -d sets the field delimiter, -s skips undelimited lines and --complement selects everything outside the list.</p>
+<h2>Try it</h2><pre>printf &#x27;disk:42\n&#x27; | cut -d : -f 2</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

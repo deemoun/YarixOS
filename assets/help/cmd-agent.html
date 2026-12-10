@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>agent — Start an agent session</title>
+<h1>agent — Start an agent session</h1>
+<h2>Syntax</h2><pre>agent [-p PROMPT] [--yes] [--continue] [--workspace DIR] [--provider anthropic|deepseek] [--model M] [--endpoint URL] [--max-tokens N] [--fetch-origin URL]... [--fetch-private ADDR[:PORT]]...
+       agent key status | key set anthropic|deepseek [https://host[:port]] [--yes] | key remove anthropic|deepseek [--yes]</pre>
+<p>Start an agent session. -p supplies a prompt, --continue resumes a session, --workspace sets the working folder and --yes approves prompts automatically. Choose provider, model, endpoint and token budget explicitly if needed. Each --fetch-origin or --fetch-private adds one allowed destination. The key subcommands manage stored credentials.</p>
+<h2>Try it</h2><pre>agent key status</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

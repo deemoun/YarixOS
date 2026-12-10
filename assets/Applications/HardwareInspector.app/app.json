@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.hardware",
+  "name": "Hardware Inspector",
+  "entry": "bin/hardware",
+  "kind": "gui",
+  "icon": "cpu",
+  "version": "1.0",
+  "functions": "open"
+}

@@ -275,6 +275,9 @@ pub struct UserPath<'a> {
 impl<'a> UserPath<'a> {
     pub fn parse(path: &'a str) -> KResult<UserPath<'a>> {
         let comps = normalize(path)?;
+        if comps.starts_with(&["data","modules"]) && !crate::proc::current_thread().is_some_and(|t| t.process.module_updater.load(core::sync::atomic::Ordering::Acquire)) {
+            return Err(Error::ACCESS);
+        }
         if in_secret_store(&comps) {
             return Err(Error::ACCESS);
         }
@@ -364,6 +367,13 @@ pub fn resolve(path: &str) -> KResult<Resolved> {
 pub struct OpenNode(Arc<dyn Node>);
 
 impl OpenNode {
+    pub(crate) fn for_module(path: &str) -> KResult<Self> {
+        let comps = normalize(path)?;
+        if !comps.starts_with(&["data","modules"]) && comps.as_slice() != ["etc","update.pub"] {
+            return Err(Error::ACCESS);
+        }
+        Ok(Self(resolve_comps_open(&comps)?.node))
+    }
     /// Opens a path from userspace (refused inside the secret store).
     pub fn new(path: &str) -> KResult<OpenNode> {
         Ok(OpenNode(

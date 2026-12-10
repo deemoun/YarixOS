@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>web — Read a URL, local file or stdin (-)</title>
+<h1>web — Read a URL, local file or stdin (-)</h1>
+<h2>Syntax</h2><pre>web [-r [--no-escape]] [--links] [--all] [--max N] [--offset N] [-i] [--base URL] [--allow-private] [--allow ADDR[:PORT]] [--max-time SECS] [--connect-timeout SECS] URL|-|FILE</pre>
+<p>Read a URL, local file or stdin (-). --links lists destinations, --all includes surrounding content, --max and --offset select an excerpt, -i shows information and --base resolves relative links. -r returns raw content, --no-escape disables raw control escaping. --allow permits a specific private address and optional port, --allow-private permits private targets. Timeouts are in seconds.</p>
+<h2>Try it</h2><pre>web --links /examples/web.html</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

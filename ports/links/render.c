@@ -51,7 +51,6 @@ void selected_item(struct terminal *t, void *item, void *session) { (void)t; (vo
 void sort_links(struct f_data *f) { (void)f; }
 
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
-size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
 char *strchr(const char *s, int c) {
     do { if (*s == (char)c) return (char *)s; } while (*s++);
     return NULL;

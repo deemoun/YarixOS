@@ -172,6 +172,17 @@ extern crate std;
 mod cache;
 mod crc;
 mod dir;
+pub mod fat;
+pub mod iso9660;
+/// Read-only logical block source for removable filesystems.
+pub trait SectorReader: Send + Sync {
+    /// Number of readable logical blocks.
+    fn sector_count(&self)->u64;
+    /// Bytes per logical block.
+    fn sector_size(&self)->usize;
+    /// Read exactly one logical block.
+    fn read_sector(&self,lba:u64,out:&mut[u8])->Result<()>;
+}
 mod file;
 mod fs;
 mod fsck;

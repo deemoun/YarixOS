@@ -49,6 +49,7 @@ pub fn mount() {
                 .is_none()
         );
     }
+    nodes.entry("media").or_insert(Node{path:"media",data:None});
     NODES.call_once(|| nodes);
 }
 pub fn lookup(path: &[u8]) -> Option<Node> {
@@ -104,4 +105,9 @@ impl Node {
             entry
         })
     }
+}
+
+pub fn stats()->vibe_abi::StatFs{
+    let bytes=include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"),"/system.img")).len();
+    let mut st=vibe_abi::StatFs{fs_id:1,block_size:4096,total_blocks:bytes.div_ceil(4096) as u64,flags:fs::FLAG_READ_ONLY,..Default::default()};st.name[..12].copy_from_slice(b"system image");st
 }

@@ -46,7 +46,7 @@ use vibe_gfx::{Canvas, Font, Size};
 use vibe_proto::Request;
 use vibe_rt::abi::{WaitItem, limits, obj, signals};
 use vibe_rt::display::{self, Display, Framebuffer};
-use vibe_rt::handle::{wait_item, wait_many};
+use vibe_rt::handle::{AsHandle, wait_item, wait_many};
 use vibe_rt::input::{InputEvent, InputQueue};
 use vibe_rt::process::{self, Command};
 use vibe_rt::service::{self, Listener};
@@ -275,7 +275,8 @@ fn main() -> i32 {
     eng.set_quick_launch(store.quick_launch());
     let _ = vibe_rt::fs::create_dir_all(vibe_rt::desktop::DIRECTORY);
 
-    if let (Some(volume), Some(resource)) = (store.volume(), &root) {
+    if let Some(volume) = store.volume() {
+        let resource=root.as_ref().unwrap_or(display.as_handle());
         let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
     }
     eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
@@ -804,7 +805,8 @@ impl Compositor {
                 }),
                 HostAction::TestSound => audio::preview(),
                 HostAction::SetVolume(value) => {
-                    if let Some(root) = &self.root {
+                    {
+                        let root=self.root.as_ref().unwrap_or(self.display.as_handle());
                         if let Err(e) = vibe_rt::sys::audio_set_volume(root.raw(), value) {
                             println!("compositor: volume: {:?}", e);
                             self.eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());

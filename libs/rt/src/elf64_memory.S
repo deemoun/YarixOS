@@ -43,7 +43,8 @@ bcmp:
 2: ret
 // The freestanding binary uses panic=abort. Hosted core may reference
 // unwind landing pads even though unwinding is unavailable.
-.global _Unwind_Resume,rust_eh_personality
+.weak _Unwind_Resume
+.global rust_eh_personality
 _Unwind_Resume:
 rust_eh_personality:
  ud2

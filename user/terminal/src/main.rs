@@ -665,11 +665,13 @@ fn main() -> i32 {
         return 1;
     };
     let bold = load("/fonts/SourceCodePro-Bold.ttf");
-    let (cols, rows) = (80, 24);
+    let args: Vec<&str> = process::args().skip(1).collect();
+    // Full-screen Linux programs such as Directory Navigator need at least 25 rows.
+    let rows = if matches!(args.first(), Some(&"linuxrun" | &"/bin/linuxrun")) { 28 } else { 24 };
+    let cols = 80;
     let term = Terminal::with_fonts(cols, rows, Config::default(), regular, bold);
     let px = term.pixel_size_for(cols, rows);
     let min = term.pixel_size_for(20, 5);
-    let args: Vec<&str> = process::args().skip(1).collect();
     let (path, rest) = match args.split_first() {
         Some((p, r)) => (*p, r),
         None => ("/bin/sh", &[][..]),

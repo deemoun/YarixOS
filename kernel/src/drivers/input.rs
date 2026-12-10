@@ -266,9 +266,24 @@ pub fn unsubscribe(q: &Arc<InputQueue>) {
     SUBSCRIBERS.lock().retain(|s| !Arc::ptr_eq(s, q));
 }
 
-/// Input devices found so far.
+// Preserve a USB endpoint's ID across reconnects but omit absent devices from snapshots.
+#[cfg(feature="pi-zero-2w")]
+static DETACHED:SpinLock<[bool;256]>=SpinLock::new([false;256]);
+#[cfg(feature="pi-zero-2w")]
+pub fn detach_port(id:u8){
+    DETACHED.lock()[id as usize]=true;
+    super::inventory::changed();
+}
+/// Currently attached input devices.
 pub fn devices() -> Vec<InputDeviceInfo> {
-    DEVICES.lock().clone()
+    let devices=DEVICES.lock().clone();
+    #[cfg(feature="pi-zero-2w")]
+    {
+        let detached=DETACHED.lock();
+        return devices.into_iter().filter(|d|!detached[d.id as usize]).collect();
+    }
+    #[cfg(not(feature="pi-zero-2w"))]
+    devices
 }
 
 /// Events published since boot (all devices).
@@ -282,6 +297,8 @@ pub fn register_device(mut info: InputDeviceInfo) -> u8 {
     info.id = d.len() as u8;
     let id = info.id;
     d.push(info);
+    drop(d);
+    super::inventory::changed();
     id
 }
 
@@ -306,6 +323,8 @@ pub fn register_port(address: u8, endpoint: u8, mut info: InputDeviceInfo) -> u8
     if let Some(id) = *key {
         info.id = id;
         DEVICES.lock()[id as usize] = info;
+        DETACHED.lock()[id as usize]=false;
+        super::inventory::changed();
         id
     } else {
         let id = register_device(info);

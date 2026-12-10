@@ -31,10 +31,18 @@ impl FpState {
     }
 }
 pub struct Thread {
-    process: UnsafeCell<ProcessState>,
+    process: alloc::rc::Rc<UnsafeCell<ProcessState>>,
+    waiting: core::cell::RefCell<Vec<vibe_abi::WaitItem>>,
+    deadline: core::cell::Cell<u64>,
+    futex: core::cell::Cell<Option<usize>>,
+    terminated: alloc::rc::Rc<core::cell::Cell<bool>>,
+    errno_cell: core::cell::Cell<usize>,
+    name: [u8;32],
+    cpu_ticks: AtomicU64,
+    pid: usize,
     fp: UnsafeCell<FpState>,
     pub vruntime: AtomicU64,
-    root: Root,
+    root: alloc::rc::Rc<Root>,
     context: UnsafeCell<Frame>,
     id: usize,
 }
@@ -72,6 +80,8 @@ struct Frame {
     ss: u64,
 }
 struct Scheduler {
+    compositor: Option<channel::Endpoint>,
+    updater: Option<alloc::rc::Weak<core::cell::Cell<Option<i64>>>>,
     queue: RunQueue,
     current: Arc<Thread>,
     switches: usize,
@@ -80,6 +90,7 @@ struct Scheduler {
     image: usize,
     parked: Vec<Arc<Thread>>,
     next_pid: usize,
+    idle_ticks: u64,
     ticks: u64,
     faulted: bool,
 }
@@ -111,7 +122,7 @@ fn thread(
     args: &[u8],
     handles: Vec<Object>,
 ) -> Arc<Thread> {
-    let root = Root::kernel(image);
+    let root = alloc::rc::Rc::new(Root::kernel(image));
     let entry = if let Some(data) = program {
         let parsed = elf::parse(
             &|offset, out| {
@@ -174,7 +185,22 @@ fn thread(
     };
 
     Arc::new(Thread {
-        process: UnsafeCell::new(ProcessState::new(handles)),
+        process: alloc::rc::Rc::new(UnsafeCell::new(ProcessState::new(handles))),
+        waiting: Default::default(),
+        deadline: core::cell::Cell::new(u64::MAX),
+        futex: Default::default(),
+        terminated: Default::default(),
+        errno_cell: Default::default(),
+        cpu_ticks: AtomicU64::new(0),
+        name: {
+            let path=args.split(|&b| b==0).next().unwrap_or_default();
+            let short=path.rsplit(|&b| b==b'/').next().unwrap_or_default();
+            let mut name=[0;32];
+            let len=short.len().min(31);
+            name[..len].copy_from_slice(&short[..len]);
+            name
+        },
+        pid: id,
         fp: UnsafeCell::new(FpState::initial()),
         id,
         root,
@@ -220,6 +246,8 @@ pub fn boot(image: usize) -> ! {
     // Interrupts are disabled until the first IRETQ into userspace.
     unsafe {
         *CPU.0.get() = Some(Scheduler {
+            compositor: None,
+            updater: None,
             queue,
             current: first,
             switches: 0,
@@ -228,7 +256,8 @@ pub fn boot(image: usize) -> ! {
             image,
             parked: Vec::new(),
             next_pid: 7,
-            ticks: 0,
+            idle_ticks: 0,
+        ticks: 0,
             faulted: false,
         });
         let stack = memory::pages(3) + 32768;
@@ -299,6 +328,12 @@ pub fn boot(image: usize) -> ! {
     }
     crate::platform::abort()
 }
+// Snapshot at kernel entry lets filesystem callbacks read time without borrowing the scheduler.
+static ENTRY_TICKS: AtomicU64 = AtomicU64::new(0);
+pub fn file_time_ns() -> u64 {
+    let ticks = ENTRY_TICKS.load(Ordering::Relaxed);
+    crate::rtc::wall_ns(ticks).map_or(ticks * 10_000_000, |ns| ns as u64)
+}
 #[unsafe(no_mangle)]
 static NESTED_TICKS: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
@@ -306,14 +341,35 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     // SAFETY: only this boot CPU enters through interrupt gates, with IF clear.
     let s = unsafe { (&mut *CPU.0.get()).as_mut().unwrap() };
     s.ticks += NESTED_TICKS.swap(0, Ordering::Relaxed);
+    ENTRY_TICKS.store(s.ticks, Ordering::Relaxed);
     drop(s.retired.take());
     let mut exited = false;
     let mut parked = false;
+    // SAFETY: the boot CPU exclusively owns the running process during a trap.
+    let linux = unsafe { (*s.current.process.get()).linux };
+    if linux && f.vector == 128 {
+        f.rax = (-38i64) as u64;
+        return s.current.root.0;
+    }
+    if linux && f.vector == 6 && f.cs & 3 == 3 {
+        let mut instruction = [0; 2];
+        if s.current.root.copy_in(f.rip as usize, &mut instruction).is_ok() && instruction == [0x0f, 0x05] {
+            f.rip += 2;
+            f.rcx = f.rip;
+            f.r11 = f.flags;
+            match f.rax {
+                60 | 231 => { f.vector = 128; f.rax = vibe_abi::sys::PROCESS_EXIT; f.rdi &= 255; }
+                1 => { f.rax = userspace::linux_write(s, f) as u64; return s.current.root.0; }
+                _ => { f.rax = (-38i64) as u64; return s.current.root.0; }
+            }
+        }
+    }
     match f.vector {
         32 => {
             // SAFETY: acknowledge the PIC master timer interrupt.
             unsafe { asm!("out 0x20,al",in("al")0x20u8,options(nostack)) };
             s.ticks += 1;
+            s.current.cpu_ticks.fetch_add(1, Ordering::Relaxed);
             s.current.vruntime.fetch_add(1, Ordering::Relaxed);
         }
         128 => match f.rax {
@@ -324,6 +380,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             vibe_abi::sys::CLOCK_GET => {
                 f.rax = s.ticks * 10_000_000;
                 return s.current.root.0;
+            }
+            vibe_abi::sys::THREAD_EXIT if s.current.id != s.current.pid => {
+                userspace::exit_worker(&s.current, f.rsi as usize, f.rdx as usize);
+                exited = true;
+            }
+            vibe_abi::sys::THREAD_YIELD => {
+                f.rax = 0;
             }
             vibe_abi::sys::PROCESS_EXIT => {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
@@ -384,20 +447,57 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             "PASS native x86-64: ring3, address spaces, timer preemption, syscalls ({} switches)",
             s.switches
         );
+        crate::bootlog::append(concat!("YarixOS native ", env!("YARIX_BUILD_ID"), "\n").as_bytes());
         crate::console::init();
+        crate::uhci::init();
+        crate::ac97::init();
+        crate::console::output(
+            concat!(
+                "YarixOS ",
+                env!("CARGO_PKG_VERSION"),
+                " ",
+                env!("YARIX_BUILD_ID"),
+                " native x86-64\n"
+            )
+            .as_bytes(),
+        );
+        if crate::platform::base_system() {
+            crate::console::output(b"Boot base system: modules disabled\n");
+        }
         crate::disk::mount();
+        let mut handles = alloc::vec![Object::Console, Object::Input];
+        if !crate::platform::base_system()
+            && (crate::ps2::active() || crate::uhci::keyboard())
+            && let Some(mode) = crate::screen::info()
+        {
+            let pages = mode.fb_size as usize / 4096;
+            if pages + 2048 < memory::available() {
+                handles.push(Object::Display(
+                    alloc::rc::Rc::new(core::cell::RefCell::new(alloc::rc::Rc::new(
+                        (0..pages)
+                            .map(|_| memory::FramePage(memory::pages(0)))
+                            .collect(),
+                    ))),
+                    alloc::rc::Rc::new(core::cell::Cell::new(0)),
+                ));
+                crate::bootlog::append(b"Display and input passed to init\n");
+                crate::warn!("init: graphical session enabled");
+            }
+        }
         s.queue.insert(thread(
             s.image,
             6,
             userspace::program(b"/bin/init"),
             b"/bin/init\0console=direct",
-            alloc::vec![Object::Console, Object::Input],
+            handles,
         ));
     }
     userspace::wake(s);
     while s.queue.is_empty() && !s.parked.is_empty() {
         crate::console::idle(s.parked.iter().any(|t| userspace::has_deadline(t)));
-        s.ticks += NESTED_TICKS.swap(0, Ordering::Relaxed);
+        let idle = NESTED_TICKS.swap(0, Ordering::Relaxed);
+        s.idle_ticks += idle;
+        s.ticks += idle;
         userspace::wake(s);
     }
     if let Some(next) = s.queue.pop_front() {

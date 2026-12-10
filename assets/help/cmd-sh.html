@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>sh — Run shell commands</title>
+<h1>sh — Run shell commands</h1>
+<h2>Syntax</h2><pre>sh [-c COMMANDS [NAME [ARG...]] | SCRIPT [ARG...]]</pre>
+<p>Run shell commands. Without arguments start an interactive shell. After -c the first extra word becomes $0, then $1, $2 and so on. Quote the command string so the inner shell expands it.</p>
+<h2>Try it</h2><pre>sh -c &#x27;printf &quot;%s=%s\n&quot; &quot;$0&quot; &quot;$1&quot;&#x27; mode demo</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

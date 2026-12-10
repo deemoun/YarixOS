@@ -7,16 +7,19 @@ It boots to a graphical desktop on QEMU’s `virt` machine and includes tools fo
 
 An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and SDHOST or SDHCI storage. The optional `--image --firmware DIR` build packages a FAT32 boot partition and a separate data partition. The experimental `--gadget` profile provides a USB shell and desktop preview through [Connect.html](boards/pi-zero-2w/Connect.html) on trusted hosts. QEMU `virt` remains the desktop target.
 
+Open **Help** in the desktop launcher for searchable offline examples of shell commands, CLI tools and YarixScript automation.
+
 ## x86-64 live desktop
 
-Run `./build-x86.sh` to build `target/x86-live/YarixOS-x86_64.iso` or
+Run `./build-x86.sh` to build the full native desktop at `target/x86-native/YarixOS-x86_64.iso` or
 `./run-x86.sh` to build and boot it in QEMU. Use `--img` for a raw disk
 or `./build-x86.sh --both` for both formats. The separate **Build x86-64
 live media** GitHub Actions workflow runs manually.
+The native QEMU launcher keeps a 512 MiB personal disk across boots and image rebuilds. Use `--data PATH` for a separate workspace or `--live-only` for a diskless boot.
 Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
-This experimental BIOS/UEFI session runs the shared desktop engine in memory.
-Press F3 for Hardware Inspector and F6 to export a report in QEMU. The ARM64 kernel and apps
-remain separate. See the [live boot guide](boot/x86-live/README.md).
+The BIOS and UEFI images share the ARM desktop application catalog. Use
+`--standalone` for the older firmware desktop with the F3 hardware inspector.
+See the [live boot guide](boot/x86-live/README.md).
 
 ## Run a prebuilt image
 
@@ -325,3 +328,14 @@ The Y-chip Start button opens the launcher. Right-click an app there to pin it b
 Search in **Settings** by feature, such as “volume”, “DNS”, or “dual pane”. **Sound** and the panel speaker control share the same output volume. Desktop preferences, including volume and ordered Quick Launch pins, are saved in `/data/etc/desktop.conf`. Files saves its default layout under `/data/AppSettings/com.yarixos.files/`. Earlier pin lists and Files preferences are read automatically.
 
 Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click a desktop file, folder or shortcut to **Copy** it or choose **Delete…**. Deletion asks for confirmation. Deleting a shortcut removes the link itself. Use **Paste** on the desktop background or in Files to copy the selection there. Files, folders and shortcuts in `/data/home/Desktop/` appear on the desktop automatically. Right-click the background and choose **Refresh** for an immediate update.
+
+### Graphics benchmark
+
+Run `gfxbench` from Terminal or the serial shell on ARM64 or native x86-64.
+Version 1 uses the shared software renderer on a 320×240 offscreen surface.
+One scene includes a clear and 32 opaque rectangles, 32 overlapping translucent
+rectangles, and 32 antialiased lines. Each pass gets a warm-up and three timed
+samples of at least 250 ms each. The score in scenes per second is the reciprocal
+of the sum of the median pass times. Display presentation is outside the timer.
+For repeatable comparisons, record the build profile, hardware or QEMU accelerator,
+and whether the desktop was running alongside the benchmark.

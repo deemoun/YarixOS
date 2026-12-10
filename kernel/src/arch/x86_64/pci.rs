@@ -17,6 +17,10 @@ fn read(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
 #[derive(Clone, Copy)]
 pub struct Function(u8, u8, u8);
 impl Function {
+    pub fn from_bdf(bdf: u32) -> Self { Self((bdf >> 8) as u8, ((bdf >> 3) & 31) as u8, (bdf & 7) as u8) }
+    pub fn bdf(self) -> u32 {
+        (self.0 as u32) << 8 | (self.1 as u32) << 3 | self.2 as u32
+    }
     pub fn read(self, offset: u8) -> u32 {
         read(self.0, self.1, self.2, offset)
     }
@@ -67,7 +71,13 @@ impl Function {
         }
     }
 }
+static INVENTORY: crate::once::Once<alloc::vec::Vec<vibe_abi::hardware::Device>> =
+    crate::once::Once::new();
+pub fn devices() -> &'static [vibe_abi::hardware::Device] {
+    INVENTORY.get().map_or(&[], |list| list.as_slice())
+}
 pub fn discover() {
+    let mut devices = alloc::vec::Vec::new();
     let mut buses = [false; 256];
     buses[0] = true;
     for bus in 0..=255u8 {
@@ -98,16 +108,27 @@ pub fn discover() {
                 let kind = match (id as u16, (id >> 16) as u16, class) {
                     (0x1af4, 0x1000 | 0x1041, _) => "virtio-net",
                     (0x1af4, 0x1001 | 0x1042, _) => "virtio-blk",
+                    (0x8086,0x2415,_) => "Intel AC97 audio",
                     (_, _, 0x010601) => "AHCI",
                     (_, _, 0x0c0330) => "xHCI",
-                    _ => continue,
+                    _ => "PCI function",
                 };
+                if id==0x1111_1234 && class>>8==0x0300{super::screen::probe_vga(Function(bus,slot,f).read(0x10));}
                 if kind == "AHCI" {
                     super::ahci::probe(Function(bus, slot, f));
                 }
                 if kind.starts_with("virtio-") {
                     super::virtio::Device::probe(Function(bus, slot, f), kind == "virtio-net");
                 }
+                let mut record = vibe_abi::hardware::Device {
+                    category: vibe_abi::hardware::PCI,
+                    first: (bus as u32) << 8 | (slot as u32) << 3 | f as u32,
+                    second: class,
+                    ids: id.rotate_left(16),
+                    ..vibe_abi::hardware::Device::EMPTY
+                };
+                record.name[..kind.len()].copy_from_slice(kind.as_bytes());
+                devices.push(record);
                 crate::warn!(
                     "PCI {bus:02x}:{slot:02x}.{f} {kind} {:04x}:{:04x}",
                     id as u16,
@@ -116,4 +137,5 @@ pub fn discover() {
             }
         }
     }
+    let _ = INVENTORY.set(devices);
 }

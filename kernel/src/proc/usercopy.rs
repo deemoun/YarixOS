@@ -98,6 +98,10 @@ unsafe impl Pod for vibe_abi::ProcInfo {}
 unsafe impl Pod for vibe_abi::ThreadInfo {}
 // SAFETY: as above.
 unsafe impl Pod for vibe_abi::SysInfo {}
+// SAFETY: integer fields and byte array with no padding (88 bytes).
+unsafe impl Pod for vibe_abi::hardware::Device {}
+// SAFETY: 176 bytes of integer fields, including a padding-free Device.
+unsafe impl Pod for vibe_abi::hardware::Node {}
 // SAFETY: plain `repr(C)` integers and arrays of them, no padding.
 unsafe impl Pod for vibe_abi::MemInfo {}
 // SAFETY: as above.

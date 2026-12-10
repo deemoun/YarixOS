@@ -103,6 +103,7 @@ pub struct Command<'a> {
     handles: Vec<Handle>,
     name: &'a str,
     cpu: u32,
+    linux: bool,
     env: crate::env::Changes,
     /// The error stream ([`Command::stderr`]), moved in after the other handles.
     stderr: Option<Handle>,
@@ -123,12 +124,15 @@ impl<'a> Command<'a> {
             handles: Vec::new(),
             name: "",
             cpu: CPU_ANY,
+            linux: false,
             env: crate::env::Changes::default(),
             stderr: None,
             declarations: Vec::new(),
             bad_arg: false,
         }
     }
+
+    pub fn linux(mut self) -> Self { self.linux = true; self }
 
     pub fn arg(mut self, a: &str) -> Self {
         self.bad_arg |= a.as_bytes() == crate::env::MARK || a.contains('\0');
@@ -241,7 +245,12 @@ impl<'a> Command<'a> {
     /// error stream: the same command fits everywhere or nowhere).
     pub fn spawn(mut self) -> Result<Process> {
         self.validate()?;
-        crate::env::encode_for_child(&self.env, &mut self.args);
+        if !self.linux {
+            crate::env::encode_for_child(&self.env, &mut self.args);
+        } else if cfg!(target_arch="aarch64") {
+            self.args.extend_from_slice(b"\0\x1e\0");
+            self.args.extend_from_slice(self.env.cwd.as_deref().unwrap_or(&crate::env::current_dir()).as_bytes());
+        }
         if self.args.len() > ARGS_ROOM {
             return Err(crate::Error::TOO_BIG);
         }
@@ -266,7 +275,7 @@ impl<'a> Command<'a> {
             name: self.name.as_ptr() as u64,
             name_len: self.name.len() as u64,
             cpu: self.cpu,
-            flags: 0,
+            flags: if self.linux { vibe_abi::SPAWN_LINUX } else { 0 },
         };
         let r = sys::process_spawn(&a);
         if r.is_ok() {

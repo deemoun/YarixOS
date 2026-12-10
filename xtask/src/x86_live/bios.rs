@@ -1,15 +1,20 @@
 //! Flatten the linked PE at its preferred address for the BIOS loader.
 use std::{fs, path::Path, process::Command};
-pub(super) fn install(disk: &mut [u8], app: &[u8], dest: &Path) -> Result<(), String> {
+pub(super) fn install(
+    disk: &mut [u8],
+    app: &[u8],
+    dest: &Path,
+    capacity: usize,
+) -> Result<(), String> {
     let word = |i: usize| u16::from_le_bytes(app[i..i + 2].try_into().unwrap()) as usize;
     let dword = |i: usize| u32::from_le_bytes(app[i..i + 4].try_into().unwrap()) as usize;
     let pe = dword(60);
     let size = dword(pe + 80);
     let entry = dword(pe + 40);
-    if size > 4 << 20 || entry >= size || dword(pe + 48) != 0x1000000 || dword(pe + 52) != 0 {
+    if size > capacity || entry >= size || dword(pe + 48) != 0x1000000 || dword(pe + 52) != 0 {
         return Err("unexpected BIOS PE layout".into());
     }
-    let flat = &mut disk[65 << 20..69 << 20];
+    let flat = &mut disk[65 << 20..(65 << 20) + capacity];
     let headers = dword(pe + 84);
     flat[..headers].copy_from_slice(&app[..headers]);
     for n in 0..word(pe + 6) {

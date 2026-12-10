@@ -45,7 +45,7 @@ Class codes are hexadecimal. Native means a bound YarixOS driver. This live
 build currently uses firmware or legacy input and display paths, so devices
 show None even when firmware can use them.
 
-In `./run-x86.sh`, F6 sends a text report to the host path printed at
+In `./run-x86.sh --standalone`, F6 sends a text report to the host path printed at
 launch (`target/x86-live/hardware-*.txt`). Each export appends a snapshot.
 For custom QEMU runs add `-debugcon file:hardware.txt`. On physical machines
 the inventory is view-only. No files are written by the guest.
@@ -57,12 +57,12 @@ Run these commands from the repository root.
 
 | Command | Result |
 | --- | --- |
-| `./build-x86.sh` | Build the hybrid ISO |
-| `./build-x86.sh --img` | Build the raw disk |
-| `./build-x86.sh --both` | Build both with one EFI compilation |
-| `./run-x86.sh` | Build and launch the ISO as a CD-ROM in QEMU |
-| `./run-x86.sh --img` | Build and launch the IMG as a USB drive |
-| `./run-x86.sh --iso-usb --no-build` | Boot an existing ISO as USB |
+| `./build-x86.sh --standalone` | Build the hybrid ISO |
+| `./build-x86.sh --standalone --img` | Build the raw disk |
+| `./build-x86.sh --standalone --both` | Build both with one EFI compilation |
+| `./run-x86.sh --standalone` | Build and launch the ISO as a CD-ROM in QEMU |
+| `./run-x86.sh --standalone --img` | Build and launch the IMG as a USB drive |
+| `./run-x86.sh --standalone --iso-usb --no-build` | Boot an existing ISO as USB |
 
 The build script calls `cargo xtask x86-live` with the same options.
 Images and matching `.sha256` files go into `target/x86-live/`.
@@ -123,16 +123,35 @@ The native image currently has no entropy or network driver. SSH startup
 reports the missing entropy source and keeps remote login closed.
 
 Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
-`--bios`. The tests enter commands through the serial port. The graphical
-desktop continues to use the default x86-live build. The native kernel accepts i8042 keyboard and mouse input. On QEMU q35 it
+`--bios`. The tests enter commands through the serial port. The native image includes the shared userspace desktop, Terminal and Hardware Inspector.
+Normal startup hands the firmware display and i8042 input to init. COM1 remains a shell.
+For framebuffer recovery press B at the EFI prompt or hold Shift during BIOS boot.
+Run `bootlog` to read startup messages and `update list` to inspect active module versions. The native kernel accepts i8042 keyboard and mouse input. On QEMU q35 it
 can mount a preformatted whole-disk vibe-fs volume at `/data` through
-VirtIO PCI block or SATA AHCI. Run `sync` after writing to commit changes.
+VirtIO PCI block or SATA AHCI. Closing a writable file and creating, renaming or removing directory entries commit the volume. Files can also remove empty folders. Native file timestamps use the PC clock when available. Use `sync` to commit pending writes to files that are still open.
 
-To exercise persistence, create a new disposable disk with
-`cargo run -p vibe-fs --features std --example vibefs -- mkfs data.img --size 8M`.
-Attach it to q35 with `-drive file=data.img,format=raw,if=none,id=data` and
-either `-device virtio-blk-pci,drive=data` or
-`-device ide-hd,drive=data,bus=ide.1`. Boot the native ISO, run
-`write /data/example hello` and `sync`, then reboot with the same data
-disk and run `cat /data/example`. Native USB HID, networking and graphics
-remain pending.
+### Keep your files between boots
+
+`./run-x86.sh` creates a 512 MiB personal disk once and prints its path. On macOS it lives in `~/Library/Application Support/YarixOS/x86-64/data.img`. Linux uses `$XDG_DATA_HOME/YarixOS/x86-64/data.img`, defaulting to `~/.local/share/YarixOS/x86-64/data.img`. Rebuilding the OS or switching firmware reuses the same data. Use `--data PATH` to select another image, or `--live-only` for a diskless session. Back up the personal disk while the VM is stopped.
+
+For Proxmox, decompress the release's `YarixOS-data.img.gz`, import the resulting raw disk into the VM, and attach it as a **VirtIO Block** disk. Keep the ISO mounted as the boot CD. The Files app uses `/data/home` and Disk Utility shows the writable `/data` volume. An empty disk image can also be created with `python3 xtask/tests/x86_data.py ./YarixOS-data.img`.
+
+### Native USB pointer in Proxmox
+
+Use the native ISO with an i440fx VM and a UHCI USB controller. Enable **Use tablet for pointer**, attach the ISO and fully stop and start the VM. In the guest, run `bootlog` and look for `UHCI USB tablet ready`. Move the noVNC pointer to opposite corners, click a window and test scrolling. The driver also supports a USB boot-protocol mouse with relative motion and three buttons. A boot-protocol USB keyboard can occupy the other root port. Both devices must be present at boot. Run `python3 xtask/tests/x86_live.py --native --usb-hid --bios` to exercise the keyboard and tablet together with PS/2 disabled. USB hubs, xHCI and runtime attachment are outside this driver.
+
+### Native USB flash drives and data CDs
+
+Attach USB bulk-only storage directly to UHCI root ports before power-on. Insert the disc before starting the VM. Run `ls /media` in the guest to find the assigned directories, then use `ls /media/usb0` or `cat /media/usb0/probe.txt`. Mounts are read-only. The flash driver reads FAT16/32 with 512-byte sectors, including MBR primary partitions. The optical driver reads single-extent files from the ISO 9660 primary directory tree. Up to four UHCI controllers can provide additional root ports when the keyboard and pointer occupy the first pair.
+
+The native desktop uses the same application catalog, bundles and programs as ARM. Build and run scripts select it by default. The panel reads UTC from the PC real-time clock and applies the desktop timezone. Change desktop resolution in Settings. Standard VGA uses hardware modes within adapter memory and other firmware displays scale the desktop into their existing framebuffer. List /media again to detect an optical medium change in a boot-attached drive. Live kernel messages are available on optical-only boots. An existing writable vibe-fs /data volume enables the bounded persistent system log.
+
+### Native x86 sound
+
+The native image supports 48 kHz, signed 16-bit stereo PCM output on the Intel
+ICH AC97 PCI controller (8086:2415). The graphical QEMU runner adds an AC97
+device. In Proxmox select **AC97** for the VM's audio device, choose a host
+audio backend that can deliver sound to the client, and fully stop and start
+the VM. Use the panel speaker menu's **Test Sound** or run `sound-test` in a
+shell. The menu volume applies to subsequent clips. Intel HD Audio and USB
+audio use different drivers and are currently unsupported by this x86 port.

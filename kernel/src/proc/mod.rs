@@ -76,16 +76,40 @@ struct ExitState {
     terminated: bool,
 }
 
+pub(crate) struct LinuxState {
+    pub(crate) tty: SpinLock<(u32,[u8;8])>,
+    pub(crate) cwd: SpinLock<alloc::string::String>,
+    pub(crate) termios: SpinLock<[u8;36]>,
+    pub(crate) epolls: SpinLock<alloc::collections::BTreeMap<u64,alloc::collections::BTreeMap<u64,(u32,u64)>>>,
+    pub(crate) nonblock: SpinLock<alloc::collections::BTreeSet<u64>>,
+    pub(crate) signals: SpinLock<alloc::collections::BTreeMap<u64,[u8;32]>>,
+    pub(crate) stdio: SpinLock<[u32; 3]>,
+}
+impl LinuxState {
+    fn new() -> Self { Self {
+            tty: SpinLock::new((0,[25,0,80,0,0,0,0,0])),
+            cwd: SpinLock::new(alloc::string::String::new()),
+            termios: SpinLock::new([0;36]),
+            epolls: SpinLock::new(alloc::collections::BTreeMap::new()),
+            nonblock: SpinLock::new(alloc::collections::BTreeSet::new()),
+            signals: SpinLock::new(alloc::collections::BTreeMap::new()),
+            stdio: SpinLock::new([0;3]),
+    } }
+}
+
 pub struct Process {
     pid: u64,
     parent: u64,
     name: [u8; limits::PROCESS_NAME_MAX],
     name_len: usize,
     pub vm: Vm,
+    pub(crate) linux: Option<alloc::boxed::Box<LinuxState>>,
     handles: SpinLock<HandleTable>,
     threads: SpinLock<Vec<Arc<UserThread>>>,
     exit: SpinLock<ExitState>,
     /// Set once the process is exiting: threads leave at their next kernel exit.
+    pub(crate) session_diagnostics: AtomicBool,
+    pub(crate) module_updater: AtomicBool,
     killed: AtomicBool,
     signals: SignalState,
     dead_cpu_ns: AtomicU64,
@@ -98,6 +122,10 @@ pub struct Process {
 
 impl Process {
     pub fn new(name: &[u8], parent: u64) -> KResult<Arc<Self>> {
+        Self::new_with_abi(name,parent,false)
+    }
+
+    pub(crate) fn new_with_abi(name:&[u8],parent:u64,linux:bool)->KResult<Arc<Self>> {
         if crate::mm::frame::stats().free_pages < crate::object::vmo::RESERVE_PAGES + 64 {
             return Err(Error::NO_MEMORY);
         }
@@ -127,6 +155,9 @@ impl Process {
                 code: None,
                 terminated: false,
             }),
+            linux: linux.then(||alloc::boxed::Box::new(LinuxState::new())),
+            session_diagnostics: AtomicBool::new(false),
+            module_updater: AtomicBool::new(false),
             killed: AtomicBool::new(false),
             signals: SignalState::new(0),
             dead_cpu_ns: AtomicU64::new(0),
@@ -225,6 +256,13 @@ impl Process {
         arg: u64,
         cpu: Option<usize>,
     ) -> KResult<Arc<UserThread>> {
+        self.create_with_start(UserStart::Native(entry,sp,arg),0,0,cpu)
+    }
+    pub(crate) fn create_with_frame(self:&Arc<Self>, frame:TrapFrame,tls:u64, clear:u64, parent_tid:u64,cpu:Option<usize>) -> KResult<Arc<UserThread>> {
+        self.create_with_start(UserStart::Clone(alloc::boxed::Box::new(frame),tls),clear,parent_tid,cpu)
+    }
+
+    fn create_with_start(self:&Arc<Self>,start:UserStart,clear:u64,parent_tid:u64,cpu:Option<usize>) -> KResult<Arc<UserThread>> {
         if LIVE_THREADS.load(Ordering::Relaxed) >= MAX_USER_THREADS {
             return Err(Error::LIMIT);
         }
@@ -240,7 +278,9 @@ impl Process {
             signals: SignalState::new(0),
             exit_code: AtomicI64::new(0),
             exit_requested: AtomicBool::new(false),
-            start: SpinLock::new(Some((entry, sp, arg))),
+            start: SpinLock::new(Some(start)),
+            linux_clear_tid: AtomicU64::new(clear),
+            linux_mask: AtomicU64::new(0),
             cpu: core::sync::atomic::AtomicU32::new(0),
             final_cpu_ns: AtomicU64::new(0),
         });
@@ -271,6 +311,7 @@ impl Process {
                 return Err(Error::LIMIT);
             }
             th.try_reserve(1).map_err(|_| Error::NO_MEMORY)?;
+            if parent_tid!=0 { usercopy::copy_to_user(parent_tid as usize,&(ut.tid() as u32).to_ne_bytes())?; }
             th.push(ut.clone());
         }
         LIVE_THREADS.fetch_add(1, Ordering::Relaxed);
@@ -422,6 +463,8 @@ pub const PROCESS_RIGHTS: u32 = rights::BASIC | rights::READ | rights::MANAGE;
 pub const THREAD_RIGHTS: u32 = rights::BASIC | rights::READ;
 
 /// Process-layer state of a user thread; also the `Thread` kernel object.
+enum UserStart { Native(u64,u64,u64), Clone(alloc::boxed::Box<TrapFrame>,u64) }
+
 pub struct UserThread {
     koid: u64,
     pub process: Arc<Process>,
@@ -430,7 +473,9 @@ pub struct UserThread {
     exit_code: AtomicI64,
     exit_requested: AtomicBool,
     /// Initial (entry, sp, arg), consumed when the thread first enters EL0.
-    start: SpinLock<Option<(u64, u64, u64)>>,
+    start: SpinLock<Option<UserStart>>,
+    pub(crate) linux_clear_tid: AtomicU64,
+    pub(crate) linux_mask: AtomicU64,
     /// CPU it was created on / last ran on (reported once the scheduler thread is gone).
     cpu: core::sync::atomic::AtomicU32,
     /// CPU time at exit (the scheduler thread may be gone by the time anyone asks).
@@ -538,8 +583,10 @@ fn trap_frame_of(t: &Thread) -> *mut TrapFrame {
 fn prepare_first_entry() {
     let t = sched::current();
     let ut = t.user().expect("user thread");
-    let (entry, sp, arg) = ut.start.lock().take().unwrap_or((0, 0, 0));
-    let tf = TrapFrame::new_user(entry, sp, arg);
+    let tf = match ut.start.lock().take().expect("new thread context") {
+        UserStart::Native(entry,sp,arg)=>TrapFrame::new_user(entry,sp,arg),
+        UserStart::Clone(frame,tls)=>{cpu::set_user_tls(tls);*frame}
+    };
     // SAFETY: the slot at the top of this thread's kernel stack is reserved for its user
     // TrapFrame (the thread's kernel code started below it) and nothing else uses it.
     unsafe { trap_frame_of(&t).write(tf) };
@@ -573,6 +620,10 @@ fn exit_current_thread() -> ! {
         } else {
             p.exit.lock().code.unwrap_or(0)
         };
+        let clear=ut.linux_clear_tid.load(Ordering::Acquire);
+        if clear!=0 && usercopy::copy_to_user(clear as usize,&0u32.to_ne_bytes()).is_ok() {
+            crate::object::futex::wake(p.pid(),clear as usize,1);
+        }
         // Leave the address space before anyone can tear it down.
         {
             let _irq = crate::sync::IrqGuard::new();
@@ -770,6 +821,7 @@ pub fn start_init() {
     ));
     match spawn::spawn(spawn::Request {
         path: "/bin/init",
+        linux: false,
         args: &blob,
         handles,
         name: None,

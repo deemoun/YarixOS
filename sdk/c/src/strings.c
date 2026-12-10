@@ -3,6 +3,8 @@
 #include <limits.h>
 #include <errno.h>
 
+size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
+
 int strncmp(const char *a, const char *b, size_t n) {
     while (n--) {
         int d = (unsigned char)*a - (unsigned char)*b;

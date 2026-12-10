@@ -933,6 +933,10 @@ fn emit(level: Option<Level>, args: fmt::Arguments) {
     if level.is_some() {
         let _ = text.write_str("\n");
     }
+    if let Some(level)=level{
+        let tag:&[u8]=match level{Level::Info=>b"[Info] ",Level::Warn=>b"[Warning] ",Level::Error=>b"[Error] ",Level::Debug=>b"[Debug] "};
+        crate::bootlog::record(&[tag,&text.b[..text.n],if text.len>text.n{b"...\n"}else{b""}]);
+    }
     let (body, need) = if text.len <= LINE_BUF {
         (Body::Text(&text.b[..text.n]), HEADER_MAX + text.n)
     } else {
@@ -1150,6 +1154,7 @@ fn drain_thread() {
     loop {
         let mut since = crate::time::now_ns();
         loop {
+            crate::bootlog::wake_readers();
             if FLUSHING.load(Ordering::Acquire) {
                 // A flush writes the output now: for good (power off), or until a test ends it.
                 DRAIN.wait_until(|| !FLUSHING.load(Ordering::Acquire));

@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>awk — Process records by field</title>
+<h1>awk — Process records by field</h1>
+<h2>Syntax</h2><pre>awk [-F sep] [-v name=value] [-f script | program] [file ...]</pre>
+<p>Process records by field. -F changes the field separator, -v initializes a variable and -f reads the program from a file. Without files awk reads the pipe. Quote the program so the shell preserves $1.</p>
+<h2>Try it</h2><pre>printf &#x27;disk:42\n&#x27; | awk -F : &#x27;{print $2}&#x27;</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

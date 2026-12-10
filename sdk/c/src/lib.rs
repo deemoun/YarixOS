@@ -3,6 +3,13 @@
 #![cfg(target_os = "none")]
 extern crate alloc;
 mod children;
+mod clocks;
+mod threads;
+#[cfg(feature = "dosbox")]
+#[path = "../../../ports/dosbox-pure/window.rs"]
+mod dos_window;
+#[cfg(all(feature = "dosbox", target_arch = "x86_64"))]
+mod dos_math;
 mod allocation;
 mod paths;
 mod terminal;
@@ -64,8 +71,12 @@ fn errno(e: Error) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn __yarix_errno() -> *mut i32 {
+    #[cfg(target_arch="x86_64")]
+    let ptr=vibe_rt::sys::syscall(vibe_abi::sys::THREAD_LOCAL_PTR,[0;6]) as *mut i32;
+    #[cfg(target_arch="aarch64")]
     let ptr;
     // SAFETY: the runtime installs one live errno cell per thread before entry.
+    #[cfg(target_arch="aarch64")]
     unsafe {
         core::arch::asm!("mrs {}, tpidr_el0",out(reg) ptr,options(nostack,nomem));
     }

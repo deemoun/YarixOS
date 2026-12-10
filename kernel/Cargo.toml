@@ -25,6 +25,7 @@ selftest = []
 pi-zero-2w = ["dep:yarix-brcm"]
 
 [dependencies]
+yarix-update = { path = "../libs/update" }
 yarix-brcm = { path = "../libs/brcm", optional = true }
 vibe-abi = { workspace = true }
 vibe-fs = { workspace = true }

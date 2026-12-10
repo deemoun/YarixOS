@@ -1,6 +1,6 @@
 //! DWC2 boot HID, direct or through one full-speed hub.
 pub(crate) mod gadget;
-mod storage;
+pub(crate) mod storage;
 use crate::{
     arch::cpu,
     drivers::input::{self, DeviceKind, InputDeviceInfo, InputEvent, ev::*},
@@ -227,6 +227,7 @@ fn run() -> Result<()> {
             Err("transfer failed") if d.hub.is_none() => {
                 let mut removed = devices.swap_remove(index);
                 publish(removed.kind, removed.device, &mut removed.old, &[0; 8]);
+                input::detach_port(removed.device);
             }
             Err(e) => return Err(e),
         }
@@ -255,12 +256,13 @@ fn hub_change(
             return true;
         }
         publish(d.kind, d.device, &mut d.old, &[0; 8]);
+        input::detach_port(d.device);
         false
     });
     storage::detach(address);
     if status[0] & 1 == 0 {
         if !initial {
-            crate::info!("USB: port {i} detached")
+            crate::bootlog::device(crate::bootlog::DeviceState::Removed,&alloc::format!("USB port {i}"));crate::info!("USB: port {i} detached")
         }
         return Ok(());
     }
@@ -419,6 +421,7 @@ fn enumerate(p: &mut Port, address: u8, devices: &mut alloc::vec::Vec<Hid>) -> R
                     ),
                 },
             );
+            crate::bootlog::device(crate::bootlog::DeviceState::Ready,&alloc::format!("USB {kind:?} {address}"));
             crate::info!("USB: {kind:?} ready");
             devices.push(Hid {
                 hub: None,
@@ -457,46 +460,14 @@ pub(super) fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8])
         };
         n += 1;
     };
-    if kind == DeviceKind::Mouse && r.len() >= 3 {
-        for i in 0..3 {
-            if (old[0] ^ r[0]) & (1 << i) != 0 {
-                push(EV_KEY, BTN_LEFT + i, ((r[0] >> i) & 1) as i32)
-            }
-        }
-        for i in 1..=2 {
-            if r[i] != 0 {
-                push(EV_REL, (i - 1) as u16, r[i] as i8 as i32)
-            }
-        }
-        // Some boot mice append a signed wheel delta after X and Y.
-        if let Some(&wheel) = r.get(3)
-            && wheel != 0
-        {
-            push(EV_REL, REL_WHEEL, wheel as i8 as i32);
-            if crate::bootargs::has("pi-input-test") {
-                crate::info!("USB: wheel delivered")
-            }
-        }
+    if kind==DeviceKind::Mouse && r.len()>=3{
+        vibe_abi::hid::mouse(old[0],r,|ty,code,value|{if code==REL_WHEEL && ty==EV_REL && crate::bootargs::has("pi-input-test"){crate::info!("USB: wheel delivered")}push(ty,code,value)});
         old[0] = r[0];
     } else if kind == DeviceKind::Keyboard
         && r.len() == 8
         && !r[2..].iter().any(|k| matches!(k, 1..=3))
     {
-        for (i, key) in [29, 42, 56, 125, 97, 54, 100, 126].into_iter().enumerate() {
-            if (old[0] ^ r[0]) & (1 << i) != 0 {
-                push(EV_KEY, key, ((r[0] >> i) & 1) as i32)
-            }
-        }
-        for (from, to, value) in [(&old[2..], &r[2..], 0), (&r[2..], &old[2..], 1)] {
-            for &k in from {
-                if !to.contains(&k)
-                    && let Some(&code) = KEYS.get(k as usize)
-                    && code != 0
-                {
-                    push(EV_KEY, code, value)
-                }
-            }
-        }
+        vibe_abi::hid::keyboard(old,r,|code,value|push(EV_KEY,code,value));
         old.copy_from_slice(r);
     } else {
         return false;
@@ -507,9 +478,3 @@ pub(super) fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8])
     }
     n > 1
 }
-#[rustfmt::skip]
-const KEYS:&[u16]=&[
-0,0,0,0,30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44,
-2,3,4,5,6,7,8,9,10,11,28,1,14,15,57,12,13,26,27,43,43,39,40,41,51,52,53,58,
-59,60,61,62,63,64,65,66,67,68,87,88,99,70,119,110,102,104,111,107,109,106,105,108,103,
-69,98,55,74,78,96,79,80,81,75,76,77,71,72,73,82,83,86,127];

@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.eventlog",
+  "name": "System Log",
+  "entry": "bin/eventlog",
+  "kind": "gui",
+  "icon": "terminal",
+  "version": "1.0",
+  "functions": "open"
+}

@@ -42,6 +42,11 @@ pub fn parse<E: Copy>(
     limit: usize,
     bad: E,
 ) -> Result<Parsed, E> {
+    parse_with_bias(read, size, machine, limit, bad, 0)
+}
+
+pub fn parse_with_bias<E: Copy>(read: &dyn Fn(usize, &mut [u8]) -> Result<(), E>, size: usize,
+    machine: u16, limit: usize, bad: E, bias: usize) -> Result<Parsed,E> {
     if size < 64 {
         return Err(bad);
     }
@@ -50,10 +55,10 @@ pub fn parse<E: Copy>(
     if &eh[0..4] != b"\x7fELF" || eh[4] != 2 || eh[5] != 1 || eh[6] != 1 {
         return Err(bad);
     }
-    if u16_at(&eh, 0x10) != ET_EXEC || u16_at(&eh, 0x12) != machine {
+    if u16_at(&eh, 0x10) != if bias == 0 { ET_EXEC } else { 3 } || u16_at(&eh, 0x12) != machine {
         return Err(bad);
     }
-    let entry = u64_at(&eh, 0x18);
+    let entry = u64_at(&eh, 0x18).checked_add(bias).ok_or(bad)?;
     let phoff = u64_at(&eh, 0x20);
     let phentsize = u16_at(&eh, 0x36) as usize;
     let phnum = u16_at(&eh, 0x38) as usize;
@@ -76,7 +81,7 @@ pub fn parse<E: Copy>(
         let s = Segment {
             flags: u32_at(p, 4),
             offset: u64_at(p, 8),
-            vaddr: u64_at(p, 16),
+            vaddr: u64_at(p, 16).checked_add(bias).ok_or(bad)?,
             filesz: u64_at(p, 32),
             memsz: u64_at(p, 40),
         };

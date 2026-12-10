@@ -32,6 +32,32 @@ def create_card(path):
         disk.write(entries)
 
 
+def create_optical(path):
+    """ISO 9660 primary volume with the same YARIX.TXT payload as the FAT fixture."""
+    image = bytearray(24 * 2048)
+    def record(name, extent, size, flags):
+        entry = bytearray((34 + len(name)) // 2 * 2)
+        entry[0] = len(entry)
+        for offset, value in [(2, extent), (10, size)]:
+            struct.pack_into("<I", entry, offset, value)
+            struct.pack_into(">I", entry, offset + 4, value)
+        entry[25] = flags
+        entry[28] = entry[31] = 1
+        entry[32] = len(name)
+        entry[33:33 + len(name)] = name
+        return entry
+    for sector, kind in [(16, 1), (17, 255)]:
+        image[sector*2048:sector*2048+7] = bytes([kind]) + b"CD001\x01"
+    base = 16 * 2048
+    image[base+128:base+132] = bytes([0, 8, 8, 0])
+    root = record(bytes([0]), 20, 2048, 2)
+    image[base+156:base+190] = root
+    directory = root + record(bytes([1]), 20, 2048, 2) + record(b"YARIX.TXT;1", 21, 519, 0)
+    image[20*2048:20*2048+len(directory)] = directory
+    image[21*2048+509:21*2048+519] = b"Yarix test"
+    path.write_bytes(image)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--release", action="store_true")
@@ -125,6 +151,9 @@ def main():
             drive.seek(69*512)
             drive.write(b"ix test")
         cmd.extend(["-drive", f"if=none,id=stick,file={stick},format=raw"])
+        optical = Path(tmp) / "disc.iso"
+        create_optical(optical)
+        cmd.extend(["-drive", f"if=none,id=disc,file={optical},format=raw,media=cdrom,readonly=on"])
         card = Path(tmp) / "sd.img"
         create_card(card)
         cmd.extend(["-drive", f"file={card},format=raw,if=sd"])
@@ -370,6 +399,12 @@ def check_display(guest, path):
     guest.stdin.flush()
     wait_for(guest, b"16384 sectors at /usb4/disk.img", b"fragmented FAT file read")
     guest.stdin.write(b"device_del drive1\n")
+    guest.stdin.flush()
+    wait_for(guest, b"stale disk rejected")
+    guest.stdin.write(b"device_add usb-storage,id=cd1,drive=disc,port=1.3\n")
+    guest.stdin.flush()
+    wait_for(guest, b"ISO 9660 file read")
+    guest.stdin.write(b"device_del cd1\n")
     guest.stdin.flush()
     wait_for(guest, b"stale disk rejected")
     guest.stdin.write(b"device_add usb-kbd,id=extra,port=1.3\n")

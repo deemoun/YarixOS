@@ -11,7 +11,7 @@ use core::{
 };
 static CHARGED: AtomicUsize = AtomicUsize::new(0);
 const QUEUE_BUDGET: usize = 1 << 20;
-struct Message(Vec<u8>, Vec<Object>);
+struct Message(Vec<u8>, Vec<Object>, usize);
 impl Message {
     fn charge(&self) -> usize {
         64 + self.0.len() + self.1.len() * size_of::<Object>()
@@ -30,6 +30,7 @@ pub(super) struct Endpoint {
     inbox: Rc<Queue>,
     peer: Weak<Queue>,
     pub rights: u32,
+    pub terminal: bool,
 }
 impl Endpoint {
     pub fn pair() -> (Self, Self) {
@@ -42,11 +43,13 @@ impl Endpoint {
                 peer: Rc::downgrade(&other),
                 inbox: inbox.clone(),
                 rights,
+                terminal: false,
             },
             Self {
                 peer: Rc::downgrade(&inbox),
                 inbox: other,
                 rights,
+                terminal: false,
             },
         )
     }
@@ -107,17 +110,32 @@ impl Endpoint {
             return Err(err::LIMIT);
         }
         CHARGED.fetch_add(charge, Ordering::Relaxed);
-        q.push_back(Message(data, objects));
+        q.push_back(Message(data, objects, 0));
         Ok(())
+    }
+    pub fn read_bytes(&self, len:usize, copy: impl Fn(&[u8])->Result<(),i64>) -> Result<usize,i64> {
+        use vibe_abi::{err,rights};
+        if self.rights & rights::READ == 0 {return Err(err::ACCESS)}
+        if len==0 {return Ok(0)}
+        let mut q=self.inbox.borrow_mut();
+        while let Some(Message(bytes,handles,offset))=q.front_mut() {
+            if !handles.is_empty() {return Err(err::WRONG_TYPE)}
+            let n=len.min(bytes.len()-*offset);
+            copy(&bytes[*offset..*offset+n])?;
+            *offset+=n;
+            if *offset==bytes.len(){q.pop_front();}
+            if n>0{return Ok(n)}
+        }
+        if self.peer.strong_count()==0 {Ok(0)} else {Err(err::SHOULD_WAIT)}
     }
     pub fn front<T>(&self, f: impl FnOnce(&[u8], &[Object]) -> Result<T, i64>) -> Result<T, i64> {
         let mut q = self.inbox.borrow_mut();
-        let Message(data, handles) = q.front().ok_or(if self.peer.strong_count() == 0 {
+        let Message(data, handles, consumed) = q.front().ok_or(if self.peer.strong_count() == 0 {
             vibe_abi::err::PEER_CLOSED
         } else {
             vibe_abi::err::SHOULD_WAIT
         })?;
-        let r = f(data, handles)?;
+        let r = f(&data[*consumed..], handles)?;
         q.pop_front();
         Ok(r)
     }

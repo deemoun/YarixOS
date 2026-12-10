@@ -27,6 +27,9 @@ impl RunQueue {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Thread>> { self.q.iter() }
+
     pub fn len(&self) -> usize {
         self.q.len()
     }

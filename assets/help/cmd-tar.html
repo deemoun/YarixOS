@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>tar — Collect files or list an archive</title>
+<h1>tar — Collect files or list an archive</h1>
+<h2>Syntax</h2><pre>tar -c|-x|-t [-z] [-v] [-f FILE] [-C DIR] [--strip-components N] [NAME...]
+  -c create  -x extract  -t list   -f FILE archive (default or &#x27;-&#x27;: the streams)
+  -z gzip (detected when reading)   -v verbose   -C DIR extract into / create from DIR
+  --strip-components N  drop N leading parts of names when extracting
+  NAME: files to archive, or members to extract or list (&#x27;*&#x27; and &#x27;?&#x27; match)</pre>
+<p>Collect files or list an archive. NAME filters archive members on reads. Quote wildcards to pass them intact.</p>
+<h2>Try it</h2><pre>tar -czf /data/examples.tar.gz -C /examples web.ys web.html
+tar -tf /data/examples.tar.gz</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

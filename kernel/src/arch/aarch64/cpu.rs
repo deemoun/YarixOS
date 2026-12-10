@@ -283,3 +283,8 @@ pub unsafe fn invalidate_dma(base: usize, len: usize) {
     }
     device_barrier();
 }
+
+pub fn set_user_tls(address:u64) {
+    // SAFETY: TPIDR_EL0 holds a user-controlled integer saved across context switches.
+    unsafe { asm!("msr tpidr_el0, {}",in(reg)address,options(nostack,nomem,preserves_flags)); }
+}

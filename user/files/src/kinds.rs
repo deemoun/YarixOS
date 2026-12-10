@@ -14,6 +14,8 @@ pub enum Opener {
     Text,
     /// Open an HTML document in the terminal browser.
     Html,
+    /// DOSBox Pure session.
+    Dos,
     /// Decide by looking at the first bytes (ELF -> run, UTF-8 text -> editor).
     Sniff,
     /// Nothing on vibeOS opens it.
@@ -107,6 +109,12 @@ pub static TYPES: &[FileType] = &[
         kind: "HTML document",
         icon: Icon::FileText,
         open: Opener::Html,
+    },
+    FileType {
+        exts: &["com", "bat", "exe"],
+        kind: "DOS program",
+        icon: Icon::Terminal,
+        open: Opener::Dos,
     },
     FileType {
         exts: &["ttf", "otf", "woff", "woff2"],

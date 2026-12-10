@@ -110,7 +110,7 @@ only on context switch between user threads.
   Keep the explicit FAT16 optical sector count, ISO EFI/BOOT/BOOTX64.EFI
   and standalone .efi output for UEFI boot managers.
   Keep the raw GPT/FAT32 option (`--img`) and `--both`. The build and run
-  scripts are `build-x86.sh` and `run-x86.sh`. The separate manual workflow
+  scripts select the standalone target with `--standalone` and default to the native desktop. The separate manual workflow
   verifies optical boot, ISO as USB, and raw USB boot for selected formats.
   Hardware Inspector (F3) snapshots PCI before desktop startup and lists
   firmware USB interfaces under UEFI. F6 exports via QEMU debugcon only.
@@ -176,14 +176,20 @@ The native kernel selects a port at compile time in `kernel/src/arch/mod.rs`.
 AArch64 runs the full system. The optional native x86-64 bootstrap binary lives
 in kernel/src/arch/x86_64 and shares the ELF header validator, buddy allocator,
 boot information and fair run queue. Keep the standalone x64 live desktop independent.
+Native releases use shared Rust program discovery, C tool packaging, app manifests and assets/etc/apps.conf. Run `python3 xtask/tests/userland_parity.py ARM_SYSTEM_IMG X86_SYSTEM_IMG` to compare both packed userlands, including Help and executable architectures. Both update clients validate signed indexes and packages for the running architecture. The PC RTC supplies UTC to CLOCK_WALL.
 Build native media with `./build-x86.sh --native --both`. Verify both firmware
 paths with `python3 xtask/tests/x86_live.py --native --no-build` and `--bios`.
 After the boot checks, the native kernel runs the shared /bin/init as PID 1.
 Init launches the shared /bin/sh on COM1 with console=direct. The read-only
 system image uses the standard Yarix image format. Exercise process spawn,
 wait, directory listing and service control in the native QEMU media tests.
-Native x86 also accepts i8042 input and mounts an existing whole-disk vibe-fs volume
-at /data through VirtIO PCI block or SATA AHCI. Use sync to commit writes.
+The native x86 image includes the shared compositor, Terminal, Hardware Inspector and fonts.
+With an i8042 keyboard and a firmware framebuffer, init receives the display and input
+handles to start the desktop. Base-system mode preserves the framebuffer console.
+Use bootlog for recent startup diagnostics. The native firmware surface uses a supervisor-only
+mapping and a separate userspace shadow VMO. Keep the standalone live desktop independent.
+Native x86 accepts a boot-protocol USB keyboard alongside a USB boot mouse or QEMU tablet on the two root ports of a UHCI controller. The controller uses PCI INTx for reports. Both ARM and x86 use the FAT16/32 and ISO 9660 readers in libs/fs, the read-only logical block interface, the kernel filesystem adapter, shared bulk-only SCSI commands and HID boot-report decoding. Device transitions notify inventory and log watchers. Native Settings uses standard VGA modes when available and scaled firmware scanout otherwise. Boot-attached UHCI bulk-only storage mounts read-only under /media/usbN. Flash media use FAT16/32 on a whole device or MBR primary partition. Data CDs use primary ISO 9660 directories and 2048-byte sectors. Native x86 also accepts i8042 input and mounts an existing whole-disk vibe-fs volume
+at /data through VirtIO PCI block or SATA AHCI. Writable-handle close, mkdir and rename sync the data volume. The interactive native launcher reuses a personal disk outside the build directory. Keep automated tests isolated from it.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
 context switch mechanics under `kernel/src/arch/<target_arch>/`.
@@ -330,6 +336,10 @@ Keep blocking launches, filesystem scans and long-running app work off UI thread
 Desktop callers use `vibe_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
 
 File Activity (`/bin/fileactivity`) receives a reduced `FILE_INSPECT` resource from the desktop launcher. Its single live channel reports successful userspace file operations, process identity, uptime, transferred bytes for reads/writes, and paths. File handles report their path at open. Rename includes both paths. Capture excludes the observer's own operations and secret-store calls. The monitor keeps the newest 256 rows and reports channel overflow on the next delivered event.
+
+Hardware Inspector (`app:com.yarixos.hardware`) snapshots ARM64 firmware and registered devices on a worker. SYS_INFO HARDWARE exposes read-only metadata without device handles. Hardware Inspector and Disk Utility subscribe to hardware changes before their initial snapshot.
+A Pi USB-storage mount or detach refreshes both. HARDWARE_NODES extends the original
+HARDWARE records with IDs, bus, driver binding and optional parent.
 
 Disk Utility (`app:com.yarixos.diskutility`) reads mounted volume statistics on a worker. It shows format, access mode, capacity and space available for new data. Refresh takes a new snapshot.
 
@@ -773,3 +783,34 @@ The compositor draws Home and desktop shortcuts below windows. Files creates ind
 with `RefreshDesktop` (request 20). The host reads the records, and the pure window manager
 caches visible icon tiles. Shortcut targets are passed as paths, with no shell expansion or
 launcher capability grants. Home uses Files' normal startup behavior, including its diskless fallback.
+
+## Signed userspace packages
+
+The architecture-independent package format and verifier live in `libs/update`.
+The pack example signs one x86-64 or AArch64 ELF using an externally supplied
+32-byte Ed25519 seed. Only the raw 32-byte public key belongs in
+`assets/etc/update.pub`. Both native x86 and ARM images include `/bin/update`.
+`update verify PACKAGE` checks the release signature, payload digest, target
+and package ABI against the immutable image. The immutable updater manages versioned signed packages in /data/modules.
+Spawn selects and verifies the package before loading the same bytes. The initial
+module IDs are module-version and calendar. Keep init, shell and update pinned.
+Use base-system on ARM, B in the native EFI prompt, or Shift during BIOS boot
+to bypass installed modules. See `libs/update/README.md` for build commands.
+
+System Log (/bin/eventlog) follows kernel and session diagnostics, with a warning/error filter and a recent-file view. Init appends to /data/log/system.log when /data is writable and replaces it atomically when the next batch would exceed 4 MiB. Editor offers a Markdown reading view for the current buffer; saves always use the source document.
+
+Native x86 AC97 PCM playback shares the desktop sound API with ARM. Keep the
+48 kHz stereo format, interrupt completion, bounded playback timeout and
+display-handle check for native volume changes. The native QEMU boot test
+captures `sound-test` to a WAV file and checks its stereo samples.
+
+Desktop Help uses the Browser's local HTML viewer in manual mode (`/bin/browser --manual`).
+Keep the offline starting page and linked manuals in `assets/help`. Each installed /bin executable has a cmd-NAME.html reference linked from commands.html. Search reads the installed HTML titles and body text on a worker and ranks exact command names first. Keep shell and YarixScript examples runnable against the current shared userland.
+
+## Linux CLI compatibility
+
+Use the opt-in guest launcher `linuxrun PATH [ARGS...]` for Linux ELF programs.
+The ARM64 image includes BusyBox and the dynamic runtime for the ARM64 Linux
+Directory Navigator release. Keep Linux runtime assets scoped to that architecture.
+Native x86-64 supports the static hello fixture. See
+`ports/linux-runtime/README.md` for the guest acceptance checks and runtime sources.

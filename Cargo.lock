@@ -119,6 +119,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bootlog"
+version = "0.2.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
 name = "browser"
 version = "0.2.0"
 dependencies = [
@@ -420,6 +427,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventlog"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "yarix-sdk",
+]
+
+[[package]]
 name = "false"
 version = "0.2.0"
 dependencies = [
@@ -466,6 +482,14 @@ name = "find"
 version = "0.2.0"
 dependencies = [
  "sh",
+ "vibe-rt",
+]
+
+[[package]]
+name = "gfxbench"
+version = "0.2.0"
+dependencies = [
+ "vibe-gfx",
  "vibe-rt",
 ]
 
@@ -519,6 +543,15 @@ version = "0.2.0"
 dependencies = [
  "vibe-flate",
  "vibe-rt",
+]
+
+[[package]]
+name = "hardware"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "yarix-sdk",
 ]
 
 [[package]]
@@ -584,6 +617,20 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "linuxrun"
+version = "0.2.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
+name = "module-version"
+version = "0.2.0"
+dependencies = [
+ "vibe-rt",
+]
 
 [[package]]
 name = "monitor"
@@ -942,6 +989,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sound-test"
+version = "0.2.0"
+dependencies = [
+ "vibe-rt",
+]
+
+[[package]]
 name = "spki"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1092,6 +1146,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "update"
+version = "0.2.0"
+dependencies = [
+ "vibe-crypto",
+ "vibe-http",
+ "vibe-rt",
+ "yarix-update",
+]
+
+[[package]]
 name = "vibe-abi"
 version = "0.2.0"
 
@@ -1176,6 +1240,7 @@ dependencies = [
  "vibe-fs",
  "vibe-net",
  "yarix-brcm",
+ "yarix-update",
 ]
 
 [[package]]
@@ -1346,7 +1411,11 @@ name = "yarix-c"
 version = "0.2.0"
 dependencies = [
  "vibe-abi",
+ "vibe-app",
+ "vibe-gfx",
+ "vibe-proto",
  "vibe-rt",
+ "vibe-ui",
 ]
 
 [[package]]
@@ -1366,6 +1435,13 @@ dependencies = [
  "vibe-app",
  "vibe-rt",
  "vibe-ui",
+]
+
+[[package]]
+name = "yarix-update"
+version = "0.2.0"
+dependencies = [
+ "vibe-crypto",
 ]
 
 [[package]]

@@ -190,6 +190,7 @@ impl PciDevice {
             .map_err(|_| PciError::AlreadyClaimed)
     }
 
+    pub fn parent_address(&self)->Option<Address>{self.parent.and_then(|i|devices().get(i)).map(|d|d.address)}
     pub fn claimed_by(&self) -> Option<&'static str> {
         self.claimed.get().copied()
     }

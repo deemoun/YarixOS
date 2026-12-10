@@ -1,0 +1,12 @@
+--- a/include/paging.h
++++ b/include/paging.h
+@@ -397,8 +397,7 @@
+ extern bool paging_prevent_exception_jump;
+ 
+ #if 1 // use C++ exceptions
+-#include <exception>
+-struct GuestPageFaultException : std::exception {
++struct GuestPageFaultException {
+ 	GuestPageFaultException(Bitu n_faultcode) : faultcode(n_faultcode) {}
+ 	Bitu faultcode;
+ };

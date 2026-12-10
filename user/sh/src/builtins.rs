@@ -285,6 +285,7 @@ impl Shell {
     }
 
     fn help(&mut self) {
+        out!(self, "For searchable examples, open Help in the desktop launcher.\n");
         let (b, d, r) = (
             self.sgr("\x1b[1m"),
             self.sgr("\x1b[2m"),

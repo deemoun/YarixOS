@@ -27,6 +27,7 @@ static BLOCK: Once<Device> = Once::new();
 static NET: Once<Device> = Once::new();
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 impl Device {
+    pub fn bdf(&self)->u32{self.f.bdf()}
     pub fn probe(f: Function, net: bool) {
         let mut regs = [None; 4];
         let mut cfg = None;
@@ -167,6 +168,8 @@ pub fn net() -> Option<&'static Device> {
 }
 #[unsafe(no_mangle)]
 extern "sysv64" fn pci_interrupt() {
+    super::ac97::irq();
+    super::uhci::irq();
     super::ahci::irq();
     for d in [block(), net()].into_iter().flatten() {
         if d.get(d.isr, 0, 1) != 0 {

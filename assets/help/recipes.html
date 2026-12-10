@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Terminal recipes and expected results</title>
+<h1>Terminal recipes and expected results</h1>
+<h2>Count records rather than matching lines</h2><p>Sorting first makes repeated values adjacent. uniq -c counts each group. The last sort puts the most common record first. Expect two USB entries and one audio entry.</p><pre>printf &#x27;usb\naudio\nusb\n&#x27; | sort | uniq -c | sort -nr</pre><h2>Round-trip compressed data without a scratch file</h2><p>Write gzip bytes to the pipe, decompress them, then compare the result with the original file. cmp -s is silent and the confirmation appears only if every byte matches.</p><pre>gzip -c /examples/web.html | gunzip -c | cmp -s /examples/web.html &amp;&amp; echo identical</pre><h2>Inspect an edit before applying it</h2><p>Use a fresh folder under /data. diff returns 1 when it finds changes and still writes a usable patch. Preview it, apply it to the named file, then verify the result. The example writes only inside the new folder.</p><pre>mkdir /data/patch-demo &amp;&amp; cd /data/patch-demo
+printf &#x27;one\n&#x27; &gt; before
+printf &#x27;two\n&#x27; &gt; after
+diff -u before after &gt; change.patch
+patch --dry-run -i change.patch before
+patch -i change.patch before
+cmp -s before after &amp;&amp; echo identical</pre><h2>Pass filenames with spaces intact</h2><p>find -print0 and xargs -0 agree on a separator that cannot appear in a path. -n 1 passes one filename per command. Expect one digest for each installed automation example.</p><pre>find /examples -name &#x27;*.ys&#x27; -print0 | xargs -0 -r -n 1 sha256sum</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

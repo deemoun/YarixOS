@@ -9,7 +9,6 @@ use vibe_abi::{
 };
 
 use super::SysResult;
-use crate::drivers::display::Rect;
 use crate::drivers::input::InputEvent;
 use crate::drivers::rtc;
 use crate::object::display::Display;
@@ -85,8 +84,7 @@ fn display_present(h: u32, rects: u64, n: u64) -> SysResult {
     }
     let mut raw = vec![DisplayRect::default(); n];
     copy_from_user(slice_bytes_mut(&mut raw), rects as usize)?;
-    let rs: alloc::vec::Vec<Rect> = raw.iter().map(|r| Rect::new(r.x, r.y, r.w, r.h)).collect();
-    d.present(&rs, proc::current().pid())
+    d.present(&raw, proc::current().pid())
 }
 
 fn display_set_cursor(h: u32, image: u64, hot_x: u64, hot_y: u64) -> SysResult {

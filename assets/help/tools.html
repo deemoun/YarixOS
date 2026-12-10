@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Find text and combine commands</title>
+<h1>Find text and combine commands</h1>
+<p>These commands read the installed launcher catalog. They work on a live CD too.</p>
+<h2>Search for a word with grep</h2>
+<p><code>grep Terminal /etc/apps.conf</code></p>
+<p>Each matching line appears in Terminal. Letter case matters.</p>
+<h2>Read the beginning of a file</h2>
+<p><code>head -n 3 /etc/apps.conf</code></p>
+<p>This prints the first three lines.</p>
+<h2>Send output to another command</h2>
+<p><code>ls /bin | sort | head -n 5</code></p>
+<p>The pipe character sends the program list to sort, then head shows five lines.</p>

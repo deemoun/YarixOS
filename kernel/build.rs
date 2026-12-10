@@ -1,5 +1,10 @@
 // Hands the linker script to rust-lld. Only the kernel binary is linked with it.
 fn main() {
+        println!("cargo:rerun-if-env-changed=YARIX_BUILD_ID");
+        println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+        let id = std::env::var("YARIX_BUILD_ID").or_else(|_| std::env::var("GITHUB_SHA")).unwrap_or_else(|_| "development".into());
+        assert!(id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c)));
+        println!("cargo:rustc-env=YARIX_BUILD_ID={id}");
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         return;
     }

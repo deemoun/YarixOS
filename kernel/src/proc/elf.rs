@@ -53,7 +53,11 @@ fn seg_prot(flags: u32) -> u32 {
 
 /// Loads `img` into `vm`; returns the entry point.
 pub fn load(vm: &Vm, img: &Image) -> KResult<usize> {
-    let parsed = parse(img.data, img.size)?;
+    load_at(vm,img,0)
+}
+
+pub fn load_at(vm: &Vm, img: &Image, bias: usize) -> KResult<usize> {
+    let parsed = header::parse_with_bias(img.data,img.size,crate::arch::ELF_MACHINE,MMAP_BASE,Error::BAD_ELF,bias)?;
     let mut need_icache_sync = false;
     for s in &parsed.segments {
         let p = seg_prot(s.flags);

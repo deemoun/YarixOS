@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>find — Walk a directory tree</title>
+<h1>find — Walk a directory tree</h1>
+<h2>Syntax</h2><pre>find [PATH...] [-name PATTERN] [-type f|d] [-mindepth N] [-maxdepth N] [-print|-print0]</pre>
+<p>Walk a directory tree. PATH defaults to the working directory. Quote -name globs so find expands them. Use -type f for files or d for directories. Depth starts at zero. -print0 terminates each path with a zero byte.</p>
+<h2>Try it</h2><pre>find /help -type f -name &#x27;cmd-*.html&#x27; -print0 | xargs -0 -n 1 sha256sum</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

@@ -36,61 +36,7 @@ use crate::{bootargs, info, warn};
 
 pub use super::observer::Observer;
 
-/// A rectangle in pixels (`x`,`y` top-left; `w`,`h` size).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Rect {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-}
-
-impl Rect {
-    pub const fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
-        Self { x, y, w, h }
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.w == 0 || self.h == 0
-    }
-
-    pub const fn right(&self) -> u32 {
-        self.x.saturating_add(self.w)
-    }
-
-    pub const fn bottom(&self) -> u32 {
-        self.y.saturating_add(self.h)
-    }
-
-    /// Intersection with `[0, width) x [0, height)`; `None` if empty.
-    pub fn clip(&self, width: u32, height: u32) -> Option<Rect> {
-        let r = self.right().min(width);
-        let b = self.bottom().min(height);
-        (self.x < r && self.y < b).then(|| Rect::new(self.x, self.y, r - self.x, b - self.y))
-    }
-
-    /// Smallest rectangle containing both (an empty side is ignored).
-    pub fn union(&self, o: &Rect) -> Rect {
-        if self.is_empty() {
-            return *o;
-        }
-        if o.is_empty() {
-            return *self;
-        }
-        let x = self.x.min(o.x);
-        let y = self.y.min(o.y);
-        Rect::new(
-            x,
-            y,
-            self.right().max(o.right()) - x,
-            self.bottom().max(o.bottom()) - y,
-        )
-    }
-
-    pub const fn area(&self) -> u64 {
-        self.w as u64 * self.h as u64
-    }
-}
+pub use vibe_abi::DisplayRect as Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -476,6 +422,7 @@ static SCREEN: AtomicU64 = AtomicU64::new(0);
 pub fn register(d: &'static dyn DisplayDevice) -> bool {
     let ok = PRIMARY.set(d).is_ok();
     if ok {
+        crate::bootlog::append(alloc::format!("Display: {}\n",d.name()).as_bytes());
         update_screen_size(d.mode());
     }
     ok

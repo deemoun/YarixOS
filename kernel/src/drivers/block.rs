@@ -42,6 +42,7 @@ static DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
 
 pub fn register(dev: Arc<dyn BlockDevice>) {
     DEVICES.lock().push(dev);
+    super::inventory::changed();
 }
 
 /// All block devices, in discovery order.

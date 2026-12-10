@@ -120,6 +120,9 @@ impl Controller {
         } else {
             k as u16
         };
+        self.key_event(code,down);
+    }
+    fn key_event(&mut self,code:u16,down:bool){
         self.event(KIND_KEYBOARD, EV_KEY, code, i32::from(down));
         self.event(KIND_KEYBOARD, EV_SYN, SYN_REPORT, 0);
         if code == 42 || code == 54 {
@@ -132,7 +135,7 @@ impl Controller {
             return;
         }
         if code == 29 || code == 97 {
-            let bit = if ext { 2 } else { 1 };
+            let bit = if code==97 { 2 } else { 1 };
             if down {
                 self.ctrl |= bit
             } else {
@@ -180,7 +183,7 @@ impl Controller {
                 c = c.to_ascii_uppercase();
             }
         }
-        self.keys.push(c);
+        if !super::screen::graphical() { self.keys.push(c); }
     }
     fn mouse(&mut self, b: u8) {
         if self.index == 0 && b & 8 == 0 {
@@ -215,6 +218,7 @@ impl Controller {
 pub fn key_ready() -> bool {
     access(|s| s.keys.len != 0)
 }
+pub fn clear_keys(){access(|s| {while s.keys.pop().is_some() {}});}
 pub fn key() -> Option<u8> {
     access(|s| s.keys.pop())
 }
@@ -260,6 +264,8 @@ fn send(port: u16, b: u8) -> bool {
     write(port, b);
     true
 }
+static ACTIVE:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+pub fn active()->bool{ACTIVE.load(core::sync::atomic::Ordering::Relaxed)}
 pub fn init() -> bool {
     if read(0x64) == 255 {
         return false;
@@ -291,6 +297,35 @@ pub fn init() -> bool {
     if mouse {
         write(0xa1, 0xef);
     }
+    ACTIVE.store(true,core::sync::atomic::Ordering::Relaxed);
+    crate::bootlog::append(b"i8042 keyboard ready\n");
     crate::warn!("i8042 keyboard active, mouse={mouse}");
     true
+}
+
+/// Deliver one USB report atomically with respect to the native input consumer.
+pub fn usb_pointer(absolute: bool, x: i32, y: i32, previous: u8, buttons: u8, wheel: i32) {
+    access(|s| {
+        if absolute {
+            if let Some(mode) = super::screen::info() {
+                s.event(KIND_MOUSE, EV_ABS, ABS_X, x.clamp(0,32767) * (mode.width as i32 - 1) / 32767);
+                s.event(KIND_MOUSE, EV_ABS, ABS_Y, y.clamp(0,32767) * (mode.height as i32 - 1) / 32767);
+            }
+        } else {
+            s.event(KIND_MOUSE, EV_REL, REL_X, x);
+            s.event(KIND_MOUSE, EV_REL, REL_Y, y);
+        }
+        for (mask, code) in [(1,BTN_LEFT),(2,BTN_RIGHT),(4,BTN_MIDDLE)] {
+            if (previous ^ buttons) & mask != 0 { s.event(KIND_MOUSE, EV_KEY, code, i32::from(buttons & mask != 0)); }
+        }
+        if wheel != 0 { s.event(KIND_MOUSE, EV_REL, REL_WHEEL, wheel); }
+        s.event(KIND_MOUSE, EV_SYN, SYN_REPORT, 0);
+    })
+}
+
+pub fn usb_keyboard(old:[u8;8], new:[u8;8]){
+    access(|s|vibe_abi::hid::keyboard(&old,&new,|key,v|s.key_event(key,v!=0)));
+}
+pub fn usb_mouse(previous:u8,report:&[u8]){
+    access(|s|{vibe_abi::hid::mouse(previous,report,|ty,c,v|s.event(KIND_MOUSE,ty,c,v));s.event(KIND_MOUSE,EV_SYN,SYN_REPORT,0);});
 }

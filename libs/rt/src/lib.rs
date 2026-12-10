@@ -100,6 +100,7 @@ pub mod service;
 pub mod session;
 pub mod start;
 pub mod sync;
+pub mod audio;
 pub mod sys;
 pub mod sysinfo;
 pub mod thread;

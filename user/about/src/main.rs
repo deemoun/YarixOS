@@ -30,7 +30,47 @@ struct About {
     procs: WidgetId,
     status: WidgetId,
     cmdline: String,
-    cpus: u32,
+    processor: String,
+}
+
+#[cfg(target_arch = "x86_64")]
+const ARCH: &str = "x86-64";
+#[cfg(target_arch = "aarch64")]
+const ARCH: &str = "arm64";
+
+#[cfg(target_arch = "x86_64")]
+fn processor_model() -> String {
+    use core::arch::x86_64::__cpuid;
+    if __cpuid(0x8000_0000).eax >= 0x8000_0004 {
+        let mut brand = [0u8; 48];
+        for (index, chunk) in brand.chunks_exact_mut(16).enumerate() {
+            let leaf = __cpuid(0x8000_0002 + index as u32);
+            for (out, word) in chunk
+                .chunks_exact_mut(4)
+                .zip([leaf.eax, leaf.ebx, leaf.ecx, leaf.edx])
+            {
+                out.copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let end = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
+        if let Ok(name) = core::str::from_utf8(&brand[..end]) {
+            let name = name.trim();
+            if !name.is_empty() {
+                return name.into();
+            }
+        }
+    }
+    let vendor = __cpuid(0);
+    let bytes = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes);
+    let vendor = core::str::from_utf8(bytes.as_flattened())
+        .unwrap_or("")
+        .trim_matches(char::from(0));
+    format!("{vendor} x86-64").trim().into()
+}
+
+#[cfg(target_arch = "aarch64")]
+fn processor_model() -> String {
+    ARCH.into()
 }
 
 fn mib(bytes: u64) -> u64 {
@@ -68,7 +108,12 @@ impl About {
             procs: WidgetId::NONE,
             status: WidgetId::NONE,
             cmdline,
-            cpus,
+            processor: format!(
+                "{} · {} online CPU{}",
+                processor_model(),
+                cpus,
+                if cpus == 1 { "" } else { "s" }
+            ),
         };
         let screen = cx.screen_size();
         ui.build(|b| {
@@ -79,21 +124,16 @@ impl About {
                         b.column().spacing(2).fill().children(|b| {
                             b.title("YarixOS");
                             b.caption(&format!(
-                                "Version {} \u{b7} arm64 \u{b7} QEMU virt",
+                                "Version {} \u{b7} {ARCH}",
                                 env!("CARGO_PKG_VERSION")
                             ));
                         });
                     });
                     b.card().spacing(2).children(|b| {
-                        row(
-                            b,
-                            "Processor",
-                            &format!(
-                                "{} \u{d7} arm64 CPU{}",
-                                cpus,
-                                if cpus == 1 { "" } else { "s" }
-                            ),
-                        );
+                        b.row().spacing(16).min_height(26).children(|b| {
+                            b.label("Processor").dim().width(110);
+                            b.label(&a.processor).fill().wrap();
+                        });
                         b.separator();
                         a.memory = row(b, "Memory", "");
                         b.separator();
@@ -150,9 +190,9 @@ impl About {
     fn summary(&self) -> String {
         let s = sysinfo::system().ok();
         format!(
-            "YarixOS {} (arm64, QEMU virt)\nCPUs: {}\nMemory: {} MiB\nUptime: {}\nCommand line: {}\n",
+            "YarixOS {} ({ARCH})\nProcessor: {}\nMemory: {} MiB\nUptime: {}\nCommand line: {}\n",
             env!("CARGO_PKG_VERSION"),
-            self.cpus,
+            self.processor,
             s.map_or(0, |s| mib(s.total_ram)),
             s.map_or(String::new(), |s| uptime_text(s.uptime_ns)),
             self.cmdline

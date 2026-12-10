@@ -122,18 +122,28 @@ struct Volume(UnsafeCell<Option<Fs<alloc::boxed::Box<dyn BlockDevice>>>>);
 // and boot contexts. Interrupt handlers acknowledge hardware and never enter the filesystem.
 unsafe impl Sync for Volume {}
 static VOLUME: Volume = Volume(UnsafeCell::new(None));
+static DEVICE:crate::once::Once<vibe_abi::hardware::Node>=crate::once::Once::new();
+pub fn device()->Option<vibe_abi::hardware::Node>{DEVICE.get().copied()}
 pub fn mount() {
     let dev = Blk::new()
-        .map(|d| alloc::boxed::Box::new(d) as alloc::boxed::Box<dyn BlockDevice>)
-        .or_else(|| super::ahci::Disk::new().map(|d| alloc::boxed::Box::new(d) as _));
-    if let Some(dev) = dev {
+        .map(|d| {let parent=d.dev.bdf();(alloc::boxed::Box::new(d) as alloc::boxed::Box<dyn BlockDevice>,Some(parent),"virtio-blk")})
+        .or_else(|| super::ahci::Disk::new().map(|d| (alloc::boxed::Box::new(d) as _,super::ahci::bdf(),"SATA AHCI")));
+    if let Some((dev,parent,driver)) = dev {
+        use vibe_abi::hardware as hw;
+        let mut disk=hw::Device{category:hw::DISK,first:dev.block_size() as u32,second:dev.read_only() as u32,blocks:dev.num_blocks(),..hw::Device::EMPTY};
+        disk.name[..driver.len()].copy_from_slice(driver.as_bytes());
+        let mut node=hw::Node::new(disk,0,hw::BUS_PCI,hw::BOUND,driver);
+        if let Some(bdf)=parent {node.parent=((hw::PCI as u64)<<32)|bdf as u64;}
+        let _=DEVICE.set(node);
         crate::warn!("data disk: {} sectors", dev.num_blocks());
-        match Fs::mount(dev, MountOptions::default()) {
+        let options = MountOptions {clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default()};
+        match Fs::mount(dev, options) {
             Ok(fs) => {
                 // SAFETY: one-time installation before init starts.
                 unsafe {
                     *VOLUME.0.get() = Some(fs);
                 }
+                crate::bootlog::append(b"Mounted /data\n");
                 crate::warn!("mounted vibe-fs at /data");
             }
             Err(e) => crate::warn!("data disk: /data not mounted: {e}"),
@@ -149,6 +159,7 @@ fn errno(e: Error) -> i64 {
         Error::IsDir => IS_DIR,
         Error::NoSpace => NO_SPACE,
         Error::ReadOnly => READ_ONLY,
+        Error::NotEmpty => NOT_EMPTY,
         Error::Invalid | Error::InvalidName => INVALID,
         _ => IO,
     }
@@ -186,7 +197,20 @@ pub fn sync() -> Result<(), i64> {
 pub fn lookup(path: &str) -> Result<u64, i64> {
     with(|fs| fs.resolve(path))
 }
-pub fn open(path: &str, flags: u32) -> Result<u64, i64> {
+pub struct OpenFile { pub ino: u64, writable: bool }
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        let result = with(|fs| {
+            fs.close(self.ino)?;
+            if self.writable || fs.has_unsynced_changes() { fs.sync()?; }
+            Ok(())
+        });
+        if let Err(error) = result { crate::warn!("data disk: final close failed ({})", error); }
+    }
+}
+
+pub fn open(path: &str, flags: u32) -> Result<OpenFile, i64> {
     use vibe_abi::fs as abi;
     with(|fs| {
         let ino = match fs.resolve(path) {
@@ -211,7 +235,8 @@ pub fn open(path: &str, flags: u32) -> Result<u64, i64> {
             }
             fs.truncate(ino, 0)?;
         }
-        Ok(ino)
+        fs.open(ino)?;
+        Ok(OpenFile { ino, writable: flags & abi::WRITE != 0 })
     })
 }
 pub fn stat(ino: u64) -> Result<vibe_abi::Stat, i64> {
@@ -241,7 +266,8 @@ pub fn write(ino: u64, off: u64, buf: &[u8]) -> Result<usize, i64> {
 pub fn mkdir(path: &str) -> Result<(), i64> {
     with(|fs| {
         let (p, n) = fs.resolve_parent(path)?;
-        fs.mkdir(p, n).map(drop)
+        fs.mkdir(p, n)?;
+        fs.sync()
     })
 }
 pub fn entries(ino: u64) -> Result<Vec<vibe_abi::DirEntry>, i64> {
@@ -261,3 +287,16 @@ pub fn entries(ino: u64) -> Result<Vec<vibe_abi::DirEntry>, i64> {
         Ok(out)
     })
 }
+pub fn remove(path: &str, directory: bool) -> Result<(),i64> {
+    if path == "/" { return Err(vibe_abi::err::BUSY); }
+    with(|fs| {
+        let (parent, name) = fs.resolve_parent(path)?;
+        if directory { fs.rmdir(parent, name)?; } else { fs.unlink(parent, name)?; }
+        fs.sync()
+    })
+}
+pub fn rename(from: &str, to: &str) -> Result<(), i64> {
+    with(|fs| {fs.rename_path(from,to)?; fs.sync()})
+}
+
+pub fn stats()->Result<vibe_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=vibe_abi::StatFs{fs_id:2,flags:if fs.is_read_only(){vibe_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..7].copy_from_slice(b"vibe-fs");Ok(st)})}

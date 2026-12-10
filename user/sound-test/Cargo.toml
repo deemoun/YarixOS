@@ -1,0 +1,12 @@
+[package]
+name = "sound-test"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sound-test"
+test = false
+bench = false
+
+[dependencies]
+vibe-rt = { workspace = true }

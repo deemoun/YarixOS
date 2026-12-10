@@ -19,6 +19,8 @@ fn wait() {
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }
 pub fn output(bytes: &[u8]) {
+    super::screen::output(bytes);
+    if read(0x3fd) == 0xff {return;}
     for &b in bytes {
         while read(0x3fd) & 0x20 == 0 {
             write(0x3f9, 3);
@@ -41,10 +43,10 @@ pub fn init() {
 }
 
 pub fn ready() -> bool {
-    super::ps2::key_ready() || read(0x3fd) & 1 != 0
+    (!super::screen::graphical() && super::ps2::key_ready()) || matches!(read(0x3fd), v if v != 0xff && v & 1 != 0)
 }
 pub fn try_input() -> Option<u8> {
-    super::ps2::key().or_else(|| (read(0x3fd) & 1 != 0).then(|| read(0x3f8)))
+    (!super::screen::graphical()).then(super::ps2::key).flatten().or_else(|| matches!(read(0x3fd), v if v != 0xff && v & 1 != 0).then(|| read(0x3f8)))
 }
 pub fn idle(timed: bool) {
     let mask = read(0x21);

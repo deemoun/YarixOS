@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>xargs — Build argument lists from input</title>
+<h1>xargs — Build argument lists from input</h1>
+<h2>Syntax</h2><pre>xargs [-0r] [-n N] [--] [COMMAND [ARG...]]</pre>
+<p>Build argument lists from input. -0 reads zero-terminated names including spaces, -r skips an empty input, and -n limits input arguments per invocation. Fixed command arguments go first.</p>
+<h2>Try it</h2><pre>find /examples -name &#x27;*.ys&#x27; -print0 | xargs -0 -r -n 1 wc -l</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

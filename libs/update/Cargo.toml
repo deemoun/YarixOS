@@ -1,0 +1,7 @@
+[package]
+name = "yarix-update"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vibe-crypto.workspace = true

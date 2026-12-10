@@ -518,6 +518,9 @@ fn style(t: &Theme, size: i32, link: bool, mono: bool) -> TextStyle<'static> {
 }
 pub fn read(target: &str, t: Theme, width: i32) -> Result<Page, String> {
     let doc = vibe_webclient::document(target)?;
+    render(doc,t,width)
+}
+pub fn render(doc: vibe_webclient::Document, t: Theme, width:i32) -> Result<Page,String> {
     let base = if doc.status.is_some() {
         Some(Url::parse(&doc.url).map_err(|_| "Invalid URL")?)
     } else {

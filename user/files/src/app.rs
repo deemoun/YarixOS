@@ -1245,7 +1245,7 @@ impl Files {
                             Some(Sniffed::Text) => Kind::Text,
                             _ => Kind::Reveal,
                         },
-                        Opener::Nothing => Kind::Reveal,
+                        Opener::Dos | Opener::Nothing => Kind::Reveal,
                     };
                     let name = if kind == Kind::Bundle { s.name.trim_end_matches(".app") } else { &s.name };
                     match desktop::create(name, kind, &target) {
@@ -2522,6 +2522,8 @@ fn open_entry(path: &str, ty: u8, force_text: bool) -> Option<(String, bool)> {
     } else { t.open };
     let result = match how {
         Opener::Run => Command::new(path).spawn().map(|p| println!("files: launched {} (pid {})", path, p.pid())),
+        Opener::Dos => return vibe_rt::launch::open_with("com.yarixos.dosbox", path).err()
+            .map(|e| (errors::failed("open in DOSBox", name, e), true)),
         Opener::Html => return vibe_rt::desktop::Kind::Html.open(path)
             .map(|_| println!("files: opened {} with /bin/browser", path)).err()
             .map(|e| (errors::failed("open in Browser", name, e), true)),

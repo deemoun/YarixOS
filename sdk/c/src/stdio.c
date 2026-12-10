@@ -208,6 +208,7 @@ static int print(FILE *f, const char *fmt, va_list ap) {
     int n=npf_vpprintf(emit,&p,fmt,ap);
     return p.failed ? -1 : n;
 }
+int vfprintf(FILE *f,const char *fmt,va_list ap) { return print(f,fmt,ap); }
 int fprintf(FILE *f,const char *fmt,...) {
     va_list ap; va_start(ap,fmt); int n=print(f,fmt,ap); va_end(ap); return n;
 }

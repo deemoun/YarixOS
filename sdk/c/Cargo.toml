@@ -8,7 +8,14 @@ crate-type = ["staticlib"]
 test = false
 bench = false
 
+[features]
+dosbox = ["dep:vibe-app", "dep:vibe-gfx", "dep:vibe-proto", "dep:vibe-ui"]
+
 [dependencies]
+vibe-app = { workspace = true, optional = true }
+vibe-gfx = { workspace = true, optional = true }
+vibe-proto = { workspace = true, optional = true }
+vibe-ui = { workspace = true, optional = true }
 vibe-rt = { workspace = true, features = ["c-sdk"] }
 vibe-abi.workspace = true
 

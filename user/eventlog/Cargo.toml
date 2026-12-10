@@ -1,0 +1,14 @@
+[package]
+name = "eventlog"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "eventlog"
+test = false
+bench = false
+
+[dependencies]
+yarix-sdk.workspace = true
+vibe-rt.workspace = true
+vibe-app.workspace = true
