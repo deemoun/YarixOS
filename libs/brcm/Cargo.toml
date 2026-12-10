@@ -1,0 +1,4 @@
+[package]
+name = "yarix-brcm"
+version.workspace = true
+edition.workspace = true

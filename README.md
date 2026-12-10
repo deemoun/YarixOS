@@ -5,7 +5,18 @@ It boots to a graphical desktop on QEMU’s `virt` machine and includes tools fo
 
 ![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
-An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and optional SDHCI storage. QEMU `virt` remains the desktop target.
+An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and SDHOST or SDHCI storage. The optional `--image --firmware DIR` build packages a FAT32 boot partition and a separate data partition. The experimental `--gadget` profile provides a USB shell and desktop preview through [Connect.html](boards/pi-zero-2w/Connect.html) on trusted hosts. QEMU `virt` remains the desktop target.
+
+## x86-64 live desktop
+
+Run `./build-x86.sh` to build `target/x86-live/YarixOS-x86_64.iso` or
+`./run-x86.sh` to build and boot it in QEMU. Use `--img` for a raw disk
+or `./build-x86.sh --both` for both formats. The separate **Build x86-64
+live media** GitHub Actions workflow runs manually.
+Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
+This experimental BIOS/UEFI session runs the shared desktop engine in memory.
+It includes an About window and theme controls. The ARM64 kernel and apps
+remain separate. See the [live boot guide](boot/x86-live/README.md).
 
 ## Run a prebuilt image
 

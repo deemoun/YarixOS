@@ -33,6 +33,7 @@ mod ssh;
 mod tlsfront;
 mod tlsserve;
 mod uefi;
+mod x86_live;
 mod userland;
 
 use std::io::{BufRead, BufReader, Write};
@@ -62,7 +63,8 @@ usage: cargo xtask <command> [options]
 commands:
   build                 build the kernel image (target/vibeos/<profile>/kernel.bin) and the
                         system image (system.img)
-  pi-zero-2w            stage experimental Pi boot files [--release] [--radios] [--kernel-only|--system-only]
+  x86-live              build x86-64 BIOS/UEFI live media [--iso (default)|--img|--both]
+  pi-zero-2w            stage experimental Pi boot files [--release] [--radios] [--gadget] [--image --firmware DIR] [--kernel-only|--system-only]
   image                 build the UEFI-bootable disk image target/vibeos/<profile>/vibeos.img
                         (GPT: FAT32 ESP with EFI/BOOT/BOOTAA64.EFI, the kernel, system.img and
                         cmdline.txt from --append and the desktop options; a blank vibeOS
@@ -1002,6 +1004,7 @@ fn main() -> ExitCode {
         "e2e" => Some(e2e::main(&args[1..])),
         "fstest" => Some(fstest::main(&args[1..])),
         "disk" => Some(disk::main(&args[1..])),
+        "x86-live" => Some(x86_live::build(&args[1..])),
         "pi-zero-2w" => Some(pi::stage(&args[1..])),
         "image" => Some(image_cmd(&args[1..])),
         "relay" => Some(relay::main(&args[1..])),

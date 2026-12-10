@@ -1,10 +1,12 @@
 //! DWC2 boot HID, direct or through one full-speed hub.
+pub(crate) mod gadget;
+mod storage;
 use crate::{
     arch::cpu,
     drivers::input::{self, DeviceKind, InputDeviceInfo, InputEvent, ev::*},
     mm::{frame::PhysPages, mmio::MmioRegion},
     sched,
-    sync::{Event, Once},
+    sync::{Event, Mutex, Once},
 };
 use core::time::Duration;
 const HPRT: usize = 0x440;
@@ -21,11 +23,13 @@ const IN: u32 = 1 << 15;
 const DATA1: u32 = 2;
 type Result<T> = core::result::Result<T, &'static str>;
 struct Host {
+    channel: Mutex<bool>,
     io: MmioRegion,
     done: Event,
 }
 static HOST: Once<Host> = Once::new();
 pub fn interrupt() {
+    gadget::interrupt();
     if let Some(h) = HOST.get()
         && h.io.read32(HCINT) & h.io.read32(HCINTMSK) & HALT != 0
     {
@@ -47,6 +51,7 @@ pub fn start() {
         crate::warn!("USB: cannot start worker")
     }
 }
+#[derive(Clone, Copy)]
 struct Port {
     host: &'static Host,
     dma: u32,
@@ -57,15 +62,19 @@ struct Port {
 impl Port {
     fn packet(&self, chars: u32, pid: u32, buf: &mut [u8]) -> Result<Option<usize>> {
         let h = self.host;
+        let mut available = h.channel.lock();
+        if !*available {
+            return Err("channel stopped");
+        }
         let io = h.io;
         let ptr = self.buffer as *mut u8;
         let len = buf.len();
-        if len > 64 {
+        if len > 512 {
             return Err("oversize packet");
         }
         // SAFETY: one permanently reserved DMA page, channel halted before reuse.
         unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, len) }
-        cpu::dcache_clean_poc(self.buffer, 64);
+        cpu::dcache_clean_poc(self.buffer, len.max(1));
         h.done.reset();
         io.write32(HCINT, 0x7ff);
         io.write32(HCINTMSK, HALT);
@@ -74,6 +83,7 @@ impl Port {
         let odd = (!io.read32(0x408) & 1) << 29;
         io.write32(HCCHAR, chars | self.address | odd | 1 << 31);
         if !h.done.wait_timeout(Duration::from_secs(2)) {
+            *available = false;
             io.write32(HCINTMSK, 0);
             crate::warn!(
                 "USB timeout: int {:x}, global {:x}, port {:x}",
@@ -95,9 +105,9 @@ impl Port {
             .checked_sub((io.read32(HCTSIZ) & 0x7ffff) as usize)
             .ok_or("bad transfer count")?;
         if chars & IN != 0 {
-            // SAFETY: DMA has halted. Invalidate only this dedicated page's first 64 bytes.
+            // SAFETY: DMA has halted. Invalidate only this dedicated page's transfer range.
             unsafe {
-                for offset in (0..64).step_by(cpu::dcache_line_size()) {
+                for offset in (0..len).step_by(cpu::dcache_line_size()) {
                     core::arch::asm!("dc ivac, {}",in(reg) self.buffer+offset,options(nostack));
                 }
                 core::arch::asm!("dsb sy", options(nostack));
@@ -136,6 +146,9 @@ impl Port {
 }
 fn run() -> Result<()> {
     let soc = crate::dtb::get().find_path("/soc").ok_or("missing soc")?;
+    if crate::bootargs::has("pi-gadget") {
+        return gadget::run();
+    }
     let regs = super::registers;
     let io = regs(soc, "brcm,bcm2835-usb", 0x600, Some((1, 9)))
         .or_else(|| regs(soc, "snps,dwc2", 0x600, Some((1, 9))))
@@ -145,6 +158,7 @@ fn run() -> Result<()> {
         .set(Host {
             io,
             done: Event::new(),
+            channel: Mutex::new(true),
         })
         .map_err(|_| "duplicate host")?;
     io.write32(0x18, 0);
@@ -185,22 +199,94 @@ fn run() -> Result<()> {
     };
     let mut devices = alloc::vec::Vec::new();
     enumerate(&mut p, 1, &mut devices)?;
-    while let Some(d) = devices.iter_mut().min_by_key(|d| d.next) {
+    while let Some(index) = devices
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, d)| d.next)
+        .map(|(i, _)| i)
+    {
+        let d = &mut devices[index];
         sched::sleep_until(d.next);
         p.address = d.address;
         let mut report = [0; 64];
-        if let Some(n) = p.packet(d.chars, d.pid, &mut report[..d.size])? {
-            d.pid ^= DATA1;
-            if publish(d.kind, d.device, &mut d.old, &report[..n]) && d.trace {
-                crate::info!("USB: {:?} input delivered", d.kind);
-                d.trace = false;
-            }
-        }
         d.next = crate::time::Instant::now() + d.interval;
+        match p.packet(d.chars, d.pid, &mut report[..d.size]) {
+            Ok(Some(n)) => {
+                d.pid ^= DATA1;
+                if let Some((ports, mps)) = d.hub {
+                    p.mps = mps;
+                    let mask = u16::from_le_bytes([report[0], report[1]]);
+                    for i in 1..=ports {
+                        if mask & (1 << i) != 0 {
+                            hub_change(&mut p, i, &mut devices, false)?
+                        }
+                    }
+                } else if publish(d.kind, d.device, &mut d.old, &report[..n]) && d.trace {
+                    crate::info!("USB: {:?} input delivered", d.kind);
+                    d.trace = false;
+                }
+            }
+            Ok(None) => {}
+            Err("transfer failed") if d.hub.is_none() => {
+                let mut removed = devices.swap_remove(index);
+                publish(removed.kind, removed.device, &mut removed.old, &[0; 8]);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+fn hub_change(
+    p: &mut Port,
+    i: u8,
+    devices: &mut alloc::vec::Vec<Hid>,
+    initial: bool,
+) -> Result<()> {
+    let mut status = [0; 4];
+    p.control([0xa3, 0, 0, 0, i, 0, 0, 0], &mut status)?;
+    for bit in 0..5 {
+        if status[2] & (1 << bit) != 0 {
+            p.control([0x23, 1, 16 + bit, 0, i, 0, 0, 0], &mut [])?;
+        }
+    }
+    if !initial && status[2] & 1 == 0 {
+        return Ok(());
+    }
+    let address = i + 1;
+    devices.retain_mut(|d| {
+        if d.address >> 22 != address as u32 {
+            return true;
+        }
+        publish(d.kind, d.device, &mut d.old, &[0; 8]);
+        false
+    });
+    storage::detach(address);
+    if status[0] & 1 == 0 {
+        if !initial {
+            crate::info!("USB: port {i} detached")
+        }
+        return Ok(());
+    }
+    if !initial {
+        delay(100)
+    }
+    p.control([0x23, 3, 4, 0, i, 0, 0, 0], &mut [])?;
+    delay(60);
+    p.control([0xa3, 0, 0, 0, i, 0, 0, 0], &mut status)?;
+    if status[0] & 3 != 3 {
+        return Ok(());
+    }
+    let mut child = *p;
+    child.address = if status[1] & 2 != 0 { 1 << 17 } else { 0 };
+    child.mps = 8;
+    if let Err(e) = enumerate(&mut child, address, devices) {
+        crate::warn!("USB: port {i}: {e}")
     }
     Ok(())
 }
 struct Hid {
+    hub: Option<(u8, u32)>,
+
     trace: bool,
     kind: DeviceKind,
     device: u8,
@@ -242,32 +328,46 @@ fn enumerate(p: &mut Port, address: u8, devices: &mut alloc::vec::Vec<Hid>) -> R
             p.control([0x23, 3, 8, 0, i, 0, 0, 0], &mut [])?;
         }
         delay(100 + 2 * hub[5] as u64);
-        let mps = p.mps;
         for i in 1..=ports {
-            let mut status = [0; 4];
-            p.control([0xa3, 0, 0, 0, i, 0, 0, 0], &mut status)?;
-            if status[0] & 1 == 0 {
-                continue;
-            }
-            p.control([0x23, 3, 4, 0, i, 0, 0, 0], &mut [])?;
-            delay(60);
-            p.control([0xa3, 0, 0, 0, i, 0, 0, 0], &mut status)?;
-            if status[0] & 3 != 3 {
-                continue;
-            }
-            p.address = if status[1] & 2 != 0 { 1 << 17 } else { 0 };
-            p.mps = 8;
-            enumerate(p, i + 1, devices)?;
-            p.address = 1 << 22;
-            p.mps = mps;
+            hub_change(p, i, devices, true)?;
         }
+        let mut rest = &config[..n];
+        while rest.len() >= 2 && rest[0] >= 2 && rest[0] as usize <= rest.len() {
+            let (d, tail) = rest.split_at(rest[0] as usize);
+            rest = tail;
+            if d.len() >= 7 && d[1] == 5 && d[2] & 0x80 != 0 && d[3] & 3 == 3 {
+                let size = u16::from_le_bytes([d[4], d[5]]) as usize;
+                if !(1..=64).contains(&size) {
+                    return Err("invalid hub endpoint");
+                }
+                devices.push(Hid {
+                    hub: Some((ports, p.mps)),
+                    trace: false,
+                    kind: DeviceKind::Other,
+                    device: 0,
+                    address: p.address,
+                    chars: size as u32 | ((d[2] & 15) as u32) << 11 | IN | 3 << 18,
+                    size,
+                    pid: 0,
+                    old: [0; 8],
+                    next: crate::time::Instant::now(),
+                    interval: Duration::from_millis(d[6].max(1) as u64),
+                });
+                break;
+            }
+        }
+        return Ok(());
+    }
+    if storage::attach(*p, address, &config[..n])? {
         return Ok(());
     }
     let mut desc = &config[..n];
     let mut interface = None;
-    let (kind, id, ep, size, interval) = loop {
+    let mut configured = false;
+    let mut claimed = 0u16;
+    while !desc.is_empty() {
         if desc.len() < 2 || desc[0] < 2 || desc[0] as usize > desc.len() {
-            return Err("no boot HID endpoint");
+            return Err("malformed configuration descriptor");
         }
         let (d, rest) = desc.split_at(desc[0] as usize);
         desc = rest;
@@ -293,40 +393,57 @@ fn enumerate(p: &mut Port, address: u8, devices: &mut alloc::vec::Vec<Hid>) -> R
             if !(3..=64).contains(&size) || d[2] & 15 == 0 {
                 return Err("bad HID endpoint");
             }
-            break (kind, id, (d[2] & 15) as u32, size, d[6]);
+            let ep = (d[2] & 15) as u32;
+            if claimed & (1 << ep) != 0 || (kind == DeviceKind::Keyboard && size < 8) {
+                continue;
+            }
+            claimed |= 1 << ep;
+            interface = None;
+            if !configured {
+                p.control([0, 9, config[5], 0, 0, 0, 0, 0], &mut [])?;
+                configured = true;
+            }
+            let interval = d[6];
+            p.control([0x21, 11, 0, 0, id, 0, 0, 0], &mut [])?;
+            let device = input::register_port(
+                address,
+                ep as u8,
+                InputDeviceInfo {
+                    id: 0,
+                    kind,
+                    name: alloc::format!("USB {kind:?}"),
+                    abs: [None, None],
+                    keys: if kind == DeviceKind::Mouse { 3 } else { 104 },
+                    ids: (
+                        3,
+                        u16::from_le_bytes([dev[8], dev[9]]),
+                        u16::from_le_bytes([dev[10], dev[11]]),
+                        u16::from_le_bytes([dev[12], dev[13]]),
+                    ),
+                },
+            );
+            crate::info!("USB: {kind:?} ready");
+            devices.push(Hid {
+                hub: None,
+                trace: crate::bootargs::has("pi-input-test"),
+                kind,
+                device,
+                address: p.address,
+                chars: size as u32 | ep << 11 | IN | 3 << 18,
+                size,
+                pid: 0,
+                old: [0; 8],
+                next: crate::time::Instant::now(),
+                interval: Duration::from_millis(interval.max(1) as u64),
+            });
         }
-    };
-    p.control([0, 9, config[5], 0, 0, 0, 0, 0], &mut [])?;
-    p.control([0x21, 11, 0, 0, id, 0, 0, 0], &mut [])?;
-    let device = input::register_device(InputDeviceInfo {
-        id: 0,
-        kind,
-        name: alloc::format!("USB {kind:?}"),
-        abs: [None, None],
-        keys: if kind == DeviceKind::Mouse { 3 } else { 104 },
-        ids: (
-            3,
-            u16::from_le_bytes([dev[8], dev[9]]),
-            u16::from_le_bytes([dev[10], dev[11]]),
-            u16::from_le_bytes([dev[12], dev[13]]),
-        ),
-    });
-    crate::info!("USB: {kind:?} ready");
-    devices.push(Hid {
-        trace: crate::bootargs::has("pi-input-test"),
-        kind,
-        device,
-        address: p.address,
-        chars: size as u32 | ep << 11 | IN | 3 << 18,
-        size,
-        pid: 0,
-        old: [0; 8],
-        next: crate::time::Instant::now(),
-        interval: Duration::from_millis(interval.max(1) as u64),
-    });
+    }
+    if !configured {
+        crate::info!("USB: no boot HID interface, skipping device")
+    }
     Ok(())
 }
-fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8]) -> bool {
+pub(super) fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8]) -> bool {
     let mut batch = [InputEvent::default(); 24];
     let mut n = 0;
     let time_ns = crate::time::now_ns();
@@ -352,6 +469,15 @@ fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8]) -> bool {
         for i in 1..=2 {
             if r[i] != 0 {
                 push(EV_REL, (i - 1) as u16, r[i] as i8 as i32)
+            }
+        }
+        // Some boot mice append a signed wheel delta after X and Y.
+        if let Some(&wheel) = r.get(3)
+            && wheel != 0
+        {
+            push(EV_REL, REL_WHEEL, wheel as i8 as i32);
+            if crate::bootargs::has("pi-input-test") {
+                crate::info!("USB: wheel delivered")
             }
         }
         old[0] = r[0];

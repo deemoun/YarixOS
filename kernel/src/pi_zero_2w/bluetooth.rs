@@ -1,10 +1,12 @@
 //! H4 on the BCM2835 auxiliary UART. One bounded passive LE discovery
 //! session per requested boot. The IRQ handler owns FIFO service.
+mod classic;
 use crate::{
     mm::mmio::MmioRegion,
     sync::{Event, Once, SpinLock},
     time::Instant,
 };
+pub(crate) use classic::{audio_active, play};
 use core::time::Duration;
 type Result<T> = core::result::Result<T, &'static str>;
 const IO: usize = 0;
@@ -24,6 +26,7 @@ struct Uart {
     irq: MmioRegion,
     q: SpinLock<Queue>,
     ready: Event,
+    drained: Event,
 }
 static PORT: Once<Uart> = Once::new();
 pub fn interrupt() {
@@ -50,9 +53,12 @@ pub fn interrupt() {
     }
     if q.sent < q.len && u.io.read32(LSR) & 32 != 0 {
         u.io.write32(IO, q.tx[q.sent] as u32);
+        let sent = q.sent;
+        q.tx[sent] = 0;
         q.sent += 1;
         if q.sent == q.len {
-            u.io.write32(IER, 1)
+            u.io.write32(IER, 1);
+            u.drained.set();
         }
     }
     if q.count != 0 || q.overflow {
@@ -73,6 +79,8 @@ impl Uart {
                 }
                 if q.count > 0 {
                     let b = q.rx[q.head];
+                    let head = q.head;
+                    q.rx[head] = 0;
                     q.head = (q.head + 1) % q.rx.len();
                     q.count -= 1;
                     return Ok(b);
@@ -95,7 +103,7 @@ impl Uart {
         }
         Ok((event, n))
     }
-    fn command(&self, op: u16, args: &[u8], buf: &mut [u8; 255]) -> Result<usize> {
+    fn send(&self, op: u16, args: &[u8]) -> Result<()> {
         if args.len() > 255 {
             return Err("command too long");
         }
@@ -110,6 +118,10 @@ impl Uart {
             q.len = 4 + args.len();
             self.io.write32(IER, 3);
         }
+        Ok(())
+    }
+    fn command(&self, op: u16, args: &[u8], buf: &mut [u8; 255]) -> Result<usize> {
+        self.send(op, args)?;
         let end = Instant::now() + Duration::from_secs(2);
         loop {
             let (kind, n) = self.event(end, buf)?;
@@ -159,13 +171,76 @@ impl Uart {
             &[0xff, 0xff, 0xfb, 0xff, 7, 0xf8, 0xbf, 0x3d],
             &mut buf,
         )?;
-        self.command(0x2001, &[2, 0, 0, 0, 0, 0, 0, 0], &mut buf)?;
+        for (arg, audio) in [
+            ("pi-bt-a2dp", true),
+            ("pi-bt-keyboard", false),
+            ("pi-bt-audio", true),
+        ] {
+            if let Some(v) = crate::bootargs::value(arg) {
+                return self.classic(peer_address(v)?, audio, &mut buf);
+            }
+        }
+        let target = crate::bootargs::value("pi-bt-peer")
+            .map(peer_address)
+            .transpose()?;
+        self.command(0x2001, &[3, 0, 0, 0, 0, 0, 0, 0], &mut buf)?;
         self.command(0x200b, &[0, 0x60, 0, 0x30, 0, 0, 0], &mut buf)?;
         self.command(0x200c, &[1, 1], &mut buf)?;
         let result = self.scan(&mut buf);
         self.command(0x200c, &[0, 0], &mut buf)?;
         crate::info!("Bluetooth: scan complete, {} reports", result?);
+        if let Some(addr) = target {
+            self.test_link(addr, &mut buf)?;
+        }
         Ok(())
+    }
+    fn status(&self, op: u16, args: &[u8], buf: &mut [u8; 255]) -> Result<()> {
+        self.send(op, args)?;
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            let (event, n) = self.event(end, buf)?;
+            if event == 0x3e {
+                continue;
+            }
+            if event != 15 || n != 4 || buf[0] != 0 || buf[2..4] != op.to_le_bytes() {
+                return Err("command status error");
+            }
+            return Ok(());
+        }
+    }
+
+    // Explicit opt-in link test. Never connect to arbitrary scan results.
+    fn test_link(&self, addr: [u8; 6], buf: &mut [u8; 255]) -> Result<()> {
+        let mut request = [
+            0x60, 0, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 0, 40, 0, 0, 0, 0xf4, 1, 0, 0, 0, 0,
+        ];
+        request[6..12].copy_from_slice(&addr);
+        self.status(0x200d, &request, buf)?;
+        let end = Instant::now() + Duration::from_secs(8);
+        let handle = loop {
+            match self.event(end, buf) {
+                Ok((0x3e, n)) if n >= 19 && buf[0] == 1 => {
+                    if buf[1] != 0 || buf[5] != 0 || buf[6..12] != addr {
+                        return Err("connection failed");
+                    }
+                    break [buf[2], buf[3]];
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    let _ = self.command(0x200e, &[], buf);
+                    return Err(e);
+                }
+            }
+        };
+        self.status(0x0406, &[handle[0], handle[1], 0x13], buf)?;
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            let (kind, n) = self.event(end, buf)?;
+            if kind == 5 && n == 4 && buf[0] == 0 && buf[1..3] == handle {
+                crate::info!("Bluetooth: LE link connected and disconnected");
+                return Ok(());
+            }
+        }
     }
     fn scan(&self, buf: &mut [u8; 255]) -> Result<usize> {
         let end = Instant::now() + Duration::from_secs(5);
@@ -185,6 +260,9 @@ impl Uart {
                             return Err("short advertising report");
                         }
                         count += 1;
+                        if let Some(name) = local_name(&data[9..9 + size]) {
+                            crate::info!("Bluetooth: advertised name {name}");
+                        }
                         crate::info!(
                             "Bluetooth: LE advertiser {count}, RSSI {}",
                             data[9 + size] as i8
@@ -227,6 +305,7 @@ pub fn run() -> Result<()> {
                 len: 0,
             }),
             ready: Event::new(),
+            drained: Event::new(),
         })
         .map_err(|_| "already running")?;
     io.write32(32, 3);
@@ -235,4 +314,32 @@ pub fn run() -> Result<()> {
     irq.write32(0x1c, 1 << 29);
     io.write32(IER, 0);
     result
+}
+
+fn peer_address(value: &str) -> Result<[u8; 6]> {
+    let mut parts = value.split(':');
+    let mut addr = [0; 6];
+    for byte in addr.iter_mut().rev() {
+        let part = parts.next().ok_or("short peer address")?;
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid peer address");
+        }
+        *byte = u8::from_str_radix(part, 16).map_err(|_| "invalid peer address")?;
+    }
+    if parts.next().is_some() || addr == [0; 6] || addr == [255; 6] {
+        return Err("invalid peer address");
+    }
+    Ok(addr)
+}
+fn local_name(mut payload: &[u8]) -> Option<&str> {
+    while let Some((&len, rest)) = payload.split_first() {
+        let (field, tail) = rest.split_at_checked(len as usize)?;
+        let (&kind, value) = field.split_first()?;
+        if matches!(kind, 8 | 9) && !value.is_empty() && value.iter().all(|b| matches!(b, 32..=126))
+        {
+            return core::str::from_utf8(value).ok();
+        }
+        payload = tail;
+    }
+    None
 }

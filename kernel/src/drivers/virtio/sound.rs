@@ -55,6 +55,10 @@ fn interrupt(_: u32, ctx: usize) {
 }
 
 pub fn volume() -> KResult<u8> {
+    #[cfg(feature = "pi-zero-2w")]
+    if crate::pi_zero_2w::bluetooth::audio_active() {
+        return Ok(VOLUME.load(Ordering::Relaxed));
+    }
     DEVICE.get().ok_or(Error::NOT_FOUND)?;
     Ok(VOLUME.load(Ordering::Relaxed))
 }
@@ -112,6 +116,11 @@ impl Sound {
 }
 
 pub fn play(pcm: &[u8]) -> KResult<()> {
+    #[cfg(feature = "pi-zero-2w")]
+    if crate::pi_zero_2w::bluetooth::audio_active() {
+        return crate::pi_zero_2w::bluetooth::play(pcm, VOLUME.load(Ordering::Relaxed))
+            .map_err(|_| Error::IO);
+    }
     let dev = DEVICE.get().ok_or(Error::NOT_FOUND)?;
     let b = dev.buffer.lock();
     dev.command(&b, SET_PARAMS)?;

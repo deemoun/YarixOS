@@ -17,7 +17,7 @@ use crate::term::{In, Out, Reply};
 
 pub const NO_ACCESS: &str = "no access to the key store: only the agent started from the launcher's Agent entry can read or store a key (not one started in a terminal, over SSH or on the serial console)";
 
-const USAGE: &str = "usage: key status | key set anthropic|deepseek [https://host[:port]] | key remove anthropic|deepseek";
+const USAGE: &str = "usage: key status | key set anthropic|deepseek [https://host[:port]] | key remove anthropic|deepseek | key set/remove wifi|bluetooth";
 
 /// One line per provider (never the key).
 pub fn status(k: &SecretKeeper) -> String {
@@ -47,6 +47,8 @@ pub fn status(k: &SecretKeeper) -> String {
 /// What a `key` command line asks for.
 pub enum Cmd {
     Status,
+    Wifi(bool),
+    Bluetooth(bool),
     Set(ProviderId, Origin, bool),
     Remove(ProviderId),
 }
@@ -68,6 +70,12 @@ pub fn parse(words: &[&str]) -> Result<(Cmd, bool), String> {
         }
     };
     match w.first().copied() {
+        Some("set" | "remove") if w.len() == 2 && w[1] == "wifi" => {
+            Ok((Cmd::Wifi(w[0] == "set"), yes))
+        }
+        Some("set" | "remove") if w.len() == 2 && w[1] == "bluetooth" => {
+            Ok((Cmd::Bluetooth(w[0] == "set"), yes))
+        }
         Some("status") if w.len() == 1 => Ok((Cmd::Status, yes)),
         Some("set") if w.len() == 2 || w.len() == 3 => {
             let p = provider(w.get(1))?;
@@ -120,6 +128,62 @@ pub fn run(
     out: &mut Out,
 ) -> Result<String, String> {
     match cmd {
+        Cmd::Bluetooth(set) => {
+            if set {
+                out.str("Legacy Bluetooth PIN (hidden): ");
+                let pin = input.read_secret(out, 16).ok_or("Cancelled")?;
+                if !(1..=16).contains(&pin.as_slice().len())
+                    || !pin.as_slice().iter().all(u8::is_ascii_digit)
+                {
+                    return Err(String::from("Expected 1 to 16 digits"));
+                }
+                k.write("bt_pin", pin.as_slice())
+                    .map_err(|e| String::from(secret::error_text(e)))?;
+            } else {
+                if !yes && !confirm(input, out, "Remove Bluetooth PIN?") {
+                    return Ok(String::from("Cancelled."));
+                }
+                k.remove("bt_pin")
+                    .map_err(|e| String::from(secret::error_text(e)))?;
+            }
+            Ok(String::from("Bluetooth PIN updated. Reboot to apply.\n"))
+        }
+        Cmd::Wifi(set) => {
+            if !set {
+                if !yes && !confirm(input, out, "Remove the saved Wi-Fi profile?") {
+                    return Ok(String::from("Cancelled.\n"));
+                }
+                k.remove("wifi")
+                    .map_err(|e| String::from(secret::error_text(e)))?;
+                return Ok(String::from(
+                    "Wi-Fi profile removed. Reboot to disconnect.\n",
+                ));
+            }
+            out.str("Wi-Fi SSID (hidden): ");
+            let ssid = input.read_secret(out, 32).ok_or("Cancelled")?;
+            if !(1..=32).contains(&ssid.as_slice().len()) {
+                return Err(String::from("Invalid SSID length"));
+            }
+            out.str("WPA2 passphrase (hidden): ");
+            let key = input.read_secret(out, 63).ok_or("Cancelled")?;
+            if !(8..=63).contains(&key.as_slice().len())
+                || !key.as_slice().iter().all(|c| matches!(c, 32..=126))
+            {
+                return Err(String::from("Expected 8 to 63 printable ASCII characters"));
+            }
+            let mut record = SecretBuf::with_capacity(96);
+            if !record.push(&[ssid.as_slice().len() as u8])
+                || !record.push(ssid.as_slice())
+                || !record.push(key.as_slice())
+            {
+                return Err(String::from("Profile too large"));
+            }
+            k.write("wifi", record.as_slice())
+                .map_err(|e| String::from(secret::error_text(e)))?;
+            Ok(String::from(
+                "Saved one WPA2 profile. Reboot with pi-wifi to join.\n",
+            ))
+        }
         Cmd::Status => Ok(status(k)),
         Cmd::Remove(p) => {
             let name = keystore::record_name(p);

@@ -13,9 +13,10 @@ bench = false
 # In-kernel self-tests (`test` boot argument), virtio loopback tests, the kernel `gfxdemo`
 # boot mode. Enabled by `cargo xtask test` / `e2e` / `fstest`, not by `run` / `build`.
 selftest = []
-pi-zero-2w = []
+pi-zero-2w = ["dep:yarix-brcm"]
 
 [dependencies]
+yarix-brcm = { path = "../libs/brcm", optional = true }
 vibe-abi = { workspace = true }
 vibe-fs = { workspace = true }
 vibe-fdt = { workspace = true }

@@ -105,16 +105,42 @@ only on context switch between user threads.
 
 ## Platform
 
+- `cargo xtask x86-live` builds the standalone x64 BIOS/UEFI desktop in
+  `boot/x86-live` and packages a hybrid El Torito ISO in `target/x86-live`.
+  Keep the explicit FAT16 optical sector count, ISO EFI/BOOT/BOOTX64.EFI
+  and standalone .efi output for UEFI boot managers.
+  Keep the raw GPT/FAT32 option (`--img`) and `--both`. The build and run
+  scripts are `build-x86.sh` and `run-x86.sh`. The separate manual workflow
+  verifies optical boot, ISO as USB, and raw USB boot for selected formats.
+  Reuse the pure compositor engine. UEFI uses firmware boot services.
+  Legacy BIOS uses bios.S, E820, VBE, PIT and keyboard IRQs. Test both
+  firmware paths (add --bios for SeaBIOS). Neither writes to disk. Test with
+  `python3 xtask/tests/x86_live.py`. Keep the optional x64 target independent
+  of ARM builds. Offline COFF builds can use stable 1.100.0 when the pinned
+  compiler lacks the target. See `boot/x86-live/README.md`.
+
 - `cargo xtask pi-zero-2w` stages separate Pi boot files in
   `target/pi-zero-2w/<profile>/boot`. Only this target enables the kernel
   `pi-zero-2w` feature. The boot CPU uses BCM2836 local interrupts for
   mailbox 0 and the virtual timer. After validating the system image it runs
   kernel thread wakeup and scheduling checks, releases secondary CPUs through the firmware spin table unless `nosmp` is set, then starts the desktop on
   simplefb or a VideoCore mailbox framebuffer. The BCM2836 peripheral IRQ
-  path handles the ARM basic mailbox, DWC2 boot HID (`nousb` disables it) and opt-in SDHCI (`pi-sd`, dedicated GPT data partitions only). Without a display the
+  path handles the ARM basic mailbox, VC4 frame completion, DWC2 hub hotplug, read-only USB disk images, FAT16/32 and boot HID (`nousb` disables it) and SDHOST
+  (`pi-sdhost`) or SDHCI (`pi-sd`). The `--image --firmware DIR` build uses
+  the exact tagged MBR in `vibe_abi::card` and selects SDHOST for storage.
+  Preserve the GPT data partition path. The opt-in `--gadget` profile
+  switches DWC2 to CDC ACM for a privileged shell, 320×240 preview and
+  remote input (boards/pi-zero-2w/Connect.html). Keep it disabled by
+  default. It can use a virtual framebuffer without HDMI. Otherwise without a display the
   Pi stays at the serial diagnostic. The optional `--radios` profile
-  routes Bluetooth H4 through the AUX UART for passive BLE diagnostics
-  and probes Broadcom SDIO without network registration. `pi-sd` takes
+  routes Bluetooth H4 through the AUX UART for passive BLE discovery and
+  an optional explicit public-address link test or a selected Classic HID
+  keyboard, SCO voice peer or A2DP SBC sink. Legacy PIN and authenticated
+  SSP keyboard pairing use separate bond records. Broadcom SDIO can load
+  matching firmware via `yarix-brcm` and register wlan0 before network init.
+  Only a firmware WPA2 KEYED event enables traffic. Keep PINs and WPA2
+  passwords in the secret store. The opt-in pi-v3d path clears the mailbox framebuffer and probes
+  GPU tile copies for desktop presentation. Keep a CPU fallback. `pi-sd` takes
   precedence over `pi-wifi`. Keep the default PL011 console intact. The GIC
   remains the virt backend. Keep the default virt outputs
   independent. Run `python3 xtask/tests/pi_zero_2w.py` for the synthetic Pi

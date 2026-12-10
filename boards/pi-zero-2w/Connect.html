@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YarixOS · USB</title>
+<style>
+body{background:#101921;color:#edf6f6;font:16px system-ui;max-width:1060px;margin:5vh auto;padding:0 20px}
+header,form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;margin-right:auto}h2{font-size:16px;color:#a2bec9}
+main{display:grid;grid-template-columns:3fr 2fr;gap:20px}
+button,input{font:inherit;padding:9px;border:0;border-radius:7px}
+button{background:#69e0c4;color:#062a27;cursor:pointer}button:disabled{opacity:.5}
+canvas,pre,input{background:#060e14;color:#ceeee4}
+canvas{width:100%;aspect-ratio:4/3;display:block;outline-offset:3px}
+pre{margin:0 0 10px;height:clamp(220px,31vw,406px);padding:10px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+input[type=text]{min-width:0;flex:1;font-family:monospace}
+small{color:#a2bec9} @media(max-width:760px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>YarixOS / USB</h1><span id="status">Disconnected</span><button id="connect">Connect Pi</button></header>
+<p>Use the USB data port. Select the Pi serial device in Chrome or Edge.</p>
+<main><section><h2>Desktop</h2><canvas width="320" height="240" tabindex="0" aria-label="Remote desktop"></canvas>
+<p><button id="refresh" disabled>Snapshot</button> <label><input id="live" type="checkbox"> Live preview</label></p>
+<small>Click the image to send keyboard input. Move the mouse to steer the remote pointer. Tab leaves the desktop.</small></section>
+<section><h2>Shell</h2><pre id="log"></pre>
+<form><input type="text" id="cmd" aria-label="Command" placeholder="Enter a command" autocomplete="off" disabled><button disabled id="run">Run</button></form>
+<p><button disabled id="stop">Ctrl+C</button></p></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), screenView=document.querySelector("canvas");
+const ctx=screenView.getContext("2d"), image=ctx.createImageData(320,240);
+const marker=new TextEncoder().encode("YRXUSB01"), decoder=new TextDecoder();
+let writer,reader,waiting=false,matched=0,pixel=-1,timer;
+function append(bytes){
+ const log=$("log");
+ log.textContent=(log.textContent+decoder.decode(bytes,{stream:true})).slice(-32768);
+ log.scrollTop=log.scrollHeight;
+}
+function accept(bytes){
+ const text=[];
+ for(const b of bytes){
+  if(pixel>=0){
+   image.data[pixel++]=(b>>5)*255/7;
+   image.data[pixel++]=((b>>2)&7)*255/7;
+   image.data[pixel++]=(b&3)*85;
+   image.data[pixel++]=255;
+   if(pixel===image.data.length){
+    ctx.putImageData(image,0,0);pixel=-1;waiting=false;
+    if($("live").checked)timer=setTimeout(snapshot,120);
+   }
+  }else if(waiting && marker[matched]===b){
+   if(++matched===marker.length){pixel=0;matched=0}
+  }else{
+   text.push(...marker.slice(0,matched),b);matched=0;
+  }
+ }
+ if(text.length)append(new Uint8Array(text));
+}
+function send(bytes){
+ if(writer)writer.write(new Uint8Array(bytes)).catch(e=>$("status").textContent=e.message);
+}
+function snapshot(){
+ if(writer&&!waiting){waiting=true;send([255,1])}
+}
+$("refresh").onclick=snapshot;
+$("live").onchange=()=>{if($("live").checked)snapshot();else clearTimeout(timer)};
+$("connect").onclick=async()=>{
+ if(reader){await reader.cancel();return}
+ if(!navigator.serial){$("status").textContent="Web Serial unavailable";return}
+ let port;
+ try{
+  port=await navigator.serial.requestPort({filters:[{usbVendorId:0x1209,usbProductId:1}]});
+  await port.open({baudRate:115200,bufferSize:131072});
+  await port.setSignals({dataTerminalReady:true});
+  reader=port.readable.getReader();writer=port.writable.getWriter();
+  $("status").textContent="Connected";$("connect").textContent="Disconnect";
+  for(const k of ["refresh","run","cmd","stop"])$(k).disabled=false;
+  snapshot();
+  for(;;){const {done,value}=await reader.read();if(done)break;accept(value)}
+  $("status").textContent="Disconnected";
+ }catch(e){$("status").textContent=e.message}
+ finally{
+  clearTimeout(timer);waiting=false;matched=0;pixel=-1;
+  reader?.releaseLock();writer?.releaseLock();reader=writer=null;
+  if(port)await port.close().catch(()=>{});
+  $("connect").textContent="Connect Pi";
+  for(const k of ["refresh","run","cmd","stop"])$(k).disabled=true;
+ }
+};
+document.querySelector("form").onsubmit=e=>{
+ e.preventDefault();send(new TextEncoder().encode($("cmd").value+"\r"));$("cmd").value="";
+};
+$("stop").onclick=()=>send([3]);
+const keyCodes={Enter:40,Escape:41,Backspace:42,Space:44,Minus:45,Equal:46,BracketLeft:47,BracketRight:48,Backslash:49,Semicolon:51,Quote:52,Backquote:53,Comma:54,Period:55,Slash:56,Delete:76,ArrowRight:79,ArrowLeft:80,ArrowDown:81,ArrowUp:82};
+const held=new Set();
+function keys(e){
+ const k=keyCodes[e.code]??(/^Key[A-Z]$/.test(e.code)?e.code.charCodeAt(3)-61:/^Digit[0-9]$/.test(e.code)?30+(Number(e.code[5])+9)%10:0);
+ if(!k)return;
+ e.preventDefault();
+ if(e.type==="keydown")held.add(k);else held.delete(k);
+ const report=new Uint8Array(10);report.set([255,3,+e.ctrlKey+2*e.shiftKey+4*e.altKey+8*e.metaKey,0,...Array.from(held).slice(0,6)]);
+ send(report);
+}
+screenView.onkeydown=screenView.onkeyup=keys;
+screenView.onblur=()=>{held.clear();send([255,3,0,0,0,0,0,0,0,0,255,2,0,0,0])};
+screenView.oncontextmenu=e=>e.preventDefault();
+screenView.onpointerdown=screenView.onpointerup=screenView.onpointermove=e=>{
+ if(e.type==="pointerdown"){screenView.focus();screenView.setPointerCapture(e.pointerId)}
+ if(document.activeElement!==screenView)return;
+ const clamp=x=>Math.max(-127,Math.min(127,x));
+ send([255,2,e.buttons&7,clamp(e.movementX),clamp(e.movementY)]);
+};
+</script></html>

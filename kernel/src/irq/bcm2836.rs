@@ -136,6 +136,7 @@ impl Local {
             crate::pi_zero_2w::hdmi::interrupt();
             crate::pi_zero_2w::bluetooth::interrupt();
             crate::pi_zero_2w::sd::interrupt();
+            crate::pi_zero_2w::sdhost::interrupt();
             crate::pi_zero_2w::usb::interrupt();
         }
         if pending & TIMER_BIT != 0 {

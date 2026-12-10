@@ -1647,3 +1647,22 @@ pub mod image {
     pub const ENTRY_SIZE: usize = core::mem::size_of::<Entry>();
     const _: () = assert!(HEADER_SIZE == 48 && ENTRY_SIZE == 32);
 }
+
+/// Fixed removable boot image layout. Match the full tagged MBR before
+/// allowing the automatic formatter to see the second partition.
+pub mod card {
+    pub const SECTORS: u32 = 512 * 1024;
+    pub const BOOT: u32 = 2048;
+    pub const DATA: u32 = BOOT + 128 * 1024;
+    pub fn mbr() -> [u8; 512] {
+        let mut sector = [0; 512];
+        sector[..8].copy_from_slice(b"YARIXSD1");
+        for (offset, kind, start, end) in [(446, 0x0c, BOOT, DATA), (462, 0xda, DATA, SECTORS)] {
+            sector[offset + 4] = kind;
+            sector[offset + 8..offset + 12].copy_from_slice(&start.to_le_bytes());
+            sector[offset + 12..offset + 16].copy_from_slice(&(end - start).to_le_bytes());
+        }
+        sector[510..].copy_from_slice(&[0x55, 0xaa]);
+        sector
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "yarix-live"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "yarix-live"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+vibe-wm.workspace = true
+vibe-ui.workspace = true
+vibe-gfx.workspace = true
+vibe-proto.workspace = true
+
+[features]
+bios = []

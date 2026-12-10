@@ -3,6 +3,7 @@ pub(crate) mod bluetooth;
 pub(crate) mod hdmi;
 mod radio;
 pub(crate) mod sd;
+pub(crate) mod sdhost;
 pub(crate) mod usb;
 use crate::{
     dtb::{Fdt, Node},
@@ -13,9 +14,41 @@ use crate::{
     time::Instant,
 };
 
+// Keep board wiring out of the SDHOST and radio transports. A new Pi
+// needs an explicitly matched profile, even when it shares the SoC.
+struct Wiring {
+    compatible: &'static str,
+    sdhost: (&'static [usize], u32),
+    sdio: (&'static [usize], u32),
+    bt_uart: (&'static [usize], u32),
+    wifi_enable: usize,
+    bt_enable: usize,
+}
+const BOARD: Wiring = Wiring {
+    compatible: "raspberrypi,model-zero-2-w",
+    sdhost: (&[48, 49, 50, 51, 52, 53], 4),
+    sdio: (&[34, 35, 36, 37, 38, 39], 7),
+    bt_uart: (&[32, 33], 2),
+    wifi_enable: 41,
+    bt_enable: 42,
+};
+fn select(io: MmioRegion, pin: usize, function: u32) {
+    let offset = 4 * (pin / 10);
+    let shift = (pin % 10) * 3;
+    io.write32(
+        offset,
+        (io.read32(offset) & !(7 << shift)) | (function << shift),
+    );
+}
+fn route(io: MmioRegion, (pins, function): (&[usize], u32)) {
+    for &pin in pins {
+        select(io, pin, function)
+    }
+}
+
 pub fn matches_board(fdt: &Fdt) -> bool {
     fdt.root()
-        .is_some_and(|n| n.is_compatible("raspberrypi,model-zero-2-w"))
+        .is_some_and(|n| n.is_compatible(BOARD.compatible))
 }
 
 pub fn uart(fdt: &Fdt) -> Option<(usize, usize)> {
@@ -100,7 +133,6 @@ pub fn scheduler_check() {
     if !crate::bootargs::has("nousb") {
         usb::start();
     }
-    radio::start();
     start_display();
 }
 
@@ -114,9 +146,21 @@ fn start_display() {
             crate::warn!("pi-zero-2w: HDMI unavailable: {reason}");
         }
     }
+    if display::get().is_none()
+        && crate::bootargs::has("pi-gadget")
+        && !crate::bootargs::has("nousb")
+        && let Some(fb) =
+            display::Framebuffer::new_pieced(1024, 768, display::PixelFormat::Xrgb8888)
+    {
+        display::register(crate::drivers::virtio::leak(lfb::LinearFb::fixed(
+            fb, false,
+        )));
+        info!("USB: virtual display ready");
+    }
     if display::get().is_some() {
-        crate::net::init();
         crate::proc::init();
+        radio::start();
+        crate::net::init();
         crate::proc::start_init();
     } else {
         info!("pi-zero-2w: no framebuffer, serial diagnostic complete");

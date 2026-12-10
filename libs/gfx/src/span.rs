@@ -52,10 +52,50 @@ pub(crate) fn blend_over_span(dst: &mut [u32], src: &[u32]) {
         if and >= 0xFF00_0000 {
             d.copy_from_slice(s);
         } else if or != 0 {
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            neon_over(d, s);
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             blend_chunk(d, s);
         }
     }
     blend_chunk(drem, srem);
+}
+
+/// Deinterleave sixteen premultiplied pixels and scale all four channels
+/// by the same inverse alpha vector. Keep the scalar /255 rounding exactly.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+fn neon_over(dst: &mut [u32; 16], src: &[u32; 16]) {
+    use core::arch::aarch64::*;
+    // SAFETY: NEON is enabled for this target. Each load/store accesses
+    // exactly 64 bytes in its own array. The arrays cannot alias.
+    unsafe {
+        let s = vld4q_u8(src.as_ptr().cast());
+        let d = vld4q_u8(dst.as_ptr().cast());
+        let a = vmvnq_u8(s.3);
+        let scale = |x: uint8x8_t, y: uint8x8_t| {
+            let t = vmlal_u8(vdupq_n_u16(128), x, y);
+            vshrn_n_u16::<8>(vsraq_n_u16::<8>(t, t))
+        };
+        let channel = |x: uint8x16_t, y: uint8x16_t| {
+            vaddq_u8(
+                x,
+                vcombine_u8(
+                    scale(vget_low_u8(y), vget_low_u8(a)),
+                    scale(vget_high_u8(y), vget_high_u8(a)),
+                ),
+            )
+        };
+        vst4q_u8(
+            dst.as_mut_ptr().cast(),
+            uint8x16x4_t(
+                channel(s.0, d.0),
+                channel(s.1, d.1),
+                channel(s.2, d.2),
+                channel(s.3, d.3),
+            ),
+        );
+    }
 }
 
 /// Source-over of `src` scaled by a global `opacity` (0..=255).
@@ -140,7 +180,11 @@ mod tests {
                 let base: Vec<u32> = (0..len).map(|_| rand_px(&mut seed)).collect();
                 let mut fast = base.clone();
                 blend_over_span(&mut fast, &src);
-                let slow: Vec<u32> = base.iter().zip(&src).map(|(&d, &s)| blend_over(d, s)).collect();
+                let slow: Vec<u32> = base
+                    .iter()
+                    .zip(&src)
+                    .map(|(&d, &s)| blend_over(d, s))
+                    .collect();
                 assert_eq!(fast, slow);
                 let mut op = base.clone();
                 blend_over_opacity_span(&mut op, &src, 255);

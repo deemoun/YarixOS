@@ -1,5 +1,6 @@
-//! Opt-in SDHCI, one-bit bus, interrupt-driven single-sector PIO.
-//! Expose only dedicated GPT data partitions, never the boot disk.
+//! SDHCI and SDHOST share the card protocol and one-sector I/O policy.
+//! Expose only designated data partitions, never the boot disk.
+mod station;
 use crate::{
     drivers::{
         block::{
@@ -33,8 +34,13 @@ pub fn interrupt() {
         && h.irq.read32(8) & (1 << 30) != 0
         && h.io.read32(STATUS) & h.io.read32(SIGNAL) != 0
     {
+        let signal = h.io.read32(SIGNAL);
         h.io.write32(SIGNAL, 0);
-        h.done.set();
+        if signal == station::CARD {
+            station::irq()
+        } else {
+            h.done.set()
+        }
     }
 }
 impl Host {
@@ -88,9 +94,26 @@ impl Host {
         self.command(0, 0, 0)?;
         Ok(())
     }
-    fn init(&self) -> Result<Card> {
-        self.reset()?;
-        let io = self.io;
+}
+#[derive(Clone, Copy)]
+enum Storage {
+    Sdhci(&'static Host),
+    Sdhost(&'static super::sdhost::Controller),
+}
+impl Storage {
+    fn command(&self, cmd: u32, arg: u32, flags: u32) -> Result<u32> {
+        match self {
+            Self::Sdhci(h) => h.command(cmd, arg, flags),
+            Self::Sdhost(h) => h.command(cmd, arg),
+        }
+    }
+    fn init(self) -> Result<Card> {
+        match self {
+            Self::Sdhci(h) => h.reset()?,
+            Self::Sdhost(h) => {
+                h.command(0, 0)?;
+            }
+        }
         if self.command(8, 0x1aa, R1)? & 0xfff != 0x1aa {
             return Err(Io);
         }
@@ -108,9 +131,12 @@ impl Host {
         let rca = self.command(3, 0, R1)? & 0xffff0000;
         self.command(9, rca, 9)?;
         // SDHCI strips the CRC and shifts the CSD down by eight bits.
-        let csd = (0..4).fold(0u128, |a, i| {
-            a | ((io.read32(16 + 4 * i) as u128) << (8 + 32 * i))
-        });
+        let csd = match self {
+            Self::Sdhci(h) => (0..4).fold(0u128, |a, i| {
+                a | ((h.io.read32(16 + 4 * i) as u128) << (8 + 32 * i))
+            }),
+            Self::Sdhost(h) => h.csd(),
+        };
         let high = ocr & (1 << 30) != 0;
         let blocks = match (csd >> 126, high) {
             (1, true) => (((csd >> 48) & 0x3fffff) + 1) * 1024,
@@ -120,13 +146,19 @@ impl Host {
             _ => return Err(Io),
         };
         self.command(7, rca, 0x1b)?;
-        self.wait(TRANSFER)?;
+        if let Self::Sdhci(h) = self {
+            h.wait(TRANSFER)?;
+        }
         if !high {
             self.command(16, 512, R1)?;
         }
-        self.clock(16)?;
+        match self {
+            Self::Sdhci(h) => h.clock(16)?,
+            Self::Sdhost(h) => h.fast_clock(),
+        }
         crate::info!("SD: {blocks} sectors");
         Ok(Card {
+            storage: self,
             blocks: blocks as u64,
             high,
             failed: Mutex::new(false),
@@ -134,6 +166,7 @@ impl Host {
     }
 }
 struct Card {
+    storage: Storage,
     blocks: u64,
     high: bool,
     failed: Mutex<bool>,
@@ -143,7 +176,7 @@ impl Card {
         &self,
         lba: u64,
         len: usize,
-        mut data: impl FnMut(usize, MmioRegion),
+        mut data: impl FnMut(usize, &mut u32),
         read: bool,
     ) -> Result<()> {
         let n = block::check_range(self, lba, len)?;
@@ -152,9 +185,17 @@ impl Card {
             return Err(Io);
         }
         *failed = true;
-        let h = HOST.get().ok_or(Io)?;
         for i in 0..n {
             let addr = (lba + i) * if self.high { 1 } else { 512 };
+            let h = match self.storage {
+                Storage::Sdhci(h) => h,
+                Storage::Sdhost(host) => {
+                    host.transfer(addr.try_into().map_err(|_| Io)?, read, |j, w| {
+                        data(i as usize * 512 + j * 4, w)
+                    })?;
+                    continue;
+                }
+            };
             h.io.write32(4, 1 << 16 | 512);
             let r = h.command(
                 if read { 17 } else { 24 },
@@ -166,7 +207,11 @@ impl Card {
             }
             h.wait(if read { READ } else { WRITE })?;
             for j in 0..128 {
-                data(i as usize * 512 + j * 4, h.io);
+                let mut word = if read { h.io.read32(32) } else { 0 };
+                data(i as usize * 512 + j * 4, &mut word);
+                if !read {
+                    h.io.write32(32, word)
+                }
             }
             h.wait(TRANSFER)?;
         }
@@ -191,7 +236,7 @@ impl BlockDevice for Card {
         self.request(
             lba,
             b.len(),
-            |i, io| b[i..i + 4].copy_from_slice(&io.read32(32).to_le_bytes()),
+            |i, word| b[i..i + 4].copy_from_slice(&word.to_le_bytes()),
             true,
         )
     }
@@ -199,7 +244,7 @@ impl BlockDevice for Card {
         self.request(
             lba,
             b.len(),
-            |i, io| io.write32(32, u32::from_le_bytes(b[i..i + 4].try_into().unwrap())),
+            |i, word| *word = u32::from_le_bytes(b[i..i + 4].try_into().unwrap()),
             false,
         )
     }
@@ -208,10 +253,14 @@ impl BlockDevice for Card {
     }
 }
 pub fn probe() -> Result<()> {
-    if !crate::bootargs::has("pi-sd") {
+    let storage = if crate::bootargs::has("pi-sd") {
+        Storage::Sdhci(controller()?)
+    } else if crate::bootargs::has("pi-sdhost") {
+        Storage::Sdhost(super::sdhost::init()?)
+    } else {
         return Ok(());
-    }
-    let card = controller()?.init()?;
+    };
+    let card = storage.init()?;
     partition::register_data(Arc::new(card));
     Ok(())
 }
@@ -327,9 +376,89 @@ pub fn wifi() -> Result<()> {
         return Err(Io);
     }
     crate::info!(
-        "Wi-Fi: Broadcom SDIO chip {} rev {}, firmware not loaded",
+        "Wi-Fi: Broadcom SDIO chip {} rev {}",
         id & 0xffff,
         (id >> 16) & 15
     );
-    Ok(())
+    let fw = include_bytes!(concat!(env!("OUT_DIR"), "/wifi.bin"));
+    if fw.is_empty() {
+        crate::info!("Wi-Fi: no firmware embedded");
+        return Ok(());
+    }
+    let vars = include_bytes!(concat!(env!("OUT_DIR"), "/wifi.txt"));
+    let rev = include_bytes!(concat!(env!("OUT_DIR"), "/wifi.rev"))[0];
+    h.clock(16)?;
+    let mut bus = Backplane { h, window: None };
+    yarix_brcm::download(&mut bus, id, rev, fw, vars).map_err(|e| {
+        crate::warn!("Wi-Fi: {e}");
+        Io
+    })?;
+    crate::info!("Wi-Fi: firmware readback verified, CM3 released");
+    h.direct(1, 0x1000e, Some(0x10))?;
+    crate::sched::sleep(Duration::from_millis(150));
+    if h.direct(1, 0x1000e, None)? & 0x80 == 0 {
+        return Err(Io);
+    }
+    // SDPCM version 4 in the host-to-device mailbox.
+    yarix_brcm::Bus::transfer(&mut bus, 0x18002048, &mut (4u32 << 16).to_le_bytes(), true)
+        .map_err(|_| Io)?;
+    h.io.write32(0x34, h.io.read32(0x34) | station::CARD);
+    h.direct(0, 2, Some(6))?;
+    crate::sched::sleep(Duration::from_millis(250));
+    if h.direct(0, 3, None)? & 6 != 6 {
+        return Err(Io);
+    }
+    crate::info!("Wi-Fi: SDIO function 2 ready");
+    station::start(h).map_err(|e| {
+        crate::warn!("Wi-Fi: {e}");
+        Io
+    })
+}
+
+struct Backplane<'a> {
+    h: &'a Host,
+    window: Option<u32>,
+}
+impl yarix_brcm::Bus for Backplane<'_> {
+    fn delay_ms(&self, ms: u64) {
+        crate::sched::sleep(Duration::from_millis(ms))
+    }
+    fn transfer(&mut self, addr: u32, data: &mut [u8], write: bool) -> yarix_brcm::Result<()> {
+        let base = addr & !0x7fff;
+        let offset = addr & 0x7fff;
+        if addr % 4 != 0
+            || data.is_empty()
+            || data.len() > 256
+            || data.len() % 4 != 0
+            || offset as usize + data.len() > 32768
+        {
+            return Err("bad backplane range");
+        }
+        let h = self.h;
+        if self.window != Some(base) {
+            for (i, b) in base.to_le_bytes()[1..].iter().enumerate() {
+                h.direct(1, 0x1000a + i as u32, Some(*b))
+                    .map_err(|_| "backplane window")?;
+            }
+            self.window = Some(base);
+        }
+        let len = data.len() as u32;
+        let reg = offset | if len == 4 { 0x8000 } else { 0 };
+        h.io.write32(4, 1 << 16 | len);
+        let arg = (write as u32) << 31 | 1 << 28 | 1 << 26 | reg << 9 | len;
+        let r = h.command(53, arg, R1 | 32).map_err(|_| "CMD53 failed")?;
+        if r & 0xcb00 != 0 {
+            return Err("SDIO rejected CMD53");
+        }
+        h.wait(if write { WRITE } else { READ })
+            .map_err(|_| "SDIO FIFO unavailable")?;
+        for word in data.chunks_exact_mut(4) {
+            if write {
+                h.io.write32(32, u32::from_le_bytes(word.try_into().unwrap()))
+            } else {
+                word.copy_from_slice(&h.io.read32(32).to_le_bytes())
+            }
+        }
+        h.wait(TRANSFER).map_err(|_| "SDIO transfer failed")
+    }
 }

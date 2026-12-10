@@ -1,0 +1,179 @@
+//! One removable-media ESP. Never reuse the ARM loader or a writable data disk.
+mod bios;
+mod iso;
+use crate::{
+    fat,
+    gpt::{self, Guid, Partition},
+};
+use std::{
+    fs,
+    process::{Command, ExitCode},
+};
+const EFI: &str = "/EFI/BOOT/BOOTX64.EFI";
+fn installed(toolchain: &str, target: &str) -> bool {
+    Command::new("rustc")
+        .args([toolchain, "--print", "target-libdir", "--target", target])
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .output()
+        .is_ok_and(|o| {
+            o.status.success()
+                && std::path::Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_dir()
+        })
+}
+pub fn build(args: &[String]) -> Result<ExitCode, String> {
+    let format = match args {
+        [] => "iso",
+        [flag] if flag == "--iso" => "iso",
+        [flag] if flag == "--img" => "img",
+        [flag] if flag == "--both" => "both",
+        _ => return Err("usage: cargo xtask x86-live [--iso|--img|--both]".into()),
+    };
+    let root = crate::root();
+    let dest = root.join("target/x86-live");
+    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("cargo");
+    let native = "x86_64-unknown-uefi";
+    let coff = "x86_64-pc-windows-msvc";
+    let (target, binary) = if installed("+1.100.1", native) {
+        (native, "yarix-live.efi")
+    } else {
+        // Stable COFF fallback for offline hosts. Same x64 ABI, no Windows imports.
+        let version = ["+1.100.1", "+1.100.0"]
+            .into_iter()
+            .find(|v| installed(v, coff))
+            .ok_or("install the x64 target with rustup target add x86_64-unknown-uefi")?;
+        cmd.arg(version).env_remove("CARGO_ENCODED_RUSTFLAGS").env(
+            "RUSTFLAGS",
+            concat!(
+                "-C linker=rust-lld -C link-arg=/entry:efi_main ",
+                "-C link-arg=/subsystem:efi_application ",
+                "-C link-arg=/nodefaultlib -C link-arg=/timestamp:0"
+            ),
+        );
+        (coff, "yarix-live.exe")
+    };
+    cmd.current_dir(&root)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "yarix-live",
+            "--target",
+            target,
+        ])
+        .env("CARGO_TARGET_DIR", root.join("target"));
+    if !cmd.status().map_err(|e| e.to_string())?.success() {
+        return Err("x86 live build failed".into());
+    }
+    let app = fs::read(
+        root.join("target")
+            .join(target)
+            .join("release")
+            .join(binary),
+    )
+    .map_err(|e| e.to_string())?;
+    let pe = u32::from_le_bytes(app.get(60..64).ok_or("short PE")?.try_into().unwrap()) as usize;
+    let h = app.get(pe..pe + 152).ok_or("missing PE header")?;
+    if &h[..6] != b"PE\0\0\x64\x86"
+        || h[24..26] != [11, 2]
+        || h[92..94] != [10, 0]
+        || h[144..152] != [0; 8]
+    {
+        return Err("expected x64 EFI application".into());
+    }
+    let flags = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "RUSTFLAGS")
+        .and_then(|(_, v)| v)
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if !cmd
+        .env("CARGO_TARGET_DIR", dest.join("legacy"))
+        .args(["--features", "bios"])
+        .env("RUSTFLAGS", format!("{flags} -C link-arg=/base:0x1000000"))
+        .status()
+        .map_err(|e| e.to_string())?
+        .success()
+    {
+        return Err("BIOS build failed".into());
+    }
+    let bios = fs::read(
+        dest.join("legacy")
+            .join(target)
+            .join("release")
+            .join(binary),
+    )
+    .map_err(|e| e.to_string())?;
+    let sectors = 74 * 2048;
+    let legacy = Partition {
+        type_guid: Guid(0x21686148, 0x6449, 0x6e6f, *b"tNeedEFI"),
+        guid: Guid::derived("Yarix BIOS"),
+        first_lba: 65 * 2048,
+        last_lba: 69 * 2048 - 1,
+        name: "BIOS boot".into(),
+    };
+    let esp = Partition {
+        type_guid: gpt::ESP_TYPE,
+        guid: Guid::derived("Yarix x64 ESP"),
+        first_lba: 2048,
+        last_lba: 65 * 2048 - 1,
+        name: "EFI System".into(),
+    };
+    let mut fat = fat::Builder::new(64 << 20, 2048, "YARIXLIVE");
+    fat.add(EFI, app.clone())?;
+    for name in ["OFL-Lato.txt", "OFL-SourceCodePro.txt"] {
+        fat.add(
+            &format!("/licenses/{name}"),
+            fs::read(root.join("assets/fonts").join(name)).map_err(|e| e.to_string())?,
+        )?;
+    }
+    let (volume, _) = fat.build()?;
+    let mut disk = vec![0; (sectors * 512) as usize];
+    for (sector, data) in gpt::build(sectors, Guid::derived("Yarix x64 live"), &[esp, legacy]) {
+        let off = (sector * 512) as usize;
+        disk[off..off + data.len()].copy_from_slice(&data)
+    }
+    disk[1 << 20..65 << 20].copy_from_slice(&volume);
+    bios::install(&mut disk, &bios, &dest)?;
+    let parts = gpt::read(&disk)?;
+    let p = parts.first().ok_or("no ESP")?;
+    if p.type_guid != gpt::ESP_TYPE
+        || fat::Reader::new(&disk[(p.first_lba * 512) as usize..((p.last_lba + 1) * 512) as usize])?
+            .read(EFI)?
+            != app
+    {
+        return Err("EFI readback failed".into());
+    }
+    save(&dest, "efi", &app)?;
+    if format != "iso" {
+        save(&dest, "img", &disk)?
+    }
+    if format != "img" {
+        iso::overlay(&mut disk, 69 << 20, &app)?;
+        gpt::read(&disk)?;
+        save(&dest, "iso", &disk)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+fn save(dest: &std::path::Path, ext: &str, disk: &[u8]) -> Result<(), String> {
+    use vibe_crypto::hash::{Hash, Sha256};
+    let name = format!("YarixOS-x86_64.{ext}");
+    let path = dest.join(&name);
+    let tmp = path.with_extension(format!("{ext}.{}.tmp", std::process::id()));
+    fs::write(&tmp, disk)
+        .and_then(|_| fs::rename(&tmp, &path))
+        .map_err(|e| e.to_string())?;
+    let sum: String = Sha256::digest(disk)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(
+        dest.join(format!("{name}.sha256")),
+        format!("{sum}  {name}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    println!("x86-64 live image {}", path.display());
+    Ok(())
+}

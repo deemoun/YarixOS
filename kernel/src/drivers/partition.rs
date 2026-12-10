@@ -141,6 +141,24 @@ pub fn init() {
 }
 
 pub fn register_data(disk: Arc<dyn BlockDevice>) {
+    #[cfg(feature = "pi-zero-2w")]
+    {
+        use vibe_abi::card;
+        let mut sector = [0; 512];
+        if disk.block_size() == 512
+            && disk.num_blocks() >= card::SECTORS as u64
+            && disk.read_blocks(0, &mut sector).is_ok()
+            && sector == card::mbr()
+        {
+            block::register(Arc::new(Partition {
+                name: alloc::format!("{}2", disk.name()),
+                disk,
+                start: card::DATA as u64,
+                blocks: (card::SECTORS - card::DATA) as u64,
+            }));
+            return;
+        }
+    }
     let Some(parts) = find(&*disk, &VIBE_DATA_TYPE) else {
         return;
     };

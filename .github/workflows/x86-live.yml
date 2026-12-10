@@ -1,0 +1,63 @@
+name: Build x86-64 live media
+
+on:
+  workflow_dispatch:
+    inputs:
+      format:
+        description: Live media to build and test
+        type: choice
+        required: true
+        default: iso
+        options: [iso, img, both]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust target and UEFI emulator
+        run: |
+          rustup target add x86_64-unknown-uefi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf clang seabios libarchive-tools
+
+      - name: Build selected live media
+        env:
+          FORMAT: ${{ inputs.format }}
+        run: |
+          ./build-x86.sh "--$FORMAT"
+          (cd target/x86-live && sha256sum -c *.sha256)
+
+      - name: Boot ISO as CD-ROM and USB
+        if: inputs.format != 'img'
+        run: |
+          bsdtar -xOf target/x86-live/YarixOS-x86_64.iso EFI/BOOT/BOOTX64.EFI | cmp - target/x86-live/YarixOS-x86_64.efi
+          python3 xtask/tests/x86_live.py --no-build --iso
+          python3 xtask/tests/x86_live.py --no-build --iso-usb
+
+      - name: Boot raw USB image
+        if: inputs.format != 'iso'
+        run: python3 xtask/tests/x86_live.py --no-build --img
+
+      - name: Boot ISO with SeaBIOS
+        if: inputs.format != 'img'
+        run: |
+          python3 xtask/tests/x86_live.py --no-build --bios --iso
+          python3 xtask/tests/x86_live.py --no-build --bios --iso-usb
+
+      - name: Boot raw disk with SeaBIOS
+        if: inputs.format != 'iso'
+        run: python3 xtask/tests/x86_live.py --no-build --bios --img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YarixOS-x86_64-${{ inputs.format }}
+          path: target/x86-live/YarixOS-x86_64.*
+          if-no-files-found: error

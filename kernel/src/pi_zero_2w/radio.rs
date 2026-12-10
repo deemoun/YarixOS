@@ -2,8 +2,9 @@
 use crate::{mm::mmio::MmioRegion, sched};
 use core::time::Duration;
 
+pub(super) static READY: crate::sync::Event = crate::sync::Event::new();
 pub fn start() {
-    let wifi = crate::bootargs::has("pi-wifi");
+    let wifi = crate::bootargs::has("pi-wifi") && crate::bootargs::value("net") != Some("off");
     let bt = crate::bootargs::has("pi-bt");
     if !wifi && !bt {
         return;
@@ -17,10 +18,8 @@ pub fn start() {
     };
     if bt {
         // ALT5 TXD1/RXD1, leave the PL011 console on GPIO14/15.
-        for pin in [32, 33] {
-            select(gpio, pin, 2)
-        }
-        power(gpio, 42);
+        super::route(gpio, super::BOARD.bt_uart);
+        power(gpio, super::BOARD.bt_enable);
         if sched::spawn("bt-hci", || {
             sched::sleep(Duration::from_millis(200));
             if let Err(e) = super::bluetooth::run() {
@@ -38,33 +37,28 @@ pub fn start() {
             return;
         }
         // ALT3 SD1 clock, command and four data lines.
-        for pin in 34..=39 {
-            select(gpio, pin, 7)
-        }
-        power(gpio, 41);
+        super::route(gpio, super::BOARD.sdio);
+        power(gpio, super::BOARD.wifi_enable);
         if sched::spawn("wifi-sdio", || {
             sched::sleep(Duration::from_millis(200));
             if let Err(e) = super::sd::wifi() {
                 crate::warn!("Wi-Fi: SDIO unavailable ({e:?})")
             }
+            READY.set();
         })
         .is_err()
         {
             crate::warn!("Wi-Fi: worker unavailable")
+        } else {
+            READY.wait_timeout(Duration::from_secs(10));
         }
     }
 }
-fn select(io: MmioRegion, pin: usize, function: u32) {
-    let offset = 4 * (pin / 10);
-    let shift = (pin % 10) * 3;
-    io.write32(
-        offset,
-        (io.read32(offset) & !(7 << shift)) | (function << shift),
-    );
-}
 fn power(io: MmioRegion, pin: usize) {
-    io.write32(0x2c, 1 << (pin - 32));
-    select(io, pin, 1);
+    let bank = 4 * (pin / 32);
+    let bit = 1 << (pin % 32);
+    io.write32(0x28 + bank, bit);
+    super::select(io, pin, 1);
     sched::sleep(Duration::from_millis(10));
-    io.write32(0x20, 1 << (pin - 32));
+    io.write32(0x1c + bank, bit);
 }

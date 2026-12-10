@@ -6,7 +6,7 @@
 //! only with at least 65525 clusters, so the cluster size is the largest that keeps that many
 //! (512 bytes for the default 64 MiB ESP).
 //!
-//! Short (8.3) names only; lower-case names are stored upper-case with the NT "lower case"
+//! Short directory names and ASCII VFAT filenames; lower-case names are stored upper-case with the NT "lower case"
 //! flags so they list as written. Directories and files are laid out contiguously. Timestamps
 //! are fixed, so images are reproducible.
 
@@ -81,6 +81,42 @@ fn short_name(name: &str) -> Result<([u8; 11], u8), String> {
         n[8 + i] = c.to_ascii_uppercase();
     }
     Ok((n, flags))
+}
+
+const LFN_OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+fn slots(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| {
+            if short_name(n.name()).is_ok() {
+                1
+            } else {
+                1 + n.name().len().div_ceil(13)
+            }
+        })
+        .sum()
+}
+fn long_entries(entries: &mut Vec<[u8; 32]>, name: &str, alias: [u8; 11]) {
+    let checksum = alias
+        .iter()
+        .fold(0u8, |acc, b| acc.rotate_right(1).wrapping_add(*b));
+    let count = name.len().div_ceil(13);
+    for slot in (0..count).rev() {
+        let mut e = [0u8; 32];
+        e[0] = (slot + 1) as u8 | if slot + 1 == count { 0x40 } else { 0 };
+        e[11] = 15;
+        e[13] = checksum;
+        for (j, off) in LFN_OFFSETS.into_iter().enumerate() {
+            let i = slot * 13 + j;
+            let c = if i == name.len() {
+                0
+            } else {
+                name.as_bytes().get(i).map_or(0xffff, |b| *b as u16)
+            };
+            e[off..off + 2].copy_from_slice(&c.to_le_bytes());
+        }
+        entries.push(e);
+    }
 }
 
 fn dir_entry(name: [u8; 11], attr: u8, case: u8, cluster: u32, size: u32) -> [u8; 32] {
@@ -184,8 +220,24 @@ impl Volume {
             }
         }
         let mut subdirs = Vec::new();
+        let mut alias_id = 0;
         for n in nodes {
-            let (name, case) = short_name(n.name())?;
+            let (name, case) = if let Ok(pair) = short_name(n.name()) {
+                pair
+            } else {
+                let alias = loop {
+                    alias_id += 1;
+                    let (candidate, _) = short_name(&format!("PI{alias_id:06}.LFN"))?;
+                    if !nodes
+                        .iter()
+                        .any(|other| short_name(other.name()).is_ok_and(|(s, _)| s == candidate))
+                    {
+                        break candidate;
+                    }
+                };
+                long_entries(&mut entries, n.name(), alias);
+                (alias, 0)
+            };
             match n {
                 Node::File(_, data) => {
                     let c = if data.is_empty() {
@@ -198,7 +250,7 @@ impl Volume {
                     entries.push(dir_entry(name, ATTR_ARCHIVE, case, c, data.len() as u32));
                 }
                 Node::Dir(_, children) => {
-                    let c = self.alloc((children.len() + 2) * 32)?;
+                    let c = self.alloc((slots(children) + 2) * 32)?;
                     entries.push(dir_entry(name, ATTR_DIR, case, c, 0));
                     subdirs.push((c, children));
                 }
@@ -233,7 +285,7 @@ impl Builder {
         }
     }
 
-    /// Adds a file at `path` (`/`-separated, 8.3 components), creating directories.
+    /// Adds a file at `path` (`/`-separated, 8.3 directories and ASCII filenames), creating directories.
     pub fn add(&mut self, path: &str, data: Vec<u8>) -> Result<(), String> {
         let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
         let (file, dirs) = comps.split_last().ok_or("empty path")?;
@@ -252,7 +304,16 @@ impl Builder {
                 Node::File(..) => return Err(format!("{d} is a file")),
             };
         }
-        short_name(file)?;
+        if file.is_empty()
+            || file.len() > 255
+            || file.starts_with('.')
+            || file.ends_with('.')
+            || !file
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-~.".contains(&c))
+        {
+            return Err(format!("invalid filename {file:?}"));
+        }
         if cur.iter().any(|n| n.name().eq_ignore_ascii_case(file)) {
             return Err(format!("{path} added twice"));
         }
@@ -273,7 +334,7 @@ impl Builder {
         };
         v.fat[0] = 0x0fff_fff8;
         v.fat[1] = EOC;
-        let root = v.alloc((self.root.len() + 1) * 32)?;
+        let root = v.alloc((slots(&self.root) + 1) * 32)?;
         v.dir(&self.root, root, 0, Some(self.label))?;
         let Volume {
             mut img, fat, next, ..
@@ -438,7 +499,24 @@ impl<'a> Reader<'a> {
     fn entries(&self, cluster: u32) -> Result<Vec<(String, bool, u32, usize)>, String> {
         let d = self.read_chain(cluster, None)?;
         let mut v = Vec::new();
+        let mut pending = Vec::new();
         for e in d.chunks(32) {
+            if e[11] == 15 && e[0] != 0xe5 {
+                if e[0] & 64 != 0 {
+                    pending.clear()
+                }
+                let mut part = Vec::new();
+                for off in LFN_OFFSETS {
+                    let c = u16::from_le_bytes([e[off], e[off + 1]]);
+                    if c == 0 || c == 0xffff {
+                        break;
+                    }
+                    part.push(c);
+                }
+                part.append(&mut pending);
+                pending = part;
+                continue;
+            }
             if e[0] == 0 {
                 break;
             }
@@ -458,6 +536,10 @@ impl<'a> Reader<'a> {
             let ext = trim(&e[8..11], e[12] & 0x10 != 0);
             if !ext.is_empty() {
                 name = format!("{name}.{ext}");
+            }
+            if !pending.is_empty() {
+                name = String::from_utf16(&pending).map_err(|_| "invalid long filename")?;
+                pending.clear();
             }
             let cl = (u16::from_le_bytes([e[20], e[21]]) as u32) << 16
                 | u16::from_le_bytes([e[26], e[27]]) as u32;

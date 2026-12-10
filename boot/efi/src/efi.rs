@@ -1,5 +1,5 @@
-//! Minimal UEFI bindings: exactly the tables, protocols and calls the loader uses (UEFI 2.x,
-//! AArch64 calling convention = `efiapi`). Unused function-table slots are plain `usize`s so the
+//! UEFI 2.x bindings shared by the ARM64 loader and x64 live desktop.
+//! `efiapi` selects the firmware ABI. Unused function-table slots are plain `usize`s so the
 //! offsets of the used ones stay right.
 
 #![allow(dead_code)]
@@ -136,9 +136,9 @@ pub struct BootServices {
     pub allocate_pool:
         unsafe extern "efiapi" fn(mem_type: u32, size: usize, buf: *mut *mut u8) -> Status,
     pub free_pool: unsafe extern "efiapi" fn(buf: *mut u8) -> Status,
-    pub create_event: usize,
-    pub set_timer: usize,
-    pub wait_for_event: usize,
+    pub create_event: unsafe extern "efiapi" fn(u32, usize, usize, Handle, *mut Handle) -> Status,
+    pub set_timer: unsafe extern "efiapi" fn(Handle, u32, u64) -> Status,
+    pub wait_for_event: unsafe extern "efiapi" fn(usize, *mut Handle, *mut usize) -> Status,
     pub signal_event: usize,
     pub close_event: usize,
     pub check_event: usize,
@@ -262,7 +262,18 @@ pub struct Gop {
         info: *mut *const GopModeInfo,
     ) -> Status,
     pub set_mode: unsafe extern "efiapi" fn(this: *mut Gop, mode: u32) -> Status,
-    pub blt: usize,
+    pub blt: unsafe extern "efiapi" fn(
+        *mut Gop,
+        *const u32,
+        u32,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) -> Status,
     pub mode: *const GopMode,
 }
 

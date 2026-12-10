@@ -40,6 +40,8 @@ enum Source {
 }
 
 pub struct LinearFb {
+    #[cfg(feature = "pi-zero-2w")]
+    blit: Option<(Mutex<crate::pi_zero_2w::hdmi::Blit>, Framebuffer)>,
     source: Source,
     fb: SpinLock<Arc<Framebuffer>>,
     /// Presents done (= submitted: they complete synchronously).
@@ -224,6 +226,8 @@ fn ramfb_configure(fw: &FwCfg, file: FwFile, fb: &Framebuffer) -> Result<(), fw_
 impl LinearFb {
     fn new(source: Source, fb: Framebuffer, clean: bool) -> LinearFb {
         LinearFb {
+            #[cfg(feature = "pi-zero-2w")]
+            blit: None,
             source,
             fb: SpinLock::new(Arc::new(fb)),
             seq: AtomicU64::new(0),
@@ -232,6 +236,16 @@ impl LinearFb {
         }
     }
 
+    #[cfg(feature = "pi-zero-2w")]
+    pub fn accelerated(
+        shadow: Framebuffer,
+        blit: crate::pi_zero_2w::hdmi::Blit,
+        scanout: Framebuffer,
+    ) -> Self {
+        let mut dev = Self::fixed(shadow, true);
+        dev.blit = Some((Mutex::new(blit), scanout));
+        dev
+    }
     /// A fixed-mode display over a firmware or test framebuffer.
     pub fn fixed(fb: Framebuffer, clean: bool) -> LinearFb {
         LinearFb::new(Source::Simplefb, fb, clean)
@@ -255,6 +269,10 @@ impl DisplayDevice for LinearFb {
     }
 
     fn direct_scanout(&self) -> bool {
+        #[cfg(feature = "pi-zero-2w")]
+        if self.blit.is_some() {
+            return false;
+        }
         true
     }
 
@@ -289,6 +307,10 @@ impl DisplayDevice for LinearFb {
         // Nothing on screen to present: no new sequence number (as for virtio-gpu).
         if !any {
             return Ok(self.seq.load(Ordering::Acquire));
+        }
+        #[cfg(feature = "pi-zero-2w")]
+        if let Some((lock, scanout)) = &self.blit {
+            lock.lock().present(&fb, scanout, damage)
         }
         Ok(self.seq.fetch_add(1, Ordering::AcqRel) + 1)
     }

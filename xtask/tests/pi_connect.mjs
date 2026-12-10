@@ -1,0 +1,21 @@
+// Run the actual local viewer with fragmented serial input and a mock canvas.
+import fs from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+const script=fs.readFileSync(new URL("../../boards/pi-zero-2w/Connect.html",import.meta.url),"utf8").split("<script>")[1].split("</script>")[0];
+const log={textContent:""};
+const frames=[];
+const canvas={getContext:()=>({createImageData:()=>({data:new Uint8ClampedArray(320*240*4)}),putImageData:i=>frames.push(i.data.slice())})};
+const nodes={log};
+const context=vm.createContext({TextEncoder,TextDecoder,document:{getElementById:k=>nodes[k]??={},querySelector:()=>canvas}});
+vm.runInContext(script,context);
+const input=Buffer.concat([Buffer.from("shell> YRXUSB01"),Buffer.alloc(76800,255),Buffer.from("ok")]);
+vm.runInContext("waiting=true",context);
+for(let i=0;i<input.length;i+=7)context.accept(input.subarray(i,i+7));
+assert.equal(log.textContent,"shell> ok");
+assert.equal(frames.length,1);
+assert.ok(frames[0].every(v=>v===255));
+vm.runInContext("writer={write:b=>{globalThis.data=b;return Promise.resolve()}}",context);
+context.keys({type:"keydown",code:"KeyA",shiftKey:true,ctrlKey:false,altKey:false,metaKey:false,preventDefault(){}});
+assert.deepEqual([...context.data],[255,3,2,0,4,0,0,0,0,0]);
+console.log("PASS: split frames, shell text and keyboard reports");

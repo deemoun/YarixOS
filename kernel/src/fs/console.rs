@@ -49,6 +49,10 @@ impl Console {
     /// Queues `buf` for output, blocking while the console's transmit ring is full; fewer
     /// bytes only if the caller is being killed.
     pub fn write(&self, buf: &[u8]) -> KResult<usize> {
+        #[cfg(feature = "pi-zero-2w")]
+        if crate::bootargs::has("pi-gadget") && !crate::bootargs::has("nousb") {
+            return Ok(crate::pi_zero_2w::usb::gadget::write(buf));
+        }
         Ok(crate::console::write_bytes(buf))
     }
 
@@ -88,6 +92,15 @@ fn uart_irq(_intid: u32, _ctx: usize) {
 
 /// Finds the console UART's interrupt, creates the console object and enables input.
 pub fn init() {
+    #[cfg(feature = "pi-zero-2w")]
+    if crate::bootargs::has("pi-gadget") && !crate::bootargs::has("nousb") {
+        let _ = CONSOLE.set(Arc::new(Console {
+            koid: new_koid(),
+            signals: SignalState::new(0),
+            ring: SpinLock::new(VecDeque::with_capacity(RING)),
+        }));
+        return;
+    }
     let fdt = dtb::get();
     let Some(node) = fdt
         .chosen()
@@ -138,4 +151,16 @@ pub fn uart_intid() -> Option<u32> {
 /// The console object, if console input is available.
 pub fn get() -> Option<ObjRef> {
     CONSOLE.get().map(|c| c.clone() as ObjRef)
+}
+
+#[cfg(feature = "pi-zero-2w")]
+pub(crate) fn usb_input(bytes: &[u8]) {
+    if let Some(c) = CONSOLE.get() {
+        let mut r = c.ring.lock();
+        let room = RING - r.len();
+        r.extend(bytes.iter().take(room).copied());
+        if !r.is_empty() {
+            c.signals.update(0, signals::READABLE)
+        }
+    }
 }

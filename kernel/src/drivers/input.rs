@@ -296,3 +296,20 @@ pub fn publish(evs: &[InputEvent]) {
         q.push_batch(evs);
     }
 }
+
+/// Keep USB slot IDs stable across hub disconnect/reconnect cycles.
+#[cfg(feature = "pi-zero-2w")]
+pub fn register_port(address: u8, endpoint: u8, mut info: InputDeviceInfo) -> u8 {
+    static PORTS: SpinLock<[[Option<u8>; 16]; 10]> = SpinLock::new([[None; 16]; 10]);
+    let mut slots = PORTS.lock();
+    let key = &mut slots[address as usize][endpoint as usize];
+    if let Some(id) = *key {
+        info.id = id;
+        DEVICES.lock()[id as usize] = info;
+        id
+    } else {
+        let id = register_device(info);
+        *key = Some(id);
+        id
+    }
+}

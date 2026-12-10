@@ -1175,6 +1175,7 @@ dependencies = [
  "vibe-fdt",
  "vibe-fs",
  "vibe-net",
+ "yarix-brcm",
 ]
 
 [[package]]
@@ -1337,11 +1338,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "yarix-brcm"
+version = "0.2.0"
+
+[[package]]
 name = "yarix-c"
 version = "0.2.0"
 dependencies = [
  "vibe-abi",
  "vibe-rt",
+]
+
+[[package]]
+name = "yarix-live"
+version = "0.2.0"
+dependencies = [
+ "vibe-gfx",
+ "vibe-proto",
+ "vibe-ui",
+ "vibe-wm",
 ]
 
 [[package]]
