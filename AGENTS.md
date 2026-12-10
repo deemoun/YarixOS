@@ -172,6 +172,26 @@ only on context switch between user threads.
 
 ## Kernel architecture
 
+The native kernel selects a port at compile time in `kernel/src/arch/mod.rs`.
+AArch64 is the only native port. Keep the standalone x64 live build independent.
+Place register access, inline assembly, cache maintenance, page-table encoding,
+interrupt controllers, timer discovery, secondary CPU startup, power and
+context switch mechanics under `kernel/src/arch/<target_arch>/`.
+
+The port establishes a clock, boot CPU slot and console, then calls
+`kernel_main` with a heap-free `BootInfo` (see `kernel/src/bootinfo.rs`).
+Physical ranges use exclusive ends. Round usable RAM inward and reservations
+outward. Include firmware tables and framebuffers even if firmware omitted a
+reservation. The constructor reserves the initrd. The memory manager adds the
+kernel and allocator metadata. Never discard an excess reservation.
+`mapped_end` bounds the initial mapping available to the early allocator.
+
+Shared code owns allocation, scheduling policy, handler registration, timer
+queues and syscall dispatch. Keep user address-space tokens opaque (zero
+selects the kernel-only context). Decode registers and faults in the port.
+Device discovery for the current ARM boards still uses the device tree.
+Run the direct and UEFI QEMU tests sequentially because they share scratch disks.
+
 Small monolithic kernel with a handle-based object model (drivers live in the kernel; policy lives in
 userspace).
 

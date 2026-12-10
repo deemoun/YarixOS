@@ -55,9 +55,7 @@ pub fn dit() -> bool {
     }
     let v: u64;
     // SAFETY: MRS from DIT, present per the check above.
-    unsafe {
-        asm!("mrs {0}, s3_3_c4_c2_5", out(reg) v, options(nomem, nostack, preserves_flags))
-    };
+    unsafe { asm!("mrs {0}, s3_3_c4_c2_5", out(reg) v, options(nomem, nostack, preserves_flags)) };
     v & PSTATE_DIT != 0
 }
 
@@ -86,13 +84,13 @@ pub fn irq_save() -> u64 {
 
 /// Writes DAIF back (only use values obtained from [`irq_save`]).
 #[inline(always)]
-pub fn daif_write(daif: u64) {
+pub fn irq_restore(daif: u64) {
     // SAFETY: restores a mask state previously read from DAIF.
     unsafe { asm!("msr daif, {0}", in(reg) daif, options(nostack, preserves_flags)) };
 }
 
 #[inline(always)]
-pub fn daif_irqs_masked(daif: u64) -> bool {
+pub fn saved_irqs_masked(daif: u64) -> bool {
     daif & DAIF_I != 0
 }
 
@@ -145,7 +143,7 @@ pub fn mpidr_affinity(mpidr: u64) -> u64 {
 }
 
 #[inline(always)]
-pub fn tpidr_el1() -> usize {
+pub fn percpu_base() -> usize {
     let v: usize;
     // SAFETY: TPIDR_EL1 holds the per-CPU pointer; reading it has no side effects.
     unsafe { asm!("mrs {0}, tpidr_el1", out(reg) v, options(nomem, nostack, preserves_flags)) };
@@ -154,7 +152,7 @@ pub fn tpidr_el1() -> usize {
 
 /// # Safety
 /// `v` must point to this CPU's `PerCpu` block, which must outlive the CPU.
-pub unsafe fn set_tpidr_el1(v: usize) {
+pub unsafe fn set_percpu_base(v: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe { asm!("msr tpidr_el1, {0}", in(reg) v, options(nostack, preserves_flags)) };
 }
@@ -251,10 +249,37 @@ crate::ktest!(
             return;
         }
         assert!(has_dit() && dit(), "PSTATE.DIT clear on this CPU");
-        assert_ne!(tf.spsr & PSTATE_DIT, 0, "new user threads must start with DIT");
+        assert_ne!(
+            tf.spsr & PSTATE_DIT,
+            0,
+            "new user threads must start with DIT"
+        );
         // It survives a context switch (another thread runs in between).
         crate::sched::yield_now();
         crate::sched::sleep(core::time::Duration::from_millis(1));
         assert!(dit(), "PSTATE.DIT lost across a context switch");
     }
 );
+
+#[inline]
+pub fn device_barrier() {
+    // SAFETY: full-system ordering of DMA accesses, no register or stack changes.
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) }
+}
+
+pub use wfi as wait_for_interrupt;
+
+/// Discard speculative CPU fills after a device has finished writing.
+///
+/// # Safety
+/// The range starts on a cache line boundary. The caller owns every
+/// intersecting line, with no dirty CPU data and no DMA in progress.
+pub unsafe fn invalidate_dma(base: usize, len: usize) {
+    let line = dcache_line_size();
+    debug_assert!(base.is_multiple_of(line));
+    for offset in (0..len).step_by(line) {
+        // SAFETY: caller guarantees exclusive ownership of the entire line.
+        unsafe { asm!("dc ivac, {}",in(reg) base+offset,options(nostack)) };
+    }
+    device_barrier();
+}

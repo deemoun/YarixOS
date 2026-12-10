@@ -85,10 +85,7 @@ fn property(words: &mut [u32]) -> Result<(), &'static str> {
     // SAFETY: the device returned the dedicated page, which has no dirty
     // CPU lines. Invalidate speculative fills before reading its response.
     unsafe {
-        for offset in (0..bytes).step_by(cpu::dcache_line_size()) {
-            core::arch::asm!("dc ivac, {}",in(reg) (ptr as usize + offset),options(nostack));
-        }
-        core::arch::asm!("dsb sy", options(nostack));
+        cpu::invalidate_dma(ptr as usize, bytes);
         core::ptr::copy_nonoverlapping(ptr, words.as_mut_ptr(), words.len());
     }
     Ok(())

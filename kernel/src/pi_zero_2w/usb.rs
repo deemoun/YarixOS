@@ -107,10 +107,7 @@ impl Port {
         if chars & IN != 0 {
             // SAFETY: DMA has halted. Invalidate only this dedicated page's transfer range.
             unsafe {
-                for offset in (0..len).step_by(cpu::dcache_line_size()) {
-                    core::arch::asm!("dc ivac, {}",in(reg) self.buffer+offset,options(nostack));
-                }
-                core::arch::asm!("dsb sy", options(nostack));
+                cpu::invalidate_dma(self.buffer, len);
                 core::ptr::copy_nonoverlapping(ptr, buf.as_mut_ptr(), size);
             }
         }

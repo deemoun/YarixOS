@@ -225,7 +225,7 @@ impl PageTable {
     }
 
     /// TTBRx_EL1 value for this table (ASID in bits 63:48).
-    pub fn ttbr(&self) -> u64 {
+    pub fn root_token(&self) -> u64 {
         self.root.as_usize() as u64 | ((self.asid as u64) << 48)
     }
 
@@ -630,13 +630,13 @@ pub fn flush_tlb_asid(asid: u16) {
 }
 
 /// Installs a user (lower half) translation table.
-pub fn set_ttbr0(ttbr: u64) {
+pub fn activate_user_root(ttbr: u64) {
     // SAFETY: the caller hands a TTBR value of a live table; the kernel itself runs from TTBR1,
     // so switching TTBR0 cannot unmap the code executing this.
     unsafe { asm!("msr ttbr0_el1, {0}", "isb", in(reg) ttbr, options(nostack, preserves_flags)) };
 }
 
-pub fn ttbr0() -> u64 {
+pub fn current_user_root() -> u64 {
     let v: u64;
     // SAFETY: reading a system register.
     unsafe { asm!("mrs {0}, ttbr0_el1", out(reg) v, options(nomem, nostack, preserves_flags)) };
@@ -672,4 +672,21 @@ pub fn asid_bits() -> u32 {
         asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) v, options(nomem, nostack, preserves_flags))
     };
     if (v >> 4) & 0xf == 2 { 16 } else { 8 }
+}
+
+/// # Safety
+/// The supplied root must map all running kernel code and data.
+pub unsafe fn install_kernel(kernel_ttbr: u64) {
+    use crate::mm::{frame, vm};
+    let fdt = crate::dtb::get();
+    let (upa, ulen) = crate::console::uart_from_dtb(fdt).unwrap_or((0x0900_0000, 0x1000));
+    let uart = vm::ioremap(upa, ulen.max(0x1000)).expect("mm: ioremap console");
+    let empty = frame::alloc_zeroed_frame().expect("mm: no memory for empty TTBR0");
+    vm::set_empty_user_root(empty.as_u64());
+    crate::console::swap_uart(uart, || {
+        // SAFETY: the new table maps the kernel image, the direct map (stacks, per-CPU data)
+        // and the console at the addresses in use; TTBR0 identity mapping is no longer needed.
+        unsafe { set_ttbr1(kernel_ttbr) };
+        activate_user_root(empty.as_u64());
+    });
 }

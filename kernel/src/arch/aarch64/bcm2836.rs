@@ -18,7 +18,8 @@ const MAILBOX_CLEAR: usize = 0xc0;
 pub(super) const CNTV: u32 = 3;
 const MAILBOX0: u32 = 4;
 const TIMER_BIT: u32 = 1 << CNTV;
-const IPI_MASK: u32 = (1 << super::Ipi::Reschedule as u32) | (1 << super::Ipi::Stop as u32);
+const IPI_MASK: u32 =
+    (1 << crate::irq::Ipi::Reschedule as u32) | (1 << crate::irq::Ipi::Stop as u32);
 
 static LOCAL: Once<Local> = Once::new();
 pub struct Local {
@@ -111,7 +112,7 @@ impl Local {
 
     pub fn send_sgi(&self, id: u32, target: usize) {
         assert!(id < 32 && (1 << id) & IPI_MASK != 0);
-        let core = core_index(percpu::get(target).mpidr());
+        let core = core_index(percpu::get(target).hardware_id());
         cpu::dsb_ish();
         self.regs.write32(MAILBOX_SET + 16 * core, 1 << id);
     }
@@ -128,7 +129,7 @@ impl Local {
             cpu::dsb_ish();
             let mut ipis = bits & IPI_MASK;
             while ipis != 0 {
-                super::handle(ipis.trailing_zeros());
+                crate::irq::handle(ipis.trailing_zeros());
                 ipis &= ipis - 1;
             }
         }
@@ -140,7 +141,7 @@ impl Local {
             crate::pi_zero_2w::usb::interrupt();
         }
         if pending & TIMER_BIT != 0 {
-            super::handle(CNTV)
+            crate::irq::handle(CNTV)
         }
     }
 }

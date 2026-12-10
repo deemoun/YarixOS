@@ -7,9 +7,9 @@
 use alloc::boxed::Box;
 use core::time::Duration;
 
-use crate::arch::boot::SecondaryBoot;
+use super::boot::SecondaryBoot;
 #[cfg(not(feature = "pi-zero-2w"))]
-use crate::arch::psci;
+use crate::arch::power;
 use crate::arch::{cpu, mmu};
 use crate::mm::kstack::KernelStack;
 use crate::mm::{self, layout::DIRECT_MAP_BASE};
@@ -59,7 +59,7 @@ pub fn init() {
             || !fdt
                 .memory_regions()
                 .any(|(base, size)| base == 0 && size >= 4096)
-            || (0..index).any(|i| percpu::get(i).mpidr() == mpidr)
+            || (0..index).any(|i| percpu::get(i).hardware_id() == mpidr)
         {
             continue;
         }
@@ -84,9 +84,9 @@ fn start_cpu(index: usize, mpidr: u64) -> bool {
     let Some(stack) = KernelStack::new() else {
         return false;
     };
-    let c = percpu::init_slot(index, mpidr);
+    let c = percpu::init_slot(index, cpu::mpidr_affinity(mpidr));
     let boot = Box::new(SecondaryBoot {
-        ttbr1: mm::kernel_space().ttbr(),
+        ttbr1: mm::kernel_space().root_token(),
         stack_top: stack.top() as u64,
         percpu: c as *const _ as u64,
         cpu_index: index as u64,
@@ -100,7 +100,7 @@ fn start_cpu(index: usize, mpidr: u64) -> bool {
     #[cfg(not(feature = "pi-zero-2w"))]
     {
         let entry = mm::kernel_virt_to_phys(secondary_entry as *const () as usize);
-        if let Err(e) = psci::cpu_on(mpidr, entry as u64, (boot_va - DIRECT_MAP_BASE) as u64) {
+        if let Err(e) = power::cpu_on(mpidr, entry as u64, (boot_va - DIRECT_MAP_BASE) as u64) {
             warn!("smp: CPU_ON({:#x}) failed: {:?}", mpidr, e);
             STACKS.lock()[index] = None;
             return false;
@@ -119,14 +119,14 @@ fn start_cpu(index: usize, mpidr: u64) -> bool {
 extern "C" fn secondary_main(index: usize) -> ! {
     let c = percpu::get(index);
     crate::arch::cpu::enable_dit(!crate::arch::cpu::dit_on());
-    mmu::set_ttbr0(mm::vm::kernel_only_ttbr0());
+    mmu::activate_user_root(mm::vm::kernel_only_root());
     irq::init_cpu();
     time::timer::init_cpu();
     let stack = STACKS.lock()[index].take();
     sched::init_cpu(c, stack);
     percpu::mark_online(c);
     ONLINE_SIGNAL.release();
-    crate::debug!("smp: cpu{} online (mpidr {:#x})", index, c.mpidr());
+    crate::debug!("smp: cpu{} online (mpidr {:#x})", index, c.hardware_id());
     sched::idle_loop()
 }
 

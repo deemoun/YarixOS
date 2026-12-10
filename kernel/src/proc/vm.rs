@@ -107,7 +107,7 @@ struct Inner {
 
 pub struct Vm {
     inner: SpinLock<Inner>,
-    ttbr0: u64,
+    user_root: u64,
 }
 
 /// Why a user fault could not be resolved.
@@ -285,7 +285,7 @@ impl Inner {
 impl Vm {
     pub fn new() -> KResult<Self> {
         let aspace = AddressSpace::new().map_err(|_| Error::NO_MEMORY)?;
-        let ttbr0 = aspace.ttbr0();
+        let user_root = aspace.user_root();
         Ok(Self {
             inner: SpinLock::new(Inner {
                 aspace: Some(aspace),
@@ -293,13 +293,13 @@ impl Vm {
                 next: MMAP_BASE,
                 resident: 0,
             }),
-            ttbr0,
+            user_root,
         })
     }
 
-    /// TTBR0 value of this address space.
-    pub fn ttbr0(&self) -> u64 {
-        self.ttbr0
+    /// Architecture token for activating this address space.
+    pub fn user_root(&self) -> u64 {
+        self.user_root
     }
 
     pub fn resident_pages(&self) -> usize {
@@ -444,7 +444,8 @@ impl Vm {
             // A hole strictly inside one region is the only unmap that adds a region; split
             // pieces count against the mapping limit (each region is kernel heap).
             if g.regions.len() >= limits::MAPPINGS_PER_PROCESS
-                && g.find(addr).is_some_and(|(s, r)| s < addr && end < s + r.len)
+                && g.find(addr)
+                    .is_some_and(|(s, r)| s < addr && end < s + r.len)
             {
                 return Err(Error::LIMIT);
             }

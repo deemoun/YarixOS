@@ -15,8 +15,7 @@ pub mod frame;
 pub mod heap;
 pub mod kpage;
 pub mod kstack;
-pub mod layout;
-pub mod mmio;
+pub use crate::arch::{layout, mmio};
 pub mod vm;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -27,9 +26,8 @@ pub use addr::{PhysAddr, VirtAddr};
 #[allow(unused_imports)]
 pub use vm::{AddressSpace, ioremap, kernel_space, virt_to_phys};
 
-use crate::arch::mmu;
-use crate::dtb::Fdt;
-use layout::{DIRECT_MAP_BASE, KERNEL_VBASE};
+use crate::bootinfo::BootInfo;
+use layout::KERNEL_VBASE;
 
 mod sym {
     unsafe extern "C" {
@@ -108,60 +106,6 @@ pub fn kernel_virt_to_phys(va: usize) -> usize {
     va - KERNEL_VBASE + KERNEL_PA.load(Ordering::Relaxed)
 }
 
-/// Small fixed-capacity list of physical ranges (no heap during early boot).
-struct Ranges<const N: usize> {
-    items: [(usize, usize); N],
-    len: usize,
-}
-
-impl<const N: usize> Ranges<N> {
-    const fn new() -> Self {
-        Self {
-            items: [(0, 0); N],
-            len: 0,
-        }
-    }
-    /// Adds a range (empty ones are ignored); `false` when the list is full.
-    fn try_push(&mut self, start: usize, end: usize) -> bool {
-        if start >= end {
-            return true;
-        }
-        if self.len == N {
-            return false;
-        }
-        self.items[self.len] = (start, end);
-        self.len += 1;
-        true
-    }
-
-    /// Adds a RAM bank. Dropping one when the list is full is safe (that RAM is just not
-    /// used), so it only warns.
-    fn push_ram(&mut self, start: usize, end: usize) {
-        if !self.try_push(start, end) {
-            crate::warn!(
-                "mm: more than {} RAM ranges, ignoring {:#x}..{:#x}",
-                N,
-                start,
-                end
-            );
-        }
-    }
-
-    /// Adds a reserved range. Dropping one would hand memory that is not free (firmware's, the
-    /// kernel's, the frame metadata) to the buddy: a full list stops the boot.
-    fn push_reserved(&mut self, start: usize, end: usize) {
-        if !self.try_push(start, end) {
-            panic!("mm: more than {N} reserved ranges, cannot reserve {start:#x}..{end:#x}");
-        }
-    }
-    fn as_slice(&self) -> &[(usize, usize)] {
-        &self.items[..self.len]
-    }
-    fn sort(&mut self) {
-        self.items[..self.len].sort_unstable();
-    }
-}
-
 /// Calls `f` for every piece of `[start, end)` not covered by `holes` (sorted).
 fn subtract(start: usize, end: usize, holes: &[(usize, usize)], mut f: impl FnMut(usize, usize)) {
     let mut cur = start;
@@ -206,55 +150,23 @@ const fn align_down(v: usize, a: usize) -> usize {
 
 /// Builds the final kernel page tables, switches to them, and brings up the frame allocator
 /// (the heap works as soon as this returns).
-pub fn init(fdt: &Fdt, kernel_pa: usize) {
+pub fn init(info: &BootInfo) {
+    let kernel_pa = info.kernel_pa;
     KERNEL_PA.store(kernel_pa, Ordering::Relaxed);
-    let kernel_end_pa = kernel_pa + kernel_image_size();
-
-    let mut ram = Ranges::<16>::new();
-    for (base, size) in fdt.memory_regions() {
-        ram.push_ram(
-            align_up(base as usize, PAGE_SIZE),
-            align_down((base + size) as usize, PAGE_SIZE),
-        );
-    }
+    let kernel_end_pa = kernel_pa
+        .checked_add(kernel_image_size())
+        .expect("kernel image wraps");
+    let mut ram = info.ram;
     ram.sort();
-    assert!(ram.len > 0, "no RAM in device tree");
-
-    let mut reserved = Ranges::<64>::new();
-    let page_out = |s: u64, e: u64| {
-        (
-            align_down(s as usize, PAGE_SIZE),
-            align_up(e as usize, PAGE_SIZE),
-        )
-    };
-    #[cfg(feature = "pi-zero-2w")]
-    reserved.push_reserved(0, PAGE_SIZE); // Firmware parking code and CPU release slots.
+    assert!(!ram.as_slice().is_empty(), "no boot RAM");
+    let mut reserved = info.reserved;
     reserved.push_reserved(kernel_pa, kernel_end_pa);
-    let dtb_pa = fdt.as_ptr() as usize - DIRECT_MAP_BASE;
-    let (s, e) = page_out(dtb_pa as u64, (dtb_pa + fdt.total_size()) as u64);
-    reserved.push_reserved(s, e);
-    if let Some((is, ie)) = fdt.initrd() {
-        let (s, e) = page_out(is, ie);
-        reserved.push_reserved(s, e);
-    }
-    // Firmware framebuffers too: they may sit in RAM without a reservation of their own.
-    let fbs = fdt
-        .find_compatible("simple-framebuffer")
-        .flat_map(|n| n.reg().take(1));
-    for (b, sz) in fdt
-        .mem_reservations()
-        .chain(fdt.reserved_memory())
-        .chain(fbs)
-    {
-        let (s, e) = page_out(b, b.saturating_add(sz));
-        reserved.push_reserved(s, e);
-    }
     reserved.sort();
 
-    // Early bump allocator: right after the image, inside the boot-mapped 1 GiB block, below
+    // Early bump allocator: right after the image, inside the initial mapping, below
     // the next reserved range and inside the RAM region holding the kernel.
     let early_start = align_up(kernel_end_pa, PAGE_SIZE);
-    let mut early_limit = align_down(kernel_pa, 1 << 30) + (1 << 30);
+    let mut early_limit = info.mapped_end;
     if let Some(&(_, e)) = ram
         .as_slice()
         .iter()
@@ -267,6 +179,7 @@ pub fn init(fdt: &Fdt, kernel_pa: usize) {
             early_limit = early_limit.min(s);
         }
     }
+    assert!(early_start < early_limit, "no mapped boot allocator space");
     frame::early_init(early_start, early_limit);
 
     // Final kernel page tables.
@@ -294,19 +207,11 @@ pub fn init(fdt: &Fdt, kernel_pa: usize) {
         kpt.map(VirtAddr::new(vs), pa, ve - vs, flags)
             .expect("mm: kernel image map");
     }
-    let kernel_ttbr = kpt.ttbr();
+    let kernel_root = kpt.root_token();
     vm::set_kernel_space(kpt);
 
-    let (upa, ulen) = crate::console::uart_from_dtb(fdt).unwrap_or((0x0900_0000, 0x1000));
-    let uart = vm::ioremap(upa, ulen.max(0x1000)).expect("mm: ioremap console");
-    let empty = frame::alloc_zeroed_frame().expect("mm: no memory for empty TTBR0");
-    vm::set_empty_ttbr0(empty.as_u64());
-    crate::console::swap_uart(uart, || {
-        // SAFETY: the new table maps the kernel image, the direct map (stacks, per-CPU data)
-        // and the console at the addresses in use; TTBR0 identity mapping is no longer needed.
-        unsafe { mmu::set_ttbr1(kernel_ttbr) };
-        mmu::set_ttbr0(empty.as_u64());
-    });
+    // SAFETY: final mappings cover the running kernel, boot stack and direct map.
+    unsafe { crate::arch::mmu::install_kernel(kernel_root) };
 
     // Buddy allocator over the whole RAM span. Its metadata (a byte per page) and the kernel
     // page descriptors (`kpage`, ~16 bytes per page) grow with RAM: they are carved out of the

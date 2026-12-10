@@ -51,9 +51,9 @@ pub struct Thread {
     exited: AtomicBool,
     exit_code: AtomicI64,
     joiners: WaitQueue,
-    /// TTBR0_EL1 value installed whenever this thread runs; 0 = kernel-only (empty) table.
-    /// The process layer sets it to `AddressSpace::ttbr0()` for user threads.
-    pub ttbr0: AtomicU64,
+    /// Opaque user address-space token. Zero selects the kernel-only context.
+    /// The process layer sets it to `AddressSpace::user_root()` for user threads.
+    pub user_root: AtomicU64,
     pub(super) idle: bool,
     /// Process-layer state of a user thread (None for kernel threads).
     user: Option<Arc<crate::proc::UserThread>>,
@@ -128,7 +128,7 @@ impl Thread {
             exited: AtomicBool::new(false),
             exit_code: AtomicI64::new(0),
             joiners: WaitQueue::new(),
-            ttbr0: AtomicU64::new(0),
+            user_root: AtomicU64::new(0),
             idle,
             user,
             fp,
@@ -189,7 +189,7 @@ impl Thread {
         pinned: bool,
         entry: Entry,
         user: Arc<crate::proc::UserThread>,
-        ttbr0: u64,
+        user_root: u64,
     ) -> Result<Arc<Self>, SpawnError> {
         let stack = KernelStack::new().ok_or(SpawnError::NoMemory)?;
         let top = stack.top() - TRAP_FRAME_SIZE;
@@ -202,7 +202,7 @@ impl Thread {
             false,
             Some(user),
         ));
-        t.ttbr0.store(ttbr0, Ordering::Relaxed);
+        t.user_root.store(user_root, Ordering::Relaxed);
         let ctx = Context::new_thread(top, Arc::as_ptr(&t) as usize, 0);
         // SAFETY: the thread is not visible to anyone else yet.
         unsafe { *t.ctx.get() = ctx };
@@ -229,7 +229,10 @@ impl Thread {
         loop {
             let ticks = self.cpu_ticks.load(Ordering::Acquire);
             let cpu = self.cpu.load(Ordering::Acquire);
-            let current = crate::percpu::get(cpu).sched.current.load(Ordering::Acquire);
+            let current = crate::percpu::get(cpu)
+                .sched
+                .current
+                .load(Ordering::Acquire);
             let live = if core::ptr::eq(current, self) {
                 crate::time::ticks().saturating_sub(self.run_start.load(Ordering::Acquire))
             } else {

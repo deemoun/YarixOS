@@ -491,3 +491,20 @@ ktest!(
         assert_eq!(bad, 0, "free block overlaps a reserved range: {:x?}", first);
     }
 );
+
+ktest!(
+    fn boot_handoff_ranges() {
+        use crate::bootinfo::BootInfo;
+        let p = PAGE_SIZE;
+        let mut info = BootInfo::new(7, 0, 8 * p, "debug", Some((1, p as u64 + 1)));
+        info.add_ram(1, (4 * p) as u64);
+        info.reserve((3 * p - 1) as u64, 2);
+        info.reserve(3, 0);
+        assert_eq!(info.ram.as_slice(), &[(p, 4 * p)]);
+        assert_eq!(info.reserved.as_slice(), &[(0, 2 * p), (2 * p, 4 * p)]);
+        let boot = crate::bootinfo::get();
+        assert_eq!(boot.initrd, crate::dtb::get().initrd());
+        assert_eq!(boot.command_line, crate::bootargs::get());
+        assert!(boot.kernel_pa + crate::mm::kernel_image_size() <= boot.mapped_end);
+    }
+);

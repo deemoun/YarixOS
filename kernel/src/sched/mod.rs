@@ -81,7 +81,7 @@ use core::time::Duration;
 
 pub use thread::{JoinHandle, SpawnError, State, Thread, ThreadId};
 
-use crate::arch::{context, cpu, fpu, mmu};
+use crate::arch::{context, cpu, fpu};
 use crate::irq::{self, Ipi};
 use crate::mm::kstack::KernelStack;
 use crate::percpu::{self, PerCpu};
@@ -270,10 +270,8 @@ fn live_vruntime(t: &Thread, now: u64) -> u64 {
 /// credit and two slices of debt. Under `to`'s lock (and the lock of the queue `t` belongs to).
 fn rebase_vruntime(t: &Thread, from_min: u64, to: &CpuSched, to_rq: &RunQueue, now: u64) {
     let base = to.update_min_vruntime(to_rq, now) as i64;
-    let lag = (vruntime(t) as i64 - from_min as i64).clamp(
-        -(tune(&TUNE.bonus) as i64),
-        2 * tune(&TUNE.slice) as i64,
-    );
+    let lag = (vruntime(t) as i64 - from_min as i64)
+        .clamp(-(tune(&TUNE.bonus) as i64), 2 * tune(&TUNE.slice) as i64);
     t.vruntime
         .store((base + lag).max(0) as u64, Ordering::Relaxed);
 }
@@ -291,7 +289,8 @@ pub fn init_cpu(cpu: &PerCpu, stack: Option<KernelStack>) {
 /// Enables preemption points. Called once the boot CPU's scheduler is set up.
 pub fn start() {
     TUNE.slice.store(ticks_of(TIME_SLICE), Ordering::Relaxed);
-    TUNE.gran.store(ticks_of(WAKE_GRANULARITY), Ordering::Relaxed);
+    TUNE.gran
+        .store(ticks_of(WAKE_GRANULARITY), Ordering::Relaxed);
     TUNE.bonus.store(ticks_of(SLEEPER_BONUS), Ordering::Relaxed);
     TUNE.affine_burst
         .store(ticks_of(AFFINE_BURST), Ordering::Relaxed);
@@ -309,9 +308,9 @@ fn current_ptr() -> *const Thread {
     // another CPU and read the thread running there. (Writing DAIF is slow under TCG, and
     // hot callers such as the kernel exit path already run masked.)
     let p = if cpu::irqs_enabled() {
-        let daif = cpu::irq_save();
+        let irq_state = cpu::irq_save();
         let p = percpu::this().sched.current.load(Ordering::Acquire);
-        cpu::daif_write(daif);
+        cpu::irq_restore(irq_state);
         p
     } else {
         percpu::this().sched.current.load(Ordering::Acquire)
@@ -339,9 +338,9 @@ pub fn current_id() -> ThreadId {
 /// CPU a new thread is created on (its virtual runtime starts at that CPU's clock); the first
 /// wake-up places it.
 fn home_cpu() -> usize {
-    let daif = cpu::irq_save();
+    let irq_state = cpu::irq_save();
     let id = percpu::id();
-    cpu::daif_write(daif);
+    cpu::irq_restore(irq_state);
     id
 }
 
@@ -380,18 +379,18 @@ pub fn spawn_on<F: FnOnce() + Send + 'static>(
 
 /// Creates a user thread (not started: call [`wake`] on it), pinned to `cpu` if that names an
 /// online CPU, free to migrate otherwise. `f` runs in kernel mode on the new thread and is
-/// expected to enter EL0 through `return_to_user`; the scheduler installs `ttbr0` whenever the
+/// expected to enter EL0 through `return_to_user`; the scheduler installs `user_root` whenever the
 /// thread runs and switches its FP/SIMD state.
 pub fn create_user<F: FnOnce() + Send + 'static>(
     cpu: Option<usize>,
     name: &str,
     user: Arc<crate::proc::UserThread>,
-    ttbr0: u64,
+    user_root: u64,
     f: F,
 ) -> Result<Arc<Thread>, SpawnError> {
     let pin = cpu.filter(|&c| c < percpu::MAX_CPUS && percpu::get(c).is_online());
     let home = pin.unwrap_or_else(home_cpu);
-    let t = Thread::new_user(name, home, pin.is_some(), Box::new(f), user, ttbr0)?;
+    let t = Thread::new_user(name, home, pin.is_some(), Box::new(f), user, user_root)?;
     prepare_new(&t);
     Ok(t)
 }
@@ -562,13 +561,7 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
         balance::push(cpu, rq, prev_ptr, now);
     }
 
-    let want = match next.ttbr0.load(Ordering::Relaxed) {
-        0 => crate::mm::vm::kernel_only_ttbr0(),
-        t => t,
-    };
-    if mmu::ttbr0() != want {
-        mmu::set_ttbr0(want);
-    }
+    context::activate(next.user_root.load(Ordering::Relaxed));
     s.switches.fetch_add(1, Ordering::Relaxed);
 
     if !ptr::eq(next_ptr, prev_ptr) {
@@ -590,14 +583,9 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
             }
             next.fp_cpu.store(cpu.id(), Ordering::Relaxed);
         }
-        // The outgoing thread may resume on another CPU: complete the TLB/cache maintenance
-        // it issued (`tlbi ... is` is only waited for by a `dsb` on the issuing CPU).
-        if !prev.is_pinned() {
-            cpu::dsb_ish();
-        }
         // SAFETY: IRQs are masked, both contexts belong to live threads (prev is kept alive by
         // the queue, `reap` or `idle`), and the next thread releases the run-queue lock.
-        unsafe { context::switch(prev.ctx.get(), next.ctx.get()) };
+        unsafe { context::switch(prev.ctx.get(), next.ctx.get(), !prev.is_pinned()) };
     }
     finish_switch();
 }
@@ -869,7 +857,7 @@ pub fn idle_loop() -> ! {
             balance::steal(cpu);
         } else {
             // A pending interrupt ends WFI even with IRQs masked; it is taken right below.
-            cpu::wfi();
+            cpu::wait_for_interrupt();
             may_steal = true;
         }
         cpu::irq_enable();

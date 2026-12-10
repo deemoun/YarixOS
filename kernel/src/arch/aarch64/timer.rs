@@ -17,7 +17,7 @@ pub fn counter() -> u64 {
 /// EL0 gets no access to the generic timer or counters (`CNTKCTL_EL1 = 0`): userspace reads
 /// time through `CLOCK_GET`, and the reset value of this register is architecturally UNKNOWN,
 /// so it is written explicitly on every CPU.
-pub fn deny_el0_access() {
+pub fn restrict_user_access() {
     // SAFETY: writing this CPU's EL1 timer control register.
     unsafe {
         asm!(
@@ -57,4 +57,30 @@ pub fn disarm() {
             options(nostack, preserves_flags)
         )
     };
+}
+pub fn interrupt(fdt: &crate::dtb::Fdt) -> crate::dtb::IrqSpec {
+    #[cfg(feature = "pi-zero-2w")]
+    let spec = super::interrupts::timer_spec(fdt);
+    #[cfg(not(feature = "pi-zero-2w"))]
+    let spec = {
+        let node = fdt
+            .find_compatible("arm,armv8-timer")
+            .next()
+            .expect("no arm,armv8-timer node in device tree");
+        // interrupts: secure phys, non-secure phys, virtual, hypervisor.
+        node.interrupts()
+            .nth(2)
+            .expect("timer node without virtual timer interrupt")
+    };
+    spec
+}
+/// The virtual counter, unordered: no ISB, unlike `time::ticks` (which keeps the read from moving
+/// across the code it times). Here it may drift by a few instructions, nothing at the scale of a
+/// bound in milliseconds, and an ISB per guard was most of the watchdog's cost.
+#[inline(always)]
+pub fn relaxed_counter() -> u64 {
+    let v: u64;
+    // SAFETY: reading CNTVCT_EL0 has no side effects (EL1 always may).
+    unsafe { asm!("mrs {0}, cntvct_el0", out(reg) v, options(nomem, nostack, preserves_flags)) };
+    v
 }

@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering
 use vibe_abi::{EXIT_FAULT, limits, obj, rights, signals, state};
 
 use crate::arch::TrapFrame;
-use crate::arch::exceptions::{FaultInfo, TRAP_FRAME_SIZE, ec, ec_name};
+use crate::arch::exceptions::{FaultInfo, TRAP_FRAME_SIZE};
 use crate::arch::{cpu, exceptions};
 use crate::object::channel::Charge;
 use crate::object::{
@@ -256,7 +256,7 @@ impl Process {
         };
         let len = w.len;
         let tname = core::str::from_utf8(&name[..len]).unwrap_or("user");
-        let t = sched::create_user(cpu, tname, ut.clone(), self.vm.ttbr0(), move || {
+        let t = sched::create_user(cpu, tname, ut.clone(), self.vm.user_root(), move || {
             prepare_first_entry()
         })
         .map_err(|_| Error::NO_MEMORY)?;
@@ -552,7 +552,7 @@ pub fn enter_user() -> ! {
     let tf = {
         let t = sched::current();
         let tf = trap_frame_of(&t);
-        crate::arch::mmu::set_ttbr0(t.ttbr0.load(Ordering::Relaxed));
+        crate::arch::mmu::activate_user_root(t.user_root.load(Ordering::Relaxed));
         tf
     };
     // SAFETY: `tf` is at the top of the current kernel stack and holds a valid EL0 context.
@@ -576,7 +576,7 @@ fn exit_current_thread() -> ! {
         // Leave the address space before anyone can tear it down.
         {
             let _irq = crate::sync::IrqGuard::new();
-            t.ttbr0.store(0, Ordering::Relaxed);
+            t.user_root.store(0, Ordering::Relaxed);
             crate::mm::vm::activate_kernel_only();
         }
         ut.exit_code.store(code, Ordering::Relaxed);
@@ -646,10 +646,10 @@ fn fault_log_allowed() -> bool {
 /// A synchronous exception from EL0 that is not a syscall. IRQs are masked.
 pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
     let p = current();
-    let is_abort = info.ec == ec::DABT_LOWER || info.ec == ec::IABT_LOWER;
-    let translation = info.status >> 2 == 0b0001;
+    let is_abort = info.user_memory_fault();
+    let translation = info.missing_mapping();
     if is_abort && translation {
-        let exec = info.ec == ec::IABT_LOWER;
+        let exec = info.instruction_fetch();
         match p.vm.fault(info.addr as usize, info.write, exec) {
             Ok(()) => return,
             Err(_) if !fault_log_allowed() => {}
@@ -667,7 +667,7 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
                     } else {
                         "read"
                     },
-                    tf.elr
+                    tf.pc()
                 );
             }
         }
@@ -678,7 +678,7 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
             p.pid,
             p.name(),
             info.kind(),
-            if info.ec == ec::IABT_LOWER {
+            if info.instruction_fetch() {
                 "exec"
             } else if info.write {
                 "write"
@@ -686,16 +686,16 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
                 "read"
             },
             info.addr,
-            tf.elr
+            tf.pc()
         );
     } else {
         warn!(
             "proc: pid {} '{}' killed: {} (ESR {:#x}) at pc {:#x}",
             p.pid,
             p.name(),
-            ec_name(info.ec),
-            tf.esr,
-            tf.elr
+            info.description(),
+            tf.syndrome(),
+            tf.pc()
         );
     }
     p.kill(EXIT_FAULT);
@@ -710,8 +710,8 @@ pub fn user_serror(tf: &mut TrapFrame) {
             "proc: pid {} '{}' killed: SError (ESR {:#x}) at pc {:#x}",
             p.pid,
             p.name(),
-            tf.esr,
-            tf.elr
+            tf.syndrome(),
+            tf.pc()
         );
     }
     p.kill(EXIT_FAULT);
@@ -720,11 +720,11 @@ pub fn user_serror(tf: &mut TrapFrame) {
 /// Kernel-mode data/instruction abort. Faults inside the user-copy routines are resolved
 /// (lazy commit) and retried, or redirected to the routine's error exit.
 pub fn kernel_fault_fixup(tf: &mut TrapFrame, info: &FaultInfo) -> bool {
-    let Some(target) = usercopy::fixup_target(tf.elr) else {
+    let Some(target) = usercopy::fixup_target(tf.pc()) else {
         return false;
     };
     let addr = info.addr as usize;
-    if addr < limits::USER_END && info.status >> 2 == 0b0001 && info.ec == ec::DABT_SAME {
+    if addr < limits::USER_END && info.missing_mapping() && info.kernel_data_fault() {
         let t = sched::current();
         if let Some(ut) = t.user()
             && ut.process.vm.fault(addr, info.write, false).is_ok()
@@ -732,7 +732,7 @@ pub fn kernel_fault_fixup(tf: &mut TrapFrame, info: &FaultInfo) -> bool {
             return true;
         }
     }
-    tf.elr = target;
+    tf.set_pc(target);
     true
 }
 

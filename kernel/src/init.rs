@@ -1,6 +1,6 @@
 //! Boot sequence hook points.
 //!
-//! `kmain` (main.rs) does the fixed early bring-up on the boot CPU: console, device tree,
+//! The port entry and `kernel_main` perform early bring-up on the boot CPU: console, device tree,
 //! memory, interrupts, timer, PSCI, scheduler. Everything after that runs on the `init` kernel
 //! thread, in the order of [`LATE_INIT`] — add your subsystem there (one line, no other edits
 //! to the boot path needed). Stages run in thread context: they may sleep, spawn threads,

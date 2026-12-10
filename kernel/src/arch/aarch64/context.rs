@@ -79,7 +79,25 @@ unsafe extern "C" {
 /// IRQs must be masked; `prev` must be the running thread's context and `next` a context that
 /// was saved by this function or built with [`Context::new_thread`], whose stack is still alive.
 #[inline(always)]
-pub unsafe fn switch(prev: *mut Context, next: *const Context) {
+pub unsafe fn switch(prev: *mut Context, next: *const Context, may_migrate: bool) {
+    // Complete TLB/cache maintenance before the outgoing thread can migrate.
+    if may_migrate {
+        super::cpu::dsb_ish();
+    }
     // SAFETY: guaranteed by the caller.
     unsafe { cpu_switch_to(prev, next) }
+}
+
+/// Select the next address space even if no stack switch is needed.
+#[inline]
+pub fn activate(root: u64) {
+    use super::mmu;
+    let want = if root == 0 {
+        crate::mm::vm::kernel_only_root()
+    } else {
+        root
+    };
+    if mmu::current_user_root() != want {
+        mmu::activate_user_root(want)
+    }
 }

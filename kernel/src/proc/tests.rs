@@ -30,7 +30,7 @@ fn tiny_elf() -> Vec<u8> {
     f[5] = 1;
     f[6] = 1;
     put16(&mut f, 0x10, 2);
-    put16(&mut f, 0x12, 183);
+    put16(&mut f, 0x12, crate::arch::ELF_MACHINE);
     put32(&mut f, 0x14, 1);
     put64(&mut f, 0x18, 0x20_1000);
     put64(&mut f, 0x20, 64);

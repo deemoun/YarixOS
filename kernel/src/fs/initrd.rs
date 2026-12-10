@@ -161,9 +161,9 @@ impl InitrdFs {
         }))
     }
 
-    /// The image QEMU loaded (`/chosen` `linux,initrd-*`), if any.
+    /// The system image reserved by the boot handoff, if any.
     pub fn from_boot() -> Result<Option<Arc<Self>>, &'static str> {
-        let Some((start, end)) = crate::dtb::get().initrd() else {
+        let Some((start, end)) = crate::bootinfo::get().initrd else {
             return Ok(None);
         };
         let (start, len) = (start as usize, (end - start) as usize);

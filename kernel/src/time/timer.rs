@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::timer as hw;
-use crate::dtb::Fdt;
+
 use crate::percpu::{self, PerCpu};
 use crate::sched::{self, Thread};
 use crate::sync::{IrqGuard, SpinLock};
@@ -121,21 +121,7 @@ fn timer_irq(_intid: u32, _ctx: usize) {
     reprogram(cpu);
 }
 
-/// Finds the EL1 virtual timer interrupt and installs the handler (once, on the boot CPU).
-pub fn init(fdt: &Fdt) {
-    #[cfg(feature = "pi-zero-2w")]
-    let spec = crate::irq::timer_spec(fdt);
-    #[cfg(not(feature = "pi-zero-2w"))]
-    let spec = {
-        let node = fdt
-            .find_compatible("arm,armv8-timer")
-            .next()
-            .expect("no arm,armv8-timer node in device tree");
-        // interrupts: secure phys, non-secure phys, virtual, hypervisor.
-        node.interrupts()
-            .nth(2)
-            .expect("timer node without virtual timer interrupt")
-    };
+pub fn init(spec: crate::irq::IrqSpec) {
     TIMER_IRQ.store(spec.intid, Ordering::Relaxed);
     hw::disarm();
     crate::irq::register(spec.intid, timer_irq, 0).expect("timer IRQ already taken");
@@ -145,7 +131,7 @@ pub fn init(fdt: &Fdt) {
 
 /// Enables the (banked) timer interrupt on the calling CPU.
 pub fn init_cpu() {
-    hw::deny_el0_access();
+    hw::restrict_user_access();
     hw::disarm();
     crate::irq::enable(TIMER_IRQ.load(Ordering::Relaxed));
 }

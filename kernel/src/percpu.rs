@@ -30,7 +30,7 @@ pub struct PerCpu {
     /// Must stay the first field: read by the exception entry assembly on stack overflow.
     overflow_stack_top: AtomicUsize,
     id: AtomicUsize,
-    mpidr: AtomicU64,
+    hardware_id: AtomicU64,
     online: AtomicBool,
     pub sched: CpuSched,
     pub timers: CpuTimers,
@@ -59,7 +59,7 @@ impl PerCpu {
         Self {
             overflow_stack_top: AtomicUsize::new(0),
             id: AtomicUsize::new(0),
-            mpidr: AtomicU64::new(0),
+            hardware_id: AtomicU64::new(0),
             online: AtomicBool::new(false),
             sched: CpuSched::new(),
             timers: CpuTimers::new(),
@@ -72,8 +72,8 @@ impl PerCpu {
         self.id.load(Ordering::Relaxed)
     }
 
-    pub fn mpidr(&self) -> u64 {
-        self.mpidr.load(Ordering::Relaxed)
+    pub fn hardware_id(&self) -> u64 {
+        self.hardware_id.load(Ordering::Relaxed)
     }
 
     pub fn is_online(&self) -> bool {
@@ -86,7 +86,7 @@ impl PerCpu {
 pub fn this() -> &'static PerCpu {
     // SAFETY: TPIDR_EL1 always holds a pointer into `CPUS` (set by the boot/secondary entry
     // assembly before any Rust code runs) and `CPUS` is 'static.
-    unsafe { &*(cpu::tpidr_el1() as *const PerCpu) }
+    unsafe { &*(cpu::percpu_base() as *const PerCpu) }
 }
 
 #[inline(always)]
@@ -109,10 +109,10 @@ pub fn online_cpus() -> impl Iterator<Item = &'static PerCpu> {
 
 /// Fills in the identity of CPU slot `index`; runs on that CPU before it takes exceptions
 /// that could overflow. Returns the block (not yet marked online).
-pub fn init_slot(index: usize, mpidr: u64) -> &'static PerCpu {
+pub fn init_slot(index: usize, hardware_id: u64) -> &'static PerCpu {
     let c = &CPUS[index];
     c.id.store(index, Ordering::Relaxed);
-    c.mpidr.store(cpu::mpidr_affinity(mpidr), Ordering::Relaxed);
+    c.hardware_id.store(hardware_id, Ordering::Relaxed);
     let top = OVERFLOW_STACKS[index].0.get() as usize + OVERFLOW_STACK_SIZE;
     c.overflow_stack_top.store(top, Ordering::Relaxed);
     c

@@ -47,6 +47,27 @@ const _: () = assert!(TRAP_FRAME_SIZE == 288 && TRAP_FRAME_SIZE.is_multiple_of(1
 pub const SPSR_EL0T: u64 = 1 << 6;
 
 impl TrapFrame {
+    pub fn syscall(&self) -> (u64, [u64; 6]) {
+        (
+            self.x[8],
+            [
+                self.x[0], self.x[1], self.x[2], self.x[3], self.x[4], self.x[5],
+            ],
+        )
+    }
+    pub fn set_result(&mut self, result: u64) {
+        self.x[0] = result
+    }
+    pub fn pc(&self) -> u64 {
+        self.elr
+    }
+    pub fn set_pc(&mut self, pc: u64) {
+        self.elr = pc
+    }
+    pub fn syndrome(&self) -> u64 {
+        self.esr
+    }
+
     /// Builds a frame that `return_to_user` turns into a jump to `entry` at EL0 with stack `sp`
     /// and `x0 = arg`.
     pub fn new_user(entry: u64, sp: u64, arg: u64) -> Self {
@@ -123,6 +144,22 @@ pub struct FaultInfo {
 }
 
 impl FaultInfo {
+    pub fn user_memory_fault(&self) -> bool {
+        matches!(self.ec, ec::DABT_LOWER | ec::IABT_LOWER)
+    }
+    pub fn missing_mapping(&self) -> bool {
+        self.status >> 2 == 0b0001
+    }
+    pub fn instruction_fetch(&self) -> bool {
+        self.ec == ec::IABT_LOWER
+    }
+    pub fn kernel_data_fault(&self) -> bool {
+        self.ec == ec::DABT_SAME
+    }
+    pub fn description(&self) -> &'static str {
+        ec_name(self.ec)
+    }
+
     pub fn from_frame(tf: &TrapFrame) -> Self {
         let ec = tf.esr >> 26;
         let iss = tf.esr & 0x1ff_ffff;

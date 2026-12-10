@@ -9,20 +9,12 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(feature = "pi-zero-2w")]
-mod bcm2836;
-#[cfg(not(feature = "pi-zero-2w"))]
-use crate::arch::gic as controller;
-use crate::dtb::{Fdt, IrqSpec, Trigger};
-#[cfg(feature = "pi-zero-2w")]
-use bcm2836 as controller;
-
+pub use crate::arch::interrupts::IrqSpec;
+#[allow(unused_imports)]
+pub use crate::arch::interrupts::{
+    MAX_IRQS, disable, dispatch, enable, init_cpu, ready, send_ipi, set_affinity, set_trigger,
+};
 pub type Handler = fn(intid: u32, ctx: usize);
-
-#[cfg(not(feature = "pi-zero-2w"))]
-pub const MAX_IRQS: usize = 1020;
-#[cfg(feature = "pi-zero-2w")]
-pub const MAX_IRQS: usize = controller::CNTV as usize + 1;
 
 /// Software-generated interrupts used by the kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,19 +44,7 @@ static HANDLERS: [Slot; MAX_IRQS] = [const {
     }
 }; MAX_IRQS];
 
-/// Brings up the interrupt controller from the device tree and installs the IPI handlers.
-pub fn init(fdt: &Fdt) {
-    #[cfg(feature = "pi-zero-2w")]
-    controller::init(fdt);
-    #[cfg(not(feature = "pi-zero-2w"))]
-    {
-        let g = controller::init(fdt).unwrap_or_else(|e| panic!("irq: {e}"));
-        crate::info!(
-            "irq: GICv{} with {} interrupt lines",
-            g.version(),
-            g.num_irqs()
-        );
-    }
+pub(crate) fn install_ipis() {
     register(
         Ipi::Reschedule as u32,
         |_, _| crate::sched::ipi_reschedule(),
@@ -72,11 +52,6 @@ pub fn init(fdt: &Fdt) {
     )
     .expect("IPI slot");
     register(Ipi::Stop as u32, |_, _| crate::arch::cpu::halt(), 0).expect("IPI slot");
-}
-
-/// Per-CPU interrupt controller setup for a secondary CPU.
-pub fn init_cpu() {
-    controller::get().init_cpu();
 }
 
 /// Installs `handler` for `intid` (does not enable it). `ctx` is passed back verbatim.
@@ -95,10 +70,7 @@ pub fn register(intid: u32, handler: Handler, ctx: usize) -> Result<(), IrqError
 /// Device-tree flavoured registration: sets the trigger mode, installs the handler and enables
 /// the interrupt (SPIs are routed to the boot CPU).
 pub fn register_spec(spec: IrqSpec, handler: Handler, ctx: usize) -> Result<(), IrqError> {
-    #[cfg(feature = "pi-zero-2w")]
-    if spec.intid != controller::CNTV || spec.trigger != Trigger::Level {
-        return Err(IrqError::InvalidIrq);
-    }
+    crate::arch::interrupts::validate(spec)?;
     register(spec.intid, handler, ctx)?;
     set_trigger(spec.intid, spec.trigger);
     enable(spec.intid);
@@ -113,46 +85,8 @@ pub fn unregister(intid: u32) {
     }
 }
 
-/// Enables `intid` (for PPIs/SGIs: on the calling CPU only).
-pub fn enable(intid: u32) {
-    controller::get().enable(intid);
-}
-
-pub fn disable(intid: u32) {
-    controller::get().disable(intid);
-}
-
-pub fn set_trigger(intid: u32, trigger: Trigger) {
-    #[cfg(feature = "pi-zero-2w")]
-    assert!(
-        intid == controller::CNTV && trigger == Trigger::Level,
-        "unsupported Pi IRQ"
-    );
-    #[cfg(not(feature = "pi-zero-2w"))]
-    controller::get().set_trigger(intid, trigger == Trigger::Edge);
-}
-
-/// Routes SPI `intid` to `cpu`.
-pub fn set_affinity(intid: u32, cpu: usize) {
-    #[cfg(feature = "pi-zero-2w")]
-    panic!("Pi local IRQ {intid} cannot be routed to CPU {cpu}");
-    #[cfg(not(feature = "pi-zero-2w"))]
-    controller::get().set_target(intid, cpu);
-}
-
-pub fn send_ipi(cpu: usize, ipi: Ipi) {
-    controller::get().send_sgi(ipi as u32, cpu);
-}
-
-pub fn ready() -> bool {
-    controller::try_get().is_some()
-}
-
-#[cfg(feature = "pi-zero-2w")]
-pub use bcm2836::timer_spec;
-
 #[inline]
-fn handle(intid: u32) {
+pub(crate) fn handle(intid: u32) {
     let slot = &HANDLERS[intid as usize];
     let h = slot.handler.load(Ordering::Acquire);
     if h != 0 {
@@ -163,20 +97,4 @@ fn handle(intid: u32) {
         crate::warn!("irq: unhandled interrupt {}, disabling", intid);
         disable(intid);
     }
-}
-
-/// Called by the exception vectors.
-pub fn dispatch() {
-    let Some(g) = controller::try_get() else {
-        return;
-    };
-    crate::sched::irq_enter();
-    #[cfg(feature = "pi-zero-2w")]
-    g.dispatch();
-    #[cfg(not(feature = "pi-zero-2w"))]
-    while let Some(ack) = g.ack() {
-        handle(ack.intid);
-        g.eoi(ack);
-    }
-    crate::sched::irq_exit();
 }

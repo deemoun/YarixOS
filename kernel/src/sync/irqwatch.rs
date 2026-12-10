@@ -29,7 +29,6 @@
 //! [`SpinLock::lock`]: super::SpinLock::lock
 //! [`IrqGuard`]: super::IrqGuard
 
-use core::arch::asm;
 use core::panic::Location;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -96,17 +95,7 @@ impl Worst {
     }
 }
 
-/// The virtual counter, unordered: no ISB, unlike `time::ticks` (which keeps the read from moving
-/// across the code it times). Here it may drift by a few instructions, nothing at the scale of a
-/// bound in milliseconds, and an ISB per guard was most of the watchdog's cost.
-#[inline(always)]
-fn counter() -> u64 {
-    let v: u64;
-    // SAFETY: reading CNTVCT_EL0 has no side effects (EL1 always may).
-    unsafe { asm!("mrs {0}, cntvct_el0", out(reg) v, options(nomem, nostack, preserves_flags)) };
-    v
-}
-
+use crate::arch::timer::relaxed_counter as counter;
 /// When and where a section masked IRQs.
 #[derive(Clone, Copy)]
 pub struct Mark {
