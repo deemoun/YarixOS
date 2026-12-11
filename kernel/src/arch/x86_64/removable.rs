@@ -229,6 +229,11 @@ pub fn inventory() -> impl Iterator<Item = vibe_abi::hardware::Node> {
     })
 }
 pub fn stats(path: &str) -> Option<vibe_abi::StatFs> {
+    if (path == "/shared" || path.starts_with("/shared/")) && crate::shared::root().is_some() {
+        let mut st = vibe_abi::StatFs { fs_id: 11, block_size: 4096, flags: vibe_abi::fs::FLAG_READ_ONLY, ..Default::default() };
+        st.name[..9].copy_from_slice(b"virtio-9p");
+        return Some(st);
+    }
     let name = path.strip_prefix("/media/")?.split('/').next()?;
     let i = NAMES.iter().position(|n| *n == name)?;
     let d = DRIVES[i].get()?;
@@ -337,12 +342,14 @@ pub fn path(raw: &[u8]) -> Option<KResult<Arc<dyn Node>>> {
             s => parts.push(s),
         }
     }
-    if parts.first() != Some(&"media") {
-        return None;
-    }
+    let root: Arc<dyn Node> = match parts.first().copied() {
+        Some("media") => Arc::new(Mounts),
+        Some("shared") => crate::shared::root()?,
+        _ => return None,
+    };
     Some(
         parts[1..]
             .iter()
-            .try_fold(Arc::new(Mounts) as Arc<dyn Node>, |n, p| n.lookup(p)),
+            .try_fold(root, |n, p| n.lookup(p)),
     )
 }

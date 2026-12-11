@@ -274,7 +274,11 @@ fn pick_session<'a>(args: &[&'a str]) -> Option<(&'static str, Vec<&'a str>)> {
     DEFAULT_SESSION.map(|p| (p, Vec::new()))
 }
 
+#[derive(Clone, Copy)]
+enum SessionRole { Desktop, Bus, DesktopServices }
+
 struct Running {
+    role: SessionRole,
     program: &'static str,
     args: Vec<alloc::string::String>,
     proc: Option<Process>,
@@ -284,23 +288,44 @@ struct Running {
 impl Running {
     fn start(&mut self, dev: &Devices, mgr: &Option<Manager>) {
         let mut cmd = Command::new(self.program).args(self.args.iter().map(|s| s.as_str()));
-        cmd = dev.lend(cmd);
-        if let Some(r) = dev
-            .root
-            .as_ref()
-            .and_then(|r| r.duplicate(rights::SAME).ok())
-        {
-            cmd = cmd.handle(r);
-        }
-        // Service control, which the session may hand on (the launcher, to `services` apps).
-        if let Some(c) = mgr
-            .as_ref()
-            .and_then(|m| m.capability(rights::DUPLICATE).ok())
-        {
-            cmd = cmd.handle(c);
+        match self.role {
+            SessionRole::Bus => cmd = cmd.linux(),
+            SessionRole::DesktopServices => {},
+            SessionRole::Desktop => {
+                cmd = dev.lend(cmd);
+                if let Some(r) = dev
+                    .root
+                    .as_ref()
+                    .and_then(|r| r.duplicate(rights::SAME).ok())
+                {
+                    cmd = cmd.handle(r);
+                }
+                // Service control, which the session may hand on (the launcher, to `services` apps).
+                if let Some(c) = mgr
+                    .as_ref()
+                    .and_then(|m| m.capability(rights::DUPLICATE).ok())
+                {
+                    cmd = cmd.handle(c);
+                }
+            }
         }
         match cmd.spawn() {
-            Ok(p) => self.proc = Some(p),
+            Ok(p) => {
+                if matches!(self.role, SessionRole::Bus) {
+                    // The dynamic loader runs asynchronously. Wait for listen()
+                    // before starting any desktop clients or the serial shell.
+                    let until = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        if vibe_rt::channel::Channel::connect_local(b"yarix-session").is_ok() { break; }
+                        if Instant::now() >= until || p.try_wait().ok().flatten().is_some() {
+                            println!("init: session bus did not become ready");
+                            break;
+                        }
+                        vibe_rt::time::sleep(Duration::from_millis(10));
+                    }
+                }
+                self.proc = Some(p)
+            }
             Err(e) => {
                 println!("init: cannot start {}: {:?}", self.program, e);
                 self.proc = None;
@@ -377,6 +402,7 @@ fn main() {
     let mut session = pick_session(&args)
         .filter(|_| dev.display.is_some())
         .map(|(program, a)| Running {
+            role: SessionRole::Desktop,
             program,
             // The flag's values, then the kernel command line (boot options).
             args: a
@@ -388,9 +414,25 @@ fn main() {
             restarts: Vec::new(),
         });
     let mut sshd = sshd_manager(&args);
+    // A single desktop user shares this bus. Give the broker no display, input,
+    // network administration or root-resource handles.
+    let mut bus = session.as_ref().map(|_| Running {
+        role: SessionRole::Bus,
+        program: "/linux/bin/dbus-daemon",
+        args: ["--nofork", "--config-file=/etc/dbus-1/session.conf"].map(Into::into).into(),
+        proc: None,
+        restarts: Vec::new(),
+    });
+    if let Some(bus) = &mut bus { bus.start(&dev, &sshd); }
     if let Some(s) = session.as_mut() {
         s.start(&dev, &sshd);
     }
+    let mut desktop_services = session.as_ref().map(|_| Running {
+        role: SessionRole::DesktopServices,
+        program: "/bin/desktop-services",
+        args: Vec::new(), proc: None, restarts: Vec::new(),
+    });
+    if let Some(service) = &mut desktop_services { service.start(&dev, &sshd); }
     // After the desktop: sshd if it may have something to do (see the module docs).
     if let Some(m) = sshd.as_mut()
         && (value(&args, "sshd").is_some() || vibe_rt::fs::exists("/data/etc/sshd.conf"))
@@ -433,8 +475,8 @@ fn main() {
         if let Some(sh) = &shell {
             items.push(wait_item(sh, signals::TERMINATED));
         }
-        if let Some(p) = session.as_ref().and_then(|s| s.proc.as_ref()) {
-            items.push(wait_item(p, signals::TERMINATED));
+        for service in [&session, &bus, &desktop_services].into_iter().flatten() {
+            if let Some(p) = &service.proc { items.push(wait_item(p, signals::TERMINATED)); }
         }
         if let Some(m) = &sshd {
             m.wait_items(&mut items);
@@ -461,10 +503,8 @@ fn main() {
                 if let Some(m) = sshd.as_mut() {
                     m.repair();
                 }
-                if let Some(s) = session.as_mut()
-                    && s.proc.as_ref().is_some_and(bad)
-                {
-                    s.proc = None;
+                for service in [&mut session, &mut bus, &mut desktop_services].into_iter().flatten() {
+                    if service.proc.as_ref().is_some_and(bad) { service.proc = None; }
                 }
                 if shell.as_ref().is_some_and(bad) {
                     println!("init: lost the shell, powering off");
@@ -482,13 +522,11 @@ fn main() {
             println!("init: shell exited with {}, powering off", code);
             poweroff(root);
         }
-        if let Some(s) = session.as_mut()
-            && let Some(p) = &s.proc
-            && items
-                .iter()
-                .any(|it| it.handle == p.raw() && it.observed & signals::TERMINATED != 0)
-        {
-            s.exited(&dev, &sshd);
+        for service in [&mut session, &mut bus, &mut desktop_services].into_iter().flatten() {
+            if service.proc.as_ref().is_some_and(|p| items.iter().any(|it|
+                it.handle == p.raw() && it.observed & signals::TERMINATED != 0)) {
+                service.exited(&dev, &sshd);
+            }
         }
         if let Some(m) = sshd.as_mut() {
             m.service();

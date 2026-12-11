@@ -69,27 +69,50 @@ void *pthread_getspecific(pthread_key_t key) {
 extern void yarix_wait_word(const uint32_t *, uint32_t);
 extern void yarix_wake_word(const uint32_t *, uint32_t);
 
+int pthread_mutexattr_init(pthread_mutexattr_t *attr) { attr->__attr = 0; return 0; }
+int pthread_mutexattr_destroy(pthread_mutexattr_t *attr) { (void)attr; return 0; }
+int pthread_mutexattr_settype(pthread_mutexattr_t *attr, int type) {
+    if (type != PTHREAD_MUTEX_NORMAL && type != PTHREAD_MUTEX_RECURSIVE) return ENOTSUP;
+    attr->__attr = type;
+    return 0;
+}
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *attr) {
-    if (attr && attr->__attr) return ENOTSUP;
+    if (attr && attr->__attr && attr->__attr != PTHREAD_MUTEX_RECURSIVE) return ENOTSUP;
     *m = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    m->__u.__i[0] = attr ? attr->__attr : PTHREAD_MUTEX_NORMAL;
     return 0;
 }
 int pthread_mutex_destroy(pthread_mutex_t *m) {
-    return __atomic_load_n(&m->__u.__i[0], __ATOMIC_RELAXED) ? EBUSY : 0;
+    return __atomic_load_n(&m->__u.__i[1], __ATOMIC_RELAXED) ? EBUSY : 0;
 }
 int pthread_mutex_trylock(pthread_mutex_t *m) {
+    bool recursive = m->__u.__i[0] == PTHREAD_MUTEX_RECURSIVE;
+    void *self = recursive ? (void *)pthread_self() : NULL;
+    if (recursive && __atomic_load_n(&m->__u.__p[2], __ATOMIC_RELAXED) == self) {
+        if (m->__u.__i[2] == INT32_MAX) return EAGAIN;
+        m->__u.__i[2]++;
+        return 0;
+    }
     int expected = 0;
-    return __atomic_compare_exchange_n(&m->__u.__i[0], &expected, 1, false,
-                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) ? 0 : EBUSY;
-}
-int pthread_mutex_lock(pthread_mutex_t *m) {
-    while (pthread_mutex_trylock(m) == EBUSY)
-        yarix_wait_word((const uint32_t *)&m->__u.__i[0], 1);
+    if (!__atomic_compare_exchange_n(&m->__u.__i[1], &expected, 1, false,
+                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return EBUSY;
+    if (recursive) __atomic_store_n(&m->__u.__p[2], self, __ATOMIC_RELAXED);
     return 0;
 }
+int pthread_mutex_lock(pthread_mutex_t *m) {
+    int rc;
+    while ((rc = pthread_mutex_trylock(m)) == EBUSY)
+        yarix_wait_word((const uint32_t *)&m->__u.__i[1], 1);
+    return rc;
+}
 int pthread_mutex_unlock(pthread_mutex_t *m) {
-    __atomic_store_n(&m->__u.__i[0], 0, __ATOMIC_RELEASE);
-    yarix_wake_word((const uint32_t *)&m->__u.__i[0], 1);
+    if (m->__u.__i[0] == PTHREAD_MUTEX_RECURSIVE) {
+        if (__atomic_load_n(&m->__u.__p[2], __ATOMIC_RELAXED) != (void *)pthread_self()) return EPERM;
+        if (m->__u.__i[2]) { m->__u.__i[2]--; return 0; }
+        __atomic_store_n(&m->__u.__p[2], NULL, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&m->__u.__i[1], 0, __ATOMIC_RELEASE);
+    yarix_wake_word((const uint32_t *)&m->__u.__i[1], 1);
     return 0;
 }
 

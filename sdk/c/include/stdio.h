@@ -21,6 +21,10 @@ size_t fread(void *, size_t, size_t, FILE *);
 size_t fwrite(const void *, size_t, size_t, FILE *);
 int getc(FILE *);
 int fgetc(FILE *);
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
+int setvbuf(FILE *, char *, int, size_t);
 void setbuf(FILE *, char *);
 int fputc(int, FILE *);
 int putc(int, FILE *);

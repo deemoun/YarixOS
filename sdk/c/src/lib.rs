@@ -190,6 +190,20 @@ fn open_file(path: &str, flags: i32) -> Result<Slot> {
     })
 }
 #[unsafe(no_mangle)]
+extern "C" fn yarix_local_connect(name: *const u8, len: usize) -> i32 {
+    finish((|| {
+        if name.is_null() || !(1..=107).contains(&len) { return Err(22); }
+        // SAFETY: the C caller supplies len readable bytes.
+        let name = unsafe { core::slice::from_raw_parts(name,len) };
+        let stream = vibe_rt::channel::Channel::connect_local(name).map_err(errno)?;
+        let file = description(stream.into_handle(),true,true)?;
+        let mut table=TABLE.lock();
+        let fd=vacant(&table[..])?;
+        table[fd]=Some(Slot {file,cloexec:true});
+        Ok(fd as i64)
+    })()) as i32
+}
+#[unsafe(no_mangle)]
 extern "C" fn yarix_open(path: *const c_char, flags: i32) -> i32 {
     finish((|| {
         // SAFETY: the C caller supplies a NUL-terminated pathname.
@@ -313,3 +327,12 @@ extern "C" fn lseek(fd: i32, off: i64, whence: i32) -> i64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_exit(code:i32)->! { process::exit(code as i64) }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yarix_debug_write(bytes: *const u8, len: usize) {
+    if bytes.is_null() || len == 0 || len > vibe_abi::limits::DEBUG_WRITE_MAX {
+        return;
+    }
+    // SAFETY: the C caller provides a readable buffer of the specified length.
+    let _ = sys::debug_write(unsafe { core::slice::from_raw_parts(bytes, len) });
+}

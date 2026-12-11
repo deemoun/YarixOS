@@ -1,0 +1,8 @@
+{
+  "id": "com.yarixos.gemini",
+  "name": "Gemini Commander",
+  "entry": "bin/gemini-commander",
+  "kind": "gui",
+  "icon": "folder",
+  "version": "1.0-yarix"
+}

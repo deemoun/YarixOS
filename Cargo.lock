@@ -744,6 +744,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "player-open"
+version = "0.2.0"
+dependencies = [
+ "vibe-app",
+ "vibe-rt",
+ "yarix-sdk",
+]
+
+[[package]]
 name = "polyval"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

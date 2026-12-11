@@ -27,8 +27,10 @@ impl Drop for Message {
 use vibe_abi::{limits, signals};
 
 type Queue = RefCell<VecDeque<Message>>;
+pub(super) enum Local { New(Endpoint), Bound(Vec<u8>), Connected(u64) }
 #[derive(Clone)]
 pub(super) struct Endpoint {
+    pub local: Rc<RefCell<Option<Local>>>,
     inbox: Rc<Queue>,
     peer: Weak<Queue>,
     pub rights: u32,
@@ -37,7 +39,7 @@ pub(super) struct Endpoint {
 }
 impl Endpoint {
     pub fn terminal_io(&self, output: &Self, access: u32) -> Self {
-        Self { inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true }
+        Self { local: Default::default(), inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true }
     }
     pub fn pair() -> (Self, Self) {
         use vibe_abi::rights;
@@ -46,6 +48,7 @@ impl Endpoint {
         let rights = rights::BASIC | rights::READ | rights::WRITE;
         (
             Self {
+                local: Default::default(),
                 peer: Rc::downgrade(&other),
                 inbox: inbox.clone(),
                 rights,
@@ -53,6 +56,7 @@ impl Endpoint {
                 terminal: false,
             },
             Self {
+                local: Default::default(),
                 peer: Rc::downgrade(&inbox),
                 inbox: other,
                 rights,

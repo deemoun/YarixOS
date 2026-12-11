@@ -187,7 +187,7 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
     };
 
     if req.linux {
-        let environment = env.unwrap_or(b"LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0SHELL=/linux/bin/sh\0PATH=/linux/bin\0");
+        let environment = env.unwrap_or(b"DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0SHELL=/linux/bin/sh\0PATH=/linux/bin\0");
         let env_off = stack_size - environment.len();
         stack.write(env_off,environment)?;
         let strings = env_off - args.len() - 1;

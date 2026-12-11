@@ -9,10 +9,12 @@ use crate::{
 use alloc::{format, string::String, vec};
 
 enum Handler {
+    Web,
     Desktop(Kind),
     Native,
     Linux,
     Calculator,
+    Player,
     Dos,
     Apk,
     Unavailable(Error),
@@ -30,12 +32,14 @@ pub struct Decision {
 impl Decision {
     pub fn explain(&self) -> String {
         let handler = match self.handler {
+            Handler::Web => "Browser",
             Handler::Desktop(Kind::Text) => "Editor",
             Handler::Desktop(Kind::Html) => "Browser",
             Handler::Desktop(Kind::Folder | Kind::Reveal) => "Files",
             Handler::Desktop(Kind::Bundle) => "application bundle",
             Handler::Desktop(Kind::Program) | Handler::Native => "native terminal",
             Handler::Calculator => "Calculator",
+            Handler::Player => "Player (libmpv)",
             Handler::Linux => "Linux Shell (linuxrun)",
             Handler::Dos => "DOSBox Pure",
             Handler::Apk => "APK Inspector",
@@ -53,11 +57,13 @@ impl Decision {
     pub fn open(self) -> Result<Process> {
         let path = self.target.as_str();
         match self.handler {
+            Handler::Web => Command::new("/bin/browser").arg(path).spawn(),
             Handler::Desktop(k) => k.open(path),
             Handler::Dos => launch::open_with("com.yarixos.dosbox", path),
             Handler::Apk => Command::new("/bin/apk")
                 .args(["inspect", "--gui", "--", path])
                 .spawn(),
+            Handler::Player => Command::new("/bin/player").arg(path).spawn(),
             Handler::Calculator => launch::app("com.yarixos.calculator"),
             Handler::Native | Handler::Linux => {
                 let mut term = Command::new("/bin/terminal");
@@ -74,6 +80,26 @@ impl Decision {
             Handler::Unavailable(e) => Err(e),
         }
     }
+}
+
+// Identify the ISO BMFF file-type box without matching other formats such as AVIF.
+fn is_mp4(head: &[u8], size: u64) -> bool {
+    if head.len() < 16 || &head[4..8] != b"ftyp" {
+        return false;
+    }
+    let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+    if len < 16 || len % 4 != 0 || len as u64 > size {
+        return false;
+    }
+    let supported =
+        |b: &[u8]| matches!(b, b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V ");
+    if matches!(
+        &head[8..12],
+        b"avif" | b"avis" | b"mif1" | b"heic" | b"heix"
+    ) {
+        return false;
+    }
+    supported(&head[8..12]) || head[16..len.min(head.len())].chunks_exact(4).any(supported)
 }
 
 fn bytes_at(file: &fs::File, mut offset: u64, mut buf: &mut [u8]) -> Result<()> {
@@ -150,6 +176,13 @@ fn apk(file: &fs::File, size: u64) -> Result<bool> {
 pub fn recognize(input: &str) -> Result<Decision> {
     if input.is_empty() {
         return Err(Error::INVALID);
+    }
+    if let Some(address) = input.strip_prefix("https://").or_else(|| input.strip_prefix("http://")) {
+        if address.split(['/', '?', '#']).next().unwrap_or("").is_empty() || input.chars().any(char::is_control) {
+            return Err(Error::INVALID);
+        }
+        return Ok(Decision { path: input.into(), target: input.into(), mode: 0, format: "web URI",
+            reason: "HTTP or HTTPS URL", handler: Handler::Web });
     }
     let path = fs::path::resolve("/", &env::absolute(input));
     let meta = fs::metadata(&path)?;
@@ -268,6 +301,16 @@ pub fn recognize(input: &str) -> Result<Decision> {
                 } else {
                     (format, Handler::Linux, "Linux ABI assumed for external ELF")
                 }
+            }
+        } else if is_mp4(head, meta.size) {
+            if fs::metadata("/bin/player").is_ok_and(|m| m.is_file()) {
+                ("MP4 media", Handler::Player, "ISO media file-type box")
+            } else {
+                (
+                    "MP4 media",
+                    unavailable,
+                    "Player is unavailable in this image",
+                )
             }
         } else if head.starts_with(b"PK\x03\x04") {
             if apk(&file, meta.size)? {

@@ -53,6 +53,7 @@ mod pci;
 mod ps2;
 mod uhci;
 mod removable;
+mod shared;
 mod virtio;
 mod disk;
 mod tasks;

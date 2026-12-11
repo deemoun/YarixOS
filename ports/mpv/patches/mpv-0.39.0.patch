@@ -1,0 +1,71 @@
+--- a/meson.build
++++ b/meson.build
+@@ -72,6 +72,7 @@
+     'audio/out/ao.c',
+     'audio/out/ao_lavc.c',
+     'audio/out/ao_null.c',
++    'audio/out/ao_yarix.c',
+     'audio/out/ao_pcm.c',
+     'audio/out/buffer.c',
+ 
+@@ -414,9 +415,9 @@
+     else
+         sources += files('osdep/subprocess-dummy.c')
+     endif
+-    sources += files('input/ipc-unix.c',
++    sources += files('input/ipc-dummy.c',
+                      'osdep/poll_wrapper.c',
+-                     'osdep/terminal-unix.c',
++                     'osdep/terminal-dummy.c',
+                      'sub/filter_regex.c')
+ endif
+ 
+--- a/sub/sd_ass.c
++++ b/sub/sd_ass.c
+@@ -75,7 +75,7 @@
+     // Note: list order defines filter order.
+     &sd_filter_sdh,
+ #if HAVE_POSIX
+-    &sd_filter_regex,
++    /* No POSIX regex subtitle filter in the embedded player. */
+ #endif
+ #if HAVE_JAVASCRIPT
+     &sd_filter_jsre,
+--- a/audio/out/ao.c
++++ b/audio/out/ao.c
+@@ -48,6 +48,7 @@
+ extern const struct ao_driver audio_out_jack;
+ extern const struct ao_driver audio_out_openal;
+ extern const struct ao_driver audio_out_opensles;
++extern const struct ao_driver audio_out_yarix;
+ extern const struct ao_driver audio_out_null;
+ extern const struct ao_driver audio_out_alsa;
+ extern const struct ao_driver audio_out_wasapi;
+@@ -57,6 +58,7 @@
+ 
+ static const struct ao_driver * const audio_out_drivers[] = {
+ // native:
++    &audio_out_yarix,
+ #if HAVE_ANDROID
+     &audio_out_audiotrack,
+ #endif
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -102,7 +102,7 @@
+     &video_out_null,
+     // should not be auto-selected
+     &video_out_image,
+-    &video_out_tct,
++
+ #if HAVE_CACA
+     &video_out_caca,
+ #endif
+@@ -112,7 +112,7 @@
+ #if HAVE_SIXEL
+     &video_out_sixel,
+ #endif
+-    &video_out_kitty,
++
+     &video_out_lavc,
+ };
+ 

@@ -2,6 +2,7 @@
 #[path = "../../linux_eventfd.rs"]
 pub(super) mod eventfd;
 use super::*;
+#[path="linux_local.rs"] mod local;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     string::String,
@@ -368,6 +369,7 @@ fn transfer(
     addr: usize,
     len: usize,
     write: bool,
+    dontwait: bool,
 ) -> ResultL<Option<i64>> {
     let handle = fd.checked_add(1).ok_or(-9)?;
     // Dispatch runs on the boot CPU. Release the process borrow before parking.
@@ -407,7 +409,7 @@ fn transfer(
         Err(err::SHOULD_WAIT) => {
             // SAFETY: userspace dispatch and endpoint flag updates run on the boot CPU.
             let process = unsafe { &*s.current.process.get() };
-            if matches!(process.get(fd + 1), Ok(Object::Channel(ep)) if ep.nonblocking.get()) {
+            if dontwait || matches!(process.get(fd + 1), Ok(Object::Channel(ep)) if ep.nonblocking.get()) {
                 return Err(-11);
             }
             park(
@@ -487,7 +489,7 @@ pub(in super::super) fn call(
             s.queue.insert(child);
             id as i64
         }
-        0 | 1 => return transfer(s, a, b, c, f.rax == 1),
+        0 | 1 => return transfer(s, a, b, c, f.rax == 1,false),
         202 => {
             if a == 0 || a % 4 != 0 { return Err(-22) }
             match b & !128 {
@@ -561,7 +563,7 @@ pub(in super::super) fn call(
                 if len == 0 {
                     continue;
                 }
-                let Some(n) = transfer(s, a, addr, len, f.rax == 20)? else {
+                let Some(n) = transfer(s, a, addr, len, f.rax == 20,false)? else {
                     if done > 0 {
                         s.parked.pop();
                         break;
@@ -698,7 +700,28 @@ pub(in super::super) fn call(
             crate::disk::mkdir_mode(&local, mode as u16 & 0o777 & !p.lx.umask).map_err(errno)?;
             0
         }
-        41 => return Err(-97),
+        44|45 if d & !(0x4000|0x40)==0 && f.r8==0 && f.r9==0 => {
+            if !matches!(p.get(fd(a)?).map_err(errno)?,Object::Channel(_)){return Err(-88)}
+            return transfer(s,a,b,c,f.rax==44,d&0x40!=0)
+        }
+        46|47=>{
+            if c & !(0x40000000|0x4000|0x40)!=0{return Err(-95)}
+            if !matches!(p.get(fd(a)?).map_err(errno)?,Object::Channel(_)){return Err(-88)}
+            let send=f.rax==46;
+            let (ptr,len)=super::super::local_names::message_span(b,send,|p,buf|r.copy_in(p,buf).map_err(errno),|p,buf|r.copy_out(p,buf).map_err(errno))?;
+            if len==0{return Ok(Some(0))}
+            return transfer(s,a,ptr,len,send,c&0x40!=0)
+        }
+        41|42|43|49|50|55|288 => {
+            let blocking_accept = matches!(f.rax,43|288) &&
+                matches!(p.get(fd(a)?),Ok(Object::Channel(ep)) if !ep.nonblocking.get());
+            let result=local::call(s,f);
+            if blocking_accept && result==Err(-11) {
+                park(s,fd(a)?,signals::READABLE);
+                return Ok(None);
+            }
+            return result.map(Some)
+        }
         291 => {
             if a & !0x80000 != 0 { return Err(-22) }
             let fd = p.add(Object::Epoll(Default::default())).map_err(errno)? - 1;

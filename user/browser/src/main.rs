@@ -9,6 +9,7 @@ use yarix_sdk::{
 yarix_sdk::entry!(main);
 
 mod manual;
+mod netsurf;
 mod page;
 
 use page::Page;

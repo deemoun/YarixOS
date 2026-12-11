@@ -24,11 +24,12 @@ pub struct Device {
     irq: u8,
 }
 static BLOCK: Once<Device> = Once::new();
+static SHARE: Once<Device> = Once::new();
 static NET: Once<Device> = Once::new();
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 impl Device {
     pub fn bdf(&self)->u32{self.f.bdf()}
-    pub fn probe(f: Function, net: bool) {
+    pub fn probe(f: Function, kind: &str) {
         let mut regs = [None; 4];
         let mut cfg = None;
         let mut mult = 0;
@@ -78,7 +79,7 @@ impl Device {
             mult,
             irq,
         };
-        let _ = if net { NET.set(dev) } else { BLOCK.set(dev) };
+        let _ = match kind { "virtio-net" => NET.set(dev), "virtio-9p" => SHARE.set(dev), _ => BLOCK.set(dev) };
     }
     fn select(&self, r: Region, off: u32, width: u8) {
         assert!(
@@ -160,6 +161,7 @@ impl Device {
         self.set(self.common, 20, 1, 15);
     }
 }
+pub fn share() -> Option<&'static Device> { SHARE.get() }
 pub fn block() -> Option<&'static Device> {
     BLOCK.get()
 }
@@ -171,7 +173,7 @@ extern "sysv64" fn pci_interrupt() {
     super::ac97::irq();
     super::uhci::irq();
     super::ahci::irq();
-    for d in [block(), net()].into_iter().flatten() {
+    for d in [block(), net(), share()].into_iter().flatten() {
         if d.get(d.isr, 0, 1) != 0 {
             INTERRUPTS.fetch_add(1, Ordering::Relaxed);
         }
@@ -227,13 +229,16 @@ impl Queue {
         }
     }
     pub fn wait(&mut self) -> bool {
+        self.wait_used().is_some()
+    }
+    pub fn wait_used(&mut self) -> Option<u32> {
         let start = super::tasks::nested_ticks();
         loop {
-            if let Some((id, _)) = self.pop() {
-                return id == 0;
+            if let Some((id, len)) = self.pop() {
+                return (id == 0).then_some(len);
             }
             if super::tasks::nested_ticks().wrapping_sub(start) > 200 {
-                return false;
+                return None;
             }
             // SAFETY: IRQ gates preserve the kernel context; IF is cleared before inspecting the ring.
             unsafe {

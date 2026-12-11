@@ -12,6 +12,7 @@ impl crate::object::KernelObject for EventFd {
     fn signals(&self) -> Option<&crate::object::SignalState> { Some(&self.ready) }
 }
 mod process;
+pub(super) mod local;
 pub(super) use process::exec;
 
 use crate::{
@@ -161,7 +162,7 @@ pub(super) fn convert(e: Error) -> i64 {
     }
 }
 pub fn call(n: u64, a: [u64; 6]) -> i64 {
-    if n == 198 { return -97; } // No standalone Linux socket domains yet.
+    if matches!(n,198|200|201|202|203|209|242) { return local::call(n,a).map(|v|v as i64).unwrap_or_else(|e|e); }
     let result = dispatch(n, a);
     if crate::bootargs::has("linux-trace") {
         crate::warn!(
@@ -265,7 +266,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
         drop(descriptors);
         p.close_handle(h)
     };
-    let transfer = |write: bool, fd: u64, ptr: u64, len: u64| -> KResult<u64> {
+    let transfer = |write: bool, fd: u64, ptr: u64, len: u64, dontwait: bool| -> KResult<u64> {
         let h = if write && state.tty_duplex.lock().contains(&fd) {
             state.tty_io.lock()[1]
         } else { handle(fd)? };
@@ -317,7 +318,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 }
                 r => r,
             };
-            if result != Err(Error::SHOULD_WAIT) || state.nonblock.lock().contains(&fd) {
+            if result != Err(Error::SHOULD_WAIT) || dontwait || state.nonblock.lock().contains(&fd) {
                 return result;
             }
             let e = p.handle(h)?;
@@ -666,9 +667,18 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 _ => Err(Error::UNSUPPORTED),
             }
         }
-        206 | 207 if a[3] & !0x4000 == 0 && a[4] == 0 && a[5] == 0 => {
+        211 | 212 => {
+            let send = n == 211;
+            if a[2] & !(0x40000000 | 0x4000 | 0x40) != 0 { return Err(Error::UNSUPPORTED) }
             p.get::<crate::object::channel::Channel>(handle(a[0])?, 0)?;
-            transfer(n == 206, a[0], a[1], a[2])
+            let (ptr,len)=local::names::message_span(a[1] as usize,send,
+                |p,b|copy_from_user(b,p).map_err(convert),|p,b|copy_to_user(p,b).map_err(convert))
+                .map_err(|e|if e == -14 {Error::FAULT} else {Error::UNSUPPORTED})?;
+            if len==0 { Ok(0) } else { transfer(send,a[0],ptr as u64,len as u64,a[2]&0x40!=0) }
+        }
+        206 | 207 if a[3] & !(0x4000|0x40) == 0 && a[4] == 0 && a[5] == 0 => {
+            p.get::<crate::object::channel::Channel>(handle(a[0])?, 0)?;
+            transfer(n == 206, a[0], a[1], a[2],a[3]&0x40!=0)
         }
         19 => {
             if a[1] & !(1 | 2048 | 0x80000) != 0 { return Err(Error::INVALID) }
@@ -1017,7 +1027,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             close_fd(a[0])?;
             Ok(0)
         }
-        63 | 64 => transfer(n == 64, a[0], a[1], a[2]),
+        63 | 64 => transfer(n == 64, a[0], a[1], a[2],false),
         66 => {
             if a[2] > 1024 {
                 return Err(Error::INVALID);
@@ -1034,7 +1044,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     true,
                     a[0],
                     u64::from_le_bytes(v[..8].try_into().unwrap()),
-                    len,
+                    len, false,
                 )?;
                 total += bytes;
                 if bytes < len {

@@ -516,6 +516,15 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             timer.set(b as u64);
             0
         }
+        sys::LOCAL_CONNECT => {
+            let name=bytes(a,b,107)?;
+            let (pid,listener)=s.local_names.get(&name,|e|e.signals()&signals::PEER_CLOSED==0).map_err(|_|err::NOT_FOUND)?;
+            let(client,peer)=Endpoint::pair();
+            *client.local.borrow_mut()=Some(super::channel::Local::Connected(pid));
+            *peer.local.borrow_mut()=Some(super::channel::Local::Connected((current.pid-5) as u64));
+            listener.send(Vec::new(),vec![Object::Channel(peer)])?;
+            p.add(Object::Channel(client))?
+        }
         sys::SERVICE_REGISTER | sys::SERVICE_CONNECT => {
             let name = bytes(a, b, abi::limits::SERVICE_NAME_MAX)?;
             if name != b"compositor" {
@@ -1390,7 +1399,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             let id = s.next_pid;
             let child = if linux {
-                let env = b"MALLOC_ARENA_MAX=1\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0PATH=/linux/bin\0SHELL=/linux/bin/sh\0TERM=xterm-256color\0HOME=/data/home";
+                let env = b"MALLOC_ARENA_MAX=1\0DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0PATH=/linux/bin\0SHELL=/linux/bin/sh\0TERM=xterm-256color\0HOME=/data/home";
                 linux::prepare(root, data)?.thread(s.image, id, &args, moved, env)?
             } else {
                 thread(s.image, id, Some(data), &args, moved)

@@ -58,6 +58,11 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             crate::drivers::virtio::sound::set_volume(a[1] as u8);
             Ok(0)
         }
+        sys::LOCAL_CONNECT => {
+            let name=copy_vec_from_user(usize_arg(a[0]),usize_arg(a[1]),107)?;
+            let p=proc::current();
+            add(&p,super::linux::local::native_connect(&name,p.pid())?,CHANNEL_RIGHTS)
+        }
         sys::NOP => Ok(0),
         sys::HARDWARE_WATCH | sys::LOG_WATCH => {
             use crate::drivers::inventory::Watch;

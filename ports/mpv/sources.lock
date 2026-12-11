@@ -1,0 +1,11 @@
+2ca92437affb62c2b559b4419ea4785c70d023590500e8a52e95ea3ab4554683 mpv.tar.gz https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.39.0
+733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1 ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+2f1e624e09d72a8c9db70f910f7560e764a1c126dae42acc5b3bcef836a7aec6 placebo.tgz https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v6.338.2
+10159a4a58ba95fe9389c3c97fe7de9a543622aa0dcc12dd9356d755e9a94cb4 fast_float.tgz https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v6.1.1
+7161da645dbd33fd4ea61eec08e0d77389a640010acbf4afc00234f84df9b314 vk.tgz https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.3.275
+c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251 libass.tgz https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4
+e7358ea86fe10fb9261931af6f010d4358dac64f7074420ca9bc94aae2bdd542 harfbuzz.tgz https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/10.0.1
+bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103 freetype.tgz https://codeload.github.com/freetype/freetype/tar.gz/refs/tags/VER-2-13-3
+5a1d187a33daa58fcee2ad77f0eb9d136dd6fa4096239199ba31e850d397e8a8 fribidi.tgz https://codeload.github.com/fribidi/fribidi/tar.gz/refs/tags/v1.0.16
+3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b pkgconf.tar.xz https://distfiles.ariadne.space/pkgconf/pkgconf-2.3.0.tar.xz
+3640ef596523393100df31ba790bc5fe732215e9711a66b673a21c4eb39bc8f1 meson.tgz https://codeload.github.com/mesonbuild/meson/tar.gz/refs/tags/1.7.2

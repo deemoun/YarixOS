@@ -1,0 +1,3 @@
+The example video uses the CC0 Flower footage distributed by MDN.
+Source: https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4
+The YarixOS test version repeats the footage and adds a generated 523 Hz tone.

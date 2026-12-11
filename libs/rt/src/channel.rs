@@ -20,6 +20,14 @@ impl Channel {
         Self::stream_pair(false)
     }
 
+    /// Connect to a guest-local abstract stream socket. The kernel identifies
+    /// the calling process to the listening peer.
+    pub fn connect_local(name: &[u8]) -> Result<Self> {
+        let raw = sys::local_connect(name)?;
+        // SAFETY: LOCAL_CONNECT creates a new handle owned by this process.
+        Ok(Self(unsafe { Handle::from_raw(raw) }))
+    }
+
     pub(crate) fn stream_pair(terminal: bool) -> Result<(Channel, Channel)> {
         let flags = if terminal {
             vibe_abi::CHANNEL_TERMINAL

@@ -80,6 +80,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::CHANNEL_READ => "channel_read",
         sys::SERVICE_REGISTER => "service_register",
         sys::SERVICE_CONNECT => "service_connect",
+        sys::LOCAL_CONNECT => "local_connect",
         sys::FUTEX_WAIT => "futex_wait",
         sys::FUTEX_WAKE => "futex_wake",
         sys::TIMER_CREATE => "timer_create",

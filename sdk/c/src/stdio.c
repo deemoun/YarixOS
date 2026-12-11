@@ -70,6 +70,16 @@ void setbuf(FILE *f, char *storage) {
     f->line_buffered = 0;
     f->tty_checked = 1;
 }
+int setvbuf(FILE *f, char *storage, int mode, size_t size) {
+    if (mode != _IONBF && mode != _IOLBF && mode != _IOFBF) return -1;
+    if (mode != _IONBF && storage && size < BUFSIZ) return -1;
+    if (f->pending || f->end) return -1;
+    f->caller_buffer = mode == _IONBF ? NULL : (unsigned char *)storage;
+    f->unbuffered = mode == _IONBF;
+    f->line_buffered = mode == _IOLBF;
+    f->tty_checked = 1;
+    return 0;
+}
 int fileno(FILE *f) { return f->fd; }
 int feof(FILE *f) { return f->eof; }
 int ferror(FILE *f) { return f->error; }

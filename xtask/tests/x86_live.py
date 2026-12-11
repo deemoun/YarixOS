@@ -153,6 +153,10 @@ with tempfile.TemporaryDirectory() as tmp:
                          "-device", "virtio-blk-pci,drive=userdata,disable-legacy=on"])
             print(f"Persistent /data: {data}", flush=True)
         if options.interactive:
+            folder = root / "Shared"
+            if folder.is_dir():
+                args.extend(["-fsdev", f"local,id=shared,path={str(folder).replace(',', ',,')},security_model=none,readonly=on",
+                             "-device", "virtio-9p-pci,disable-legacy=on,fsdev=shared,mount_tag=shared"])
             backend = os.environ.get("YARIX_AUDIO_DRIVER", "coreaudio" if sys.platform == "darwin" else "pa")
             if backend != "off":
                 args.extend(["-audiodev", f"{backend},id=sound", "-device", "AC97,audiodev=sound"])

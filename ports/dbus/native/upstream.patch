@@ -1,0 +1,220 @@
+--- a/dbus/dbus-sysdeps-unix.c
++++ b/dbus/dbus-sysdeps-unix.c
+@@ -25,6 +25,9 @@
+  */
+ 
+ #include <config.h>
++#ifdef __YARIXOS__
++#include <yarix/local.h>
++#endif
+ 
+ #include "dbus-internals.h"
+ #include "dbus-sysdeps.h"
+@@ -958,6 +961,20 @@
+                            dbus_bool_t     abstract,
+                            DBusError      *error)
+ {
++#ifdef __YARIXOS__
++    DBusSocket fd = DBUS_SOCKET_INIT;
++    if (!abstract) {
++        dbus_set_error_const(error, DBUS_ERROR_NOT_SUPPORTED, "Use an abstract guest socket");
++        return fd;
++    }
++    fd.fd = yarix_local_connect(path, strlen(path));
++    if (fd.fd < 0) {
++        dbus_set_error(error, DBUS_ERROR_NO_SERVER, "Cannot connect to guest socket %s (errno %d)", path, errno);
++    } else if (!_dbus_set_fd_nonblocking(fd.fd, error)) {
++        _dbus_close_socket(&fd, NULL);
++    }
++    return fd;
++#else
+   DBusSocket fd = DBUS_SOCKET_INIT;
+   size_t path_len;
+   struct sockaddr_un addr;
+@@ -1036,6 +1053,7 @@
+     }
+ 
+   return fd;
++#endif
+ }
+ 
+ /**
+@@ -1917,11 +1935,15 @@
+   if (bytes_written < 0 && errno == EINVAL)
+ #endif
+     {
++#ifdef __YARIXOS__
++      bytes_written = write(server_fd, buf, 1);
++#else
+       bytes_written = send (server_fd, buf, 1, 0
+ #if HAVE_DECL_MSG_NOSIGNAL
+                             |MSG_NOSIGNAL
+ #endif
+                             );
++#endif
+     }
+ 
+   if (bytes_written < 0 && errno == EINTR)
+@@ -2210,6 +2232,10 @@
+                                 DBusCredentials *credentials,
+                                 DBusError       *error)
+ {
++#ifdef __YARIXOS__
++  dbus_set_error_const(error, DBUS_ERROR_NOT_SUPPORTED, "Peer servers are unavailable");
++  return FALSE;
++#else
+   struct msghdr msg;
+   struct iovec iov;
+   char buf;
+@@ -2545,6 +2571,7 @@
+     }
+ 
+   return TRUE;
++#endif
+ }
+ 
+ /**
+@@ -3640,7 +3667,12 @@
+ void
+ _dbus_exit (int code)
+ {
++#ifdef __YARIXOS__
++  extern void yarix_exit(int) __attribute__((noreturn));
++  yarix_exit(code);
++#else
+   _exit (code);
++#endif
+ }
+ 
+ /**
+@@ -3669,7 +3701,11 @@
+ void
+ _dbus_disable_sigpipe (void)
+ {
++#ifdef __YARIXOS__
++  /* Guest channel writes return EPIPE directly. */
++#else
+   signal (SIGPIPE, SIG_IGN);
++#endif
+ }
+ 
+ /**
+@@ -4671,6 +4707,10 @@
+                               DBusString  *address,
+                               DBusError   *error)
+ {
++#ifdef __YARIXOS__
++  *supported = TRUE;
++  return _dbus_string_append(address, DBUS_SESSION_BUS_CONNECT_ADDRESS);
++#else
+ #ifdef DBUS_ENABLE_LAUNCHD
+   *supported = TRUE;
+   return _dbus_lookup_session_address_launchd (supported, address, error);
+@@ -4688,6 +4728,7 @@
+    * autolaunch: global default; see init_session_address in
+    * dbus/dbus-bus.c. */
+   return TRUE;
++#endif
+ #endif
+ }
+ 
+@@ -4849,6 +4890,9 @@
+ dbus_bool_t
+ _dbus_socket_can_pass_unix_fd (DBusSocket fd)
+ {
++#ifdef __YARIXOS__
++  return FALSE;
++#else
+ #ifdef SCM_RIGHTS
+   union {
+     struct sockaddr sa;
+@@ -4868,6 +4912,7 @@
+ #else
+   return FALSE;
+ 
++#endif
+ #endif
+ }
+ 
+@@ -5056,6 +5101,10 @@
+                                   DBusString *address,
+                                   DBusError  *error)
+ {
++#ifdef __YARIXOS__
++  dbus_set_error_const(error, DBUS_ERROR_NOT_SUPPORTED, "Socket address discovery unavailable");
++  return FALSE;
++#else
+   union {
+       struct sockaddr sa;
+       struct sockaddr_storage storage;
+@@ -5146,6 +5195,7 @@
+                   "Failed to read address from socket: %s",
+                   _dbus_strerror (errno));
+   return FALSE;
++#endif
+ }
+ 
+ int
+--- a/dbus/dbus-transport.c
++++ b/dbus/dbus-transport.c
+@@ -349,6 +349,9 @@
+                                     DBusTransport   **transport_p,
+                                     DBusError        *error);
+ } open_funcs[] = {
++#ifdef __YARIXOS__
++  { _dbus_transport_open_unix_socket }
++#else
+   { _dbus_transport_open_socket },
+   { _dbus_transport_open_unix_socket },
+ #ifndef _WIN32
+@@ -358,6 +361,7 @@
+   { _dbus_transport_open_autolaunch }
+ #ifdef DBUS_ENABLE_EMBEDDED_TESTS
+   , { _dbus_transport_open_debug_pipe }
++#endif
+ #endif
+ };
+ 
+--- a/dbus/dbus-server.c
++++ b/dbus/dbus-server.c
+@@ -559,6 +559,10 @@
+ dbus_server_listen (const char     *address,
+                     DBusError      *error)
+ {
++#ifdef __YARIXOS__
++  dbus_set_error_const(error, DBUS_ERROR_NOT_SUPPORTED, "Only client connections to the guest session bus are supported");
++  return NULL;
++#else
+   DBusServer *server;
+   DBusAddressEntry **entries;
+   int len, i;
+@@ -691,6 +695,7 @@
+       _DBUS_ASSERT_ERROR_IS_CLEAR (error);
+       return server;
+     }
++#endif
+ }
+ 
+ /**
+--- a/dbus/dbus-string.c
++++ b/dbus/dbus-string.c
+@@ -1125,7 +1125,7 @@
+       goto out;
+     }
+   
+-  vsprintf ((char*) (real->str + (real->len - len)),
++  vsnprintf ((char*) (real->str + (real->len - len)), len + 1,
+             format, args_copy);
+   ret = TRUE;
+ 
+--- a/dbus/dbus-sysdeps-pthread.c
++++ b/dbus/dbus-sysdeps-pthread.c
+@@ -272,7 +272,7 @@
+ {
+ #ifdef HAVE_MONOTONIC_CLOCK
+   struct timespec dummy;
+-  if (clock_getres (CLOCK_MONOTONIC, &dummy) == 0)
++  if (clock_gettime (CLOCK_MONOTONIC, &dummy) == 0)
+     have_monotonic_clock = TRUE;
+ #endif
+ }

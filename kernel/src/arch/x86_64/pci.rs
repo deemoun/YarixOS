@@ -108,6 +108,7 @@ pub fn discover() {
                 let kind = match (id as u16, (id >> 16) as u16, class) {
                     (0x1af4, 0x1000 | 0x1041, _) => "virtio-net",
                     (0x1af4, 0x1001 | 0x1042, _) => "virtio-blk",
+                    (0x1af4, 0x1009 | 0x1049, _) => "virtio-9p",
                     (0x8086,0x2415,_) => "Intel AC97 audio",
                     (_, _, 0x010601) => "AHCI",
                     (_, _, 0x0c0330) => "xHCI",
@@ -118,7 +119,7 @@ pub fn discover() {
                     super::ahci::probe(Function(bus, slot, f));
                 }
                 if kind.starts_with("virtio-") {
-                    super::virtio::Device::probe(Function(bus, slot, f), kind == "virtio-net");
+                    super::virtio::Device::probe(Function(bus, slot, f), kind);
                 }
                 let mut record = vibe_abi::hardware::Device {
                     category: vibe_abi::hardware::PCI,

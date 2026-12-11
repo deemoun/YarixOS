@@ -101,7 +101,14 @@ impl Node {
         }
     }
     pub fn entries(self, skip: usize) -> impl Iterator<Item = DirEntry> {
-        self.children().skip(skip).map(|node| {
+        let shared = (self.path.is_empty() && crate::shared::root().is_some()).then(|| {
+            let mut entry = DirEntry::empty();
+            entry.kind = fs::KIND_DIR;
+            entry.name[..6].copy_from_slice(b"shared");
+            entry.name_len = 6;
+            entry
+        });
+        self.children().map(|node| {
             let st = node.stat();
             let name = node.path.rsplit('/').next().unwrap().as_bytes();
             let mut entry = DirEntry::empty();
@@ -110,7 +117,7 @@ impl Node {
             entry.name[..name.len()].copy_from_slice(name);
             entry.name_len = name.len() as _;
             entry
-        })
+        }).chain(shared).skip(skip)
     }
 }
 

@@ -83,7 +83,10 @@ struct Frame {
     rsp: u64,
     ss: u64,
 }
+#[path="../../local_stream.rs"]
+mod local_names;
 struct Scheduler {
+    local_names: local_names::Registry<channel::Endpoint>,
     compositor: Option<channel::Endpoint>,
     updater: Option<alloc::rc::Weak<core::cell::Cell<Option<i64>>>>,
     queue: RunQueue,
@@ -261,6 +264,7 @@ pub fn boot(image: usize) -> ! {
     unsafe {
         *CPU.0.get() = Some(Scheduler {
             compositor: None,
+            local_names: local_names::Registry::new(),
             updater: None,
             queue,
             current: first,
@@ -513,6 +517,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             crate::console::output(b"Boot base system: modules disabled\n");
         }
         crate::disk::mount();
+        crate::shared::mount();
         let mut handles = alloc::vec![Object::Console, Object::Input];
         if !crate::platform::base_system()
             && (crate::ps2::active() || crate::uhci::keyboard())

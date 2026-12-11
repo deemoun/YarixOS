@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None):
     if arch == "aarch64":
         image = root / "target/vibeos/release"
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
@@ -34,6 +34,8 @@ def guest_session(arch, bios=False, seed=None):
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
                 "-device", "virtio-keyboard-device", "-device", "virtio-gpu-device",
                 "-device", "virtio-blk-device,drive=data"]
+        if mouse:
+            args.extend(["-device", "virtio-mouse-device"])
     else:
         args = ["qemu-system-x86_64", "-cpu", "qemu64,+rdrand", "-machine", "q35", "-boot", "d",
                 "-cdrom", root / "target/x86-native/YarixOS-x86_64.iso",
@@ -53,6 +55,14 @@ def guest_session(arch, bios=False, seed=None):
                 shutil.copyfile(variables, nvram)
                 args.extend(["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                              "-drive", f"if=pflash,format=raw,file={nvram}"])
+        if shared is not None:
+            device = "virtio-9p-device" if arch == "aarch64" else "virtio-9p-pci,disable-legacy=on"
+            args.extend(["-fsdev", f"local,id=shared,path={shared},security_model=none,readonly=on",
+                         "-device", f"{device},fsdev=shared,mount_tag=shared"])
+        if audio is not None:
+            device = "virtio-sound-pci" if arch == "aarch64" else "AC97"
+            args.extend(["-audiodev", f"wav,id=sound,path={audio},out.frequency=48000",
+                         "-device", f"{device},audiodev=sound"])
         monitor, peer = socket.socketpair()
         with monitor, peer, subprocess.Popen(args + [
                 "-m", "512", "-display", "none", "-nic", "none", "-serial", "stdio",

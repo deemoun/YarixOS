@@ -473,7 +473,9 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 167;
+    pub const COUNT: u64 = 168;
+    /// Connect a guest-local abstract stream socket. Returns a native channel handle.
+    pub const LOCAL_CONNECT: u64 = 167;
     /// Returns desktop UTC offset in minutes plus 720, so westward offsets are valid syscall successes.
     pub const CLOCK_TIMEZONE: u64 = 166;
     /// Publish minutes east of UTC with the writable desktop display handle.

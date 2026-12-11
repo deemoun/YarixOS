@@ -261,6 +261,10 @@ pub fn channel_read(
     ))
 }
 
+pub fn local_connect(name: &[u8]) -> Result<u32> {
+    ret(raw(sys::LOCAL_CONNECT,name.as_ptr() as u64,name.len() as u64,0,0,0,0)).map(|v|v as u32)
+}
+
 pub fn service_register(name: &str) -> Result<u32> {
     service_register_with(name, 0)
 }

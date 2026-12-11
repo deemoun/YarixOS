@@ -252,6 +252,7 @@ pub fn add_shared_tools(
     for (name, script, args) in [
         ("xxd", "sdk/c/cc", &["ports/xxd/xxd.c", "-o"][..]),
         ("links-render", "ports/links/build.sh", &[][..]),
+        ("netsurf-dom", "ports/netsurf/install.sh", &[][..]),
         ("dosbox", "ports/dosbox-pure/build-session.sh", &[][..]),
         ("dosbox-check", "ports/dosbox-pure/build-guest-check.sh", &[][..]),
     ] {
@@ -356,6 +357,50 @@ pub fn image_path(root: &Path, release: bool) -> PathBuf {
 pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,Vec<u8>)>) -> Result<(),String> {
     let (_, apps) = files.iter_mut().find(|(name, _)| name == "etc/apps.conf").ok_or("missing desktop launcher configuration")?;
     apps.extend_from_slice(b"Linux Shell, terminal, /bin/terminal /bin/linuxrun /linux/bin/busybox sh -i\n");
+    let machine: u16 = match arch {
+        "aarch64" => 183,
+        "x86_64" => 62,
+        _ => return Err(format!("unsupported guest architecture {arch}")),
+    };
+    let dbus = root.join("ports/dbus/packages").join(arch);
+    for name in [
+        "dbus-daemon", "dbus-send", "qt-dbus-echo", "desktop-services", "libapparmor.so.1", "libaudit.so.1",
+        "libcap-ng.so.0", "libcap.so.2", "libdbus-1.so.3", "libexpat.so.1", "libgcrypt.so.20",
+        "libgpg-error.so.0", "liblz4.so.1", "liblzma.so.5", "libpcre2-8.so.0",
+        "libselinux.so.1", "libsystemd.so.0", "libzstd.so.1",
+    ] {
+        let path = dbus.join(format!("{name}.gz"));
+        let compressed = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let elf = vibe_flate::gzip::decompress(&compressed, if name == "desktop-services" { 32 << 20 } else { 8 << 20 }).map_err(|e| format!("{name}: {e:?}"))?;
+        let dest = match name {
+            "qt-dbus-echo" => "examples/dbus",
+            "desktop-services" => "bin",
+            "dbus-daemon" | "dbus-send" => "linux/bin",
+            lib if lib.starts_with("lib") => "linux/lib",
+            _ => return Err(format!("unknown D-Bus package {name}")),
+        };
+        if !elf.starts_with(b"\x7fELF") || elf.get(18..20) != Some(&machine.to_le_bytes()) {
+            return Err(format!("invalid {arch} ELF for {name}"));
+        }
+        files.push((format!("{dest}/{name}"), elf));
+    }
+    let player_package = root.join("ports/mpv/packages").join(format!("player-{arch}.gz"));
+    let packed = std::fs::read(&player_package)
+        .map_err(|e| format!("reading {}: {e}", player_package.display()))?;
+    let player = vibe_flate::gzip::decompress(&packed, 32 << 20)
+        .map_err(|e| format!("unpacking {arch} Player: {e:?}"))?;
+    if !player.starts_with(b"\x7fELF") || player.get(18..20) != Some(&machine.to_le_bytes()) {
+        return Err(format!("invalid {arch} Player executable"));
+    }
+    files.push(("bin/player".into(), player));
+    let package = root.join(format!("ports/gemini/packages/gemini-{arch}.gz"));
+    let compressed = std::fs::read(&package).map_err(|e| format!("reading {}: {e}", package.display()))?;
+    let gemini = vibe_flate::gzip::decompress(&compressed, 48 << 20)
+        .map_err(|e| format!("unpacking Gemini Commander for {arch}: {e:?}"))?;
+    if !gemini.starts_with(b"\x7fELF") || gemini.get(18..20) != Some(&machine.to_le_bytes()) {
+        return Err(format!("invalid Gemini Commander executable for {arch}"));
+    }
+    files.push(("Applications/GeminiCommander.app/bin/gemini-commander".into(), gemini));
     let clock = root.join("ports/linux-qt/packages").join(format!("QtClock-{arch}.tar.gz"));
     if clock.is_file() {
         files.push(("examples/linux/QtClock.tar.gz".into(), std::fs::read(clock).map_err(|e| e.to_string())?));

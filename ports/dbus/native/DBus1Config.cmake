@@ -1,0 +1,10 @@
+get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(DBus1_LIBRARY "${_root}/lib/libdbus-1.a")
+set(DBus1_INCLUDE_DIR "${_root}/include")
+set(DBus1_VERSION "1.16.2")
+if(NOT TARGET dbus-1)
+    add_library(dbus-1 STATIC IMPORTED)
+    set_target_properties(dbus-1 PROPERTIES IMPORTED_LOCATION "${DBus1_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${DBus1_INCLUDE_DIR}")
+endif()
+set(DBus1_FOUND TRUE)

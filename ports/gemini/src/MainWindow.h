@@ -1,0 +1,35 @@
+#ifndef MAINWINDOW_H
+#define MAINWINDOW_H
+
+#include <QMainWindow>
+#include <QTableView>
+
+class Panel;
+QT_BEGIN_NAMESPACE
+class QSplitter;
+class QLineEdit;
+QT_END_NAMESPACE
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow();
+
+private:
+    void setupUi();
+    bool eventFilter(QObject *obj, QEvent *event) override;
+    int nPanel = 0;
+    const int numPanels = 2;
+    QVector<Panel*> panels;
+    QSplitter *mainSplitter;
+    bool copying = false;
+    void closeEvent(QCloseEvent *event) override;
+    void copyFile();
+    void renameFile();
+    int numberForWidget(QTableView* widget);
+};
+
+#endif // MAINWINDOW_H

@@ -17,9 +17,11 @@ YarixWindow *yarix_window_open(const char *title, uint32_t width, uint32_t heigh
 int yarix_screen_size(int32_t *width, int32_t *height);
 /* Poll this owned fd for readability, then drain yarix_window_event. Close it with close(). */
 int yarix_window_event_fd(const YarixWindow *window);
+/* Request borderless fullscreen, or restore windowed mode. Returns 0 on success. */
+int yarix_window_set_fullscreen(YarixWindow *window, int on);
 void yarix_window_close(YarixWindow *window);
 /* 1 = event, 0 = no pending event, -1 = error. wait != 0 blocks until an event.
-   Resize: x/y = dimensions. Focus: a = focused. Button: a = left/right/middle/
+   Resize: x/y = dimensions, a = fullscreen. Focus: a = focused. Button: a = left/right/middle/
    back/forward (0..4), b = pressed. Scroll: a/b = pixel deltas. Key: a = Unicode
    or Qt special-key code, b = release/press/repeat (0..2), text = Unicode or 0.
    Modifier bits: Shift=1, Ctrl=2, Alt=4, Logo=8, AltGr=16, CapsLock=32. */

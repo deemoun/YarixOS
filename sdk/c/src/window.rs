@@ -54,6 +54,20 @@ unsafe extern "C" fn yarix_window_close(surface: *mut Surface) {
     }
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn yarix_window_set_fullscreen(surface: Option<&mut Surface>, on: i32) -> i32 {
+    let Some(s) = surface else { return -1 };
+    let request = vibe_proto::Request::SetFullscreen {
+        window: s.window.id(),
+        on: on != 0,
+    };
+    if s.connection.send(&request).is_ok() {
+        0
+    } else {
+        -1
+    }
+}
+
 fn key_code(key: Key) -> i32 {
     let special = match key {
         Key::Char(c) => return c as i32,
@@ -97,6 +111,10 @@ impl Surface {
                 e.kind = 1;
                 e.x = size.w;
                 e.y = size.h;
+                e.a = self
+                    .window
+                    .states()
+                    .has(vibe_proto::WindowStates::FULLSCREEN) as i32;
                 return Ok(Some(e));
             }
             let Some(event) = self.connection.poll()? else {
@@ -227,20 +245,30 @@ unsafe extern "C" fn yarix_window_event_fd(surface: *const Surface) -> i32 {
     super::finish((|| {
         // SAFETY: caller retains the live window on its owning thread during this call.
         let surface = unsafe { surface.as_ref() }.ok_or(22)?;
-        let handle = surface.connection.as_handle().duplicate(vibe_abi::rights::SAME)
+        let handle = surface
+            .connection
+            .as_handle()
+            .duplicate(vibe_abi::rights::SAME)
             .map_err(super::errno)?;
         let file = super::description(handle, true, false)?;
         let mut table = super::TABLE.lock();
         let fd = super::vacant(&*table)?;
-        table[fd] = Some(super::Slot { file, cloexec: true });
+        table[fd] = Some(super::Slot {
+            file,
+            cloexec: true,
+        });
         Ok(fd as i64)
     })()) as i32
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_screen_size(width: *mut i32, height: *mut i32) -> i32 {
-    if width.is_null() || height.is_null() { return -1; }
-    let Ok(conn) = Connection::connect("Qt", None) else { return -1 };
+    if width.is_null() || height.is_null() {
+        return -1;
+    }
+    let Ok(conn) = Connection::connect("Qt", None) else {
+        return -1;
+    };
     // SAFETY: caller provides two writable integer outputs for this call.
     unsafe {
         width.write(conn.screen.w);

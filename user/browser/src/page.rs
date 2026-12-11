@@ -11,7 +11,7 @@ use vibe_gfx::{Color, Filter};
 use vibe_gfx::{Point, Rect, TextStyle, draw_text, measure};
 use vibe_html::{
     encoding,
-    tokenizer::{Sink, Tag, Tokenizer},
+    tokenizer::{Sink, Tag},
     url::{self, Url},
 };
 use vibe_rt::fs::path;
@@ -554,9 +554,7 @@ pub fn render(doc: vibe_webclient::Document, t: Theme, width:i32) -> Result<Page
     let mut html = String::new();
     decoder.push(&doc.body, &mut html);
     decoder.finish(&mut html);
-    let mut tokens = Tokenizer::new();
-    tokens.feed(&html, &mut p);
-    tokens.finish(&mut p);
+    crate::netsurf::parse(&html, &mut p)?;
     p.flush();
     p.page.templates = p.sheet.templates;
     p.page.links.retain(|a| a.end > a.start);

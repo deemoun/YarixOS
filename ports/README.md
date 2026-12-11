@@ -78,3 +78,5 @@ The build needs Clang and LLVM libc++ headers. Set `YARIX_LIBCXX_HEADERS` if
 they are outside the default SDK location. The vendored DOSBox Pure source
 archive comes from Codeberg revision `34362414999c5cf55e1481d93c3332d460df539d`
 with SHA-256 `04a2259a841531c2b8b8712bafc795da369005d960a90d12396f9fe8a3634c93`.
+
+**Player** embeds libmpv with native window and audio output on ARM64 and x86-64. The guest ships a local MP4 example. See [the player port](mpv/README.md) for its source build, controls and guest tests.

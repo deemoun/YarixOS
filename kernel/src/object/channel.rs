@@ -217,7 +217,9 @@ struct Pair {
 }
 
 /// One endpoint of a channel.
+pub enum Local { New(Arc<Channel>), Bound(Vec<u8>), Connected(u64) }
 pub struct Channel {
+    pub local: SpinLock<Option<Local>>,
     koid: u64,
     pair: Arc<Pair>,
     side: usize,
@@ -257,6 +259,7 @@ impl Channel {
         (
             Arc::new(Channel {
                 koid: new_koid(),
+                local: SpinLock::new(None),
                 pair: pair.clone(),
                 side: 0,
                 refs: AtomicU64::new(0),
@@ -264,6 +267,7 @@ impl Channel {
             }),
             Arc::new(Channel {
                 koid: new_koid(),
+                local: SpinLock::new(None),
                 pair,
                 side: 1,
                 refs: AtomicU64::new(0),
