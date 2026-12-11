@@ -60,7 +60,7 @@ def verify(arch):
                 # The fresh default editor is 700 pixels wide and centered.
                 left = (width - 700) // 2
                 top = next(y for y in range(height)
-                           if base[3*(y*width+left+8):3*(y*width+left+9)] == bytes([239])*3)
+                           if base[3*(y*width+left+8):3*(y*width+left+9)] in (bytes([239])*3, bytes.fromhex("192836")))
 
                 def move(dx, dy):
                     while dx or dy:

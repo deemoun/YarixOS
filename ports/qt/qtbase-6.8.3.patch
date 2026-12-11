@@ -593,3 +593,17 @@
      case SH_TabBar_PreferNoArrows:
      case SH_ScrollBar_LeftClickAbsolutePosition:
      case SH_SpinBox_AnimateButton:
+--- a/src/widgets/dialogs/qfiledialog.cpp
++++ b/src/widgets/dialogs/qfiledialog.cpp
+@@ -2988,6 +2988,11 @@
+     QList<QUrl> initialBookmarks;
+     initialBookmarks << QUrl("file:"_L1)
+                      << QUrl::fromLocalFile(QDir::homePath());
++#ifdef __YARIXOS__
++    const QString shared = QStringLiteral("/shared");
++    if (QFileInfo(shared).isDir())
++        initialBookmarks << QUrl::fromLocalFile(shared);
++#endif
+     qFileDialogUi->sidebar->setModelAndUrls(model, initialBookmarks);
+     QObjectPrivate::connect(qFileDialogUi->sidebar, &QSidebar::goToUrl,
+                             this, &QFileDialogPrivate::goToUrl);

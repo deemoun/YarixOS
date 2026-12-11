@@ -130,6 +130,7 @@ fn get_subscribes_and_set_applies_validates_and_broadcasts() {
     assert_eq!(
         r.eng.settings(),
         Settings {
+            classic: false,
             dark: true,
             layout: "fr".into(),
             tz_minutes: -330,

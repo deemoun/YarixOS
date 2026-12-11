@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512):
     if arch == "aarch64":
         image = root / "target/vibeos/release"
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
@@ -65,7 +65,7 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
                          "-device", f"{device},audiodev=sound"])
         monitor, peer = socket.socketpair()
         with monitor, peer, subprocess.Popen(args + [
-                "-m", "512", "-display", "none", "-nic", "none", "-serial", "stdio",
+                "-m", str(memory), "-display", "none", "-nic", "none", "-serial", "stdio",
                 "-chardev", f"socket,id=mon,fd={peer.fileno()}", "-mon", "chardev=mon,mode=readline",
                 "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(),),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
@@ -77,7 +77,9 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
 
 
 def run(arch, bios=False):
-    with guest_session(arch, bios) as (guest, monitor, tmp):
+    # The Debian Qt bundle includes ICU and maps large segments during startup.
+    memory = 768 if arch == "x86_64" else 512
+    with guest_session(arch, bios, memory=memory) as (guest, monitor, tmp):
         guest.stdin.write(b"cd /data; tar -xf /examples/linux/QtClock.tar.gz && echo package-ready\r")
         guest.stdin.flush()
         wait_for(guest, b"\npackage-ready")

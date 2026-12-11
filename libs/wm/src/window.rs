@@ -335,18 +335,24 @@ impl Window {
         let bg = if focused { look.title_bg } else { look.title_bg_idle };
         let full = Rect::new(0, 0, size.w, size.h);
         c.fill_rounded_rect(full, Radii::top(r), bg);
+        if look.ui.classic {
+            let end = if focused { Color::hex(0x7296be) } else { Color::hex(0xbab8b2) };
+            for x in 0..size.w {
+                c.fill_rect(Rect::new(x, 0, 1, size.h), bg.lerp(end, (x * 255 / size.w) as u8));
+            }
+        }
         let px = |v: i32| look.px(v);
         let l = look.line;
         if d.border > 0 {
             // The frame hairline: a rounded outline taller than the bar, clipped to it.
             c.stroke_rounded_rect(Rect::new(0, 0, size.w, size.h + 2 * d.radius + 2 * l), Radii::all(r), l as f32, look.border);
         }
-        c.fill_rect(Rect::new(d.border, size.h - l, size.w - 2 * d.border, l), if focused { icon.app_accent(look.dark) } else { look.title_sep });
+        c.fill_rect(Rect::new(d.border, size.h - l, size.w - 2 * d.border, l), if focused && !look.ui.classic { icon.app_accent(look.dark) } else { look.title_sep });
         let colors = &look.ui.colors;
         // App badge: the app icon on a soft accent tile.
         let bs = px(24);
         let badge = Rect::new(px(12), (size.h - bs) / 2, bs, bs);
-        let badge_fg = icon.app_accent(look.dark);
+        let badge_fg = if look.ui.classic { Color::WHITE } else { icon.app_accent(look.dark) };
         let badge_bg = badge_fg.fade(if focused { 42 } else { 24 });
         c.fill_rounded_rect(badge, look.pxf(7.0), badge_bg);
         icons.draw_centered(&mut c, icon, badge, px(16), badge_fg);
@@ -363,7 +369,12 @@ impl Window {
             let hot = hover == Some(*ctl);
             let down = pressed == Some(*ctl);
             let mut ic = if focused { colors.text_dim } else { look.title_fg_idle };
-            if hot || down {
+            if look.ui.classic {
+                let face = rect.inset(look.px(3), look.px(3));
+                c.fill_rect(face, colors.control);
+                look.ui.bevel(&mut c, face, down);
+                ic = Color::BLACK;
+            } else if hot || down {
                 let fill = match (ctl, down) {
                     (Ctl::Close, false) => colors.danger,
                     (Ctl::Close, true) => colors.danger_hover,

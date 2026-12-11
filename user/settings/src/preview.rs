@@ -18,6 +18,7 @@ pub struct TileState {
 pub fn draw(
     c: &mut Canvas<'_>,
     dark: bool,
+    classic: bool,
     look: &Palette,
     host: &Palette,
     st: TileState,
@@ -33,7 +34,7 @@ pub fn draw(
     }
     let radius = pxf(10.0);
     c.intersect_clip(r);
-    vibe_ui::wallpaper::draw(c, r, dark);
+    if classic { c.fill_rect(r, Color::hex(0x3a6ea5)); } else { vibe_ui::wallpaper::draw(c, r, dark); }
     let (w, h) = (r.w, r.h);
     // A window behind, then the front window.
     let back = Rect::new(
@@ -50,6 +51,9 @@ pub fn draw(
         h * 52 / 100,
     );
     window(c, front, look, true, k);
+    if classic {
+        c.fill_rect(Rect::new(front.x, front.y, front.w, px(8)), look.accent);
+    }
     // The floating panel.
     let ph = (h / 9).max(px(8));
     let panel = Rect::new(r.x + px(6), r.bottom() - ph - px(5), w - px(12), ph);

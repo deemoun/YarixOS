@@ -6,7 +6,8 @@ extern "C" {
 #endif
 typedef struct YarixWindow YarixWindow;
 enum YarixEventKind { YARIX_RESIZE=1, YARIX_FRAME, YARIX_CLOSE, YARIX_FOCUS,
-    YARIX_MOTION, YARIX_BUTTON, YARIX_SCROLL, YARIX_KEY, YARIX_LEAVE };
+    YARIX_MOTION, YARIX_BUTTON, YARIX_SCROLL, YARIX_KEY, YARIX_LEAVE, YARIX_THEME };
+enum YarixTheme { YARIX_LIGHT, YARIX_DARK, YARIX_CLASSIC };
 typedef struct {
     uint32_t kind;
     int32_t x, y, a, b;
@@ -14,6 +15,8 @@ typedef struct {
 } YarixEvent;
 /* Call from one UI thread. title must be a NUL-terminated UTF-8 string. */
 YarixWindow *yarix_window_open(const char *title, uint32_t width, uint32_t height);
+/* Subscribe to the current appearance and updates. YARIX_THEME.a is a YarixTheme. */
+int yarix_window_watch_theme(YarixWindow *window);
 int yarix_screen_size(int32_t *width, int32_t *height);
 /* Poll this owned fd for readability, then drain yarix_window_event. Close it with close(). */
 int yarix_window_event_fd(const YarixWindow *window);

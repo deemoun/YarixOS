@@ -649,6 +649,8 @@ impl core::fmt::Display for Resolution {
 pub struct Settings {
     /// Dark theme.
     pub dark: bool,
+    /// Classic desktop appearance.
+    pub classic: bool,
     /// Keyboard layout: short lower-case name (`"us"`, `"fr"`), ≤ [`MAX_LAYOUT_NAME`] bytes.
     pub layout: String,
     /// Local time = UTC + this many minutes.
@@ -674,6 +676,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             dark: true,
+            classic: false,
             layout: String::from("us"),
             tz_minutes: 0,
             reduce_motion: false,
@@ -690,7 +693,8 @@ impl Settings {
     /// Applies one change (no validation: the compositor validates).
     pub fn apply(&mut self, s: &Setting) {
         match s {
-            Setting::Dark(v) => self.dark = *v,
+            Setting::Dark(v) => { self.dark = *v; self.classic = false; }
+            Setting::Classic => { self.dark = false; self.classic = true; }
             Setting::Layout(v) => self.layout = v.clone(),
             Setting::TzMinutes(v) => self.tz_minutes = *v,
             Setting::ReduceMotion(v) => self.reduce_motion = *v,
@@ -713,6 +717,8 @@ impl Settings {
 /// One desktop setting and its new value ([`Request::SetSetting`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Setting {
+    /// Select the classic desktop.
+    Classic,
     /// Dark (`true`) or light theme.
     Dark(bool),
     /// Keyboard layout by short name (`"us"`, `"fr"`; unknown names are rejected).
@@ -902,6 +908,8 @@ pub enum Request {
     /// Like [`Request::GetSettings`] for every field (UI scale, resolution, ...): answered by
     /// [`Event::FullSettings`], and every later change is sent as another `FullSettings`.
     GetFullSettings,
+    /// Subscribe to settings including Classic appearance.
+    GetAppearanceSettings,
     /// Re-read desktop shortcut records after Files changes them.
     RefreshDesktop,
     /// Offer an absolute guest path after a pointer drop.
@@ -1304,6 +1312,7 @@ impl Key {
 impl Setting {
     fn encode(&self, w: &mut W<'_>) -> Result<(), EncodeError> {
         match self {
+            Setting::Classic => w.u8(8),
             Setting::Dark(v) => {
                 w.u8(0);
                 w.bool(*v);
@@ -1340,6 +1349,7 @@ impl Setting {
 
     fn decode(r: &mut R<'_>) -> Result<Setting, DecodeError> {
         Ok(match r.u8()? {
+            8 => Setting::Classic,
             0 => Setting::Dark(r.bool()?),
             1 => Setting::Layout(r.str(MAX_LAYOUT_NAME)?),
             2 => Setting::TzMinutes(r.i32()?),
@@ -1482,6 +1492,7 @@ impl Request {
             }
             Request::DropFile { path } => { w.u8(21); w.str(path, 4096)?; }
             Request::RefreshDesktop => w.u8(20),
+            Request::GetAppearanceSettings => w.u8(25),
             Request::GetFullSettings => w.u8(18),
             Request::SetSize { window, width, height } => {
                 w.u8(19);
@@ -1580,6 +1591,7 @@ impl Request {
             15 => Request::GetClipboard,
             16 => Request::GetSettings,
             17 => Request::SetSetting { setting: Setting::decode(&mut r)? },
+            25 => Request::GetAppearanceSettings,
             18 => Request::GetFullSettings,
             21 => Request::DropFile { path: r.str(4096)? },
             20 => Request::RefreshDesktop,
@@ -1714,7 +1726,7 @@ impl Event {
                 w.bool(settings.clock_24h);
             }
             Event::FullSettings { settings } => {
-                w.u8(17);
+                w.u8(if settings.classic { 20 } else { 17 });
                 w.bool(settings.dark);
                 w.str(&settings.layout, MAX_LAYOUT_NAME)?;
                 w.i32(settings.tz_minutes);
@@ -1787,8 +1799,9 @@ impl Event {
                     ..Settings::default()
                 },
             },
-            17 => Event::FullSettings {
+            17 | 20 => Event::FullSettings {
                 settings: Settings {
+                    classic: bytes[0] == 20,
                     dark: r.bool()?,
                     layout: r.str(MAX_LAYOUT_NAME)?,
                     tz_minutes: r.i32()?,

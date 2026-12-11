@@ -41,6 +41,7 @@ Guest init starts and supervises `/bin/desktop-services` on the session bus. Lin
 | --- | --- |
 | `org.freedesktop.FileManager1` | `ShowItems` reveals each local file in Files. `ShowFolders` opens each local directory. Each URI opens a separate window. |
 | `org.freedesktop.portal.OpenURI` | `OpenURI` accepts HTTP and HTTPS, launches the guest opener and sends the caller a request-scoped `Response`. The response reports whether the opener succeeded. Page loading happens separately in Browser. |
+| `org.freedesktop.portal.FileChooser` | `OpenFile` and `SaveFile` use a Qt picker with Home, Shared, and the last visited folder. The response carries selected file URIs. |
 | `org.freedesktop.Notifications` | Plain-text summaries and bodies, buttons, expiry, replacement and explicit close. `GetCapabilities` reports actions and body support. |
 
 For example, from Linux Shell:
@@ -51,4 +52,9 @@ dbus-send --session --print-reply --dest=org.freedesktop.FileManager1 /org/freed
 
 The desktop test uses stock Linux dbus-send to reach the native services. A Qt client creates and closes a notification, sends a loopback URL through the portal and checks the request path and response.
 
-The transport supports abstract Unix streams, polling and kernel-supplied peer credentials. Descriptor transfer and portal OpenFile remain unsupported. The broker disables descriptor negotiation. Service activation, filesystem-backed Unix sockets, a system bus and independent user sessions also remain outside the current implementation.
+The transport supports abstract Unix streams, polling and kernel-supplied peer credentials. Descriptor transfer and the descriptor-based `org.freedesktop.portal.OpenURI.OpenFile` remain unsupported. The broker disables descriptor negotiation. Service activation, filesystem-backed Unix sockets, a system bus and independent user sessions also remain outside the current implementation.
+
+Run the desktop app compatibility checks against both rebuilt guest images with
+`python3 xtask/tests/app_compat.py`. The checks exercise the opener, the
+session bus and picker, an unmodified Linux Qt window, live appearance
+changes, FeatherPad editing and menus, and Gemini Commander file operations.

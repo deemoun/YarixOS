@@ -580,7 +580,7 @@ impl Engine {
         self.launcher.query.clear();
         self.launcher.sel = 0;
         self.launcher.hover = None;
-        self.launcher.place(self.panel.rect, self.look.s);
+        self.launcher.place(self.panel.rect, self.look.s, self.look.ui.classic);
         self.launcher.filter(&self.apps);
         let dur = self.anim_dur(L_ANIM_MS);
         self.launcher.anim = if dur > 0 { Some((self.now, true)) } else { None };

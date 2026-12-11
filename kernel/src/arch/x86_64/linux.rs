@@ -305,8 +305,10 @@ fn mmap(p: &mut ProcessState, root: &Root, hint: usize, size: usize, prot: usize
     let end = mapping_end(base, size)?;
     if base < MAP_BASE || end > MAP_BASE + (1 << 32) || size > 128 << 20 { return Err(-12); }
     let count = (end - base) / 4096;
-    // The frame allocator also backs B-tree nodes and page tables.
-    if count.saturating_mul(2) + 1536 > memory::available() { return Err(-12); }
+    // Each new leaf needs one frame. B-tree nodes amortize their storage
+    // across entries and the page tables cover 512 leaves per leaf table.
+    // Keep headroom for metadata and for the rest of the kernel.
+    if count + count.div_ceil(4) + 1536 > memory::available() { return Err(-12); }
     for va in (base..end).step_by(4096) {
         if root.mapped(va) && !(fixed && p.lx.maps.contains(&va)) { return Err(-12); }
     }

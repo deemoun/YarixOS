@@ -58,11 +58,19 @@ impl Button {
     }
 
     pub fn paint(&self, p: &mut Painter<'_, '_>, r: Rect, s: State) {
-        let (bg, fg) = self.colors(p.t, s);
+        let (mut bg, fg) = self.colors(p.t, s);
+        let raised = p.t.classic && (self.style != ButtonStyle::Flat || self.text.is_empty());
+        if raised && self.style == ButtonStyle::Flat {
+            let colors = &p.t.colors;
+            bg = if s.pressed { colors.control_pressed } else {
+                hover_mix(colors.control, colors.control_hover, s.hover)
+            };
+        }
         let rad = p.t.radius;
         if bg.0 != 0 {
             p.c.fill_rounded_rect(r, rad, bg);
         }
+        if raised { p.t.bevel(p.c, r, s.pressed); }
         let isz = p.t.icon_size;
         if self.text.is_empty() {
             if let Some(i) = self.icon {

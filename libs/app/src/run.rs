@@ -187,7 +187,7 @@ where
         i.window = win.id();
     }
     let mut ui = Ui::new(
-        crate::theme(fonts, conn.dark).for_app(opts.icon).scaled(k),
+        (if conn.settings.as_ref().is_some_and(|s| s.classic) { vibe_ui::Theme::classic(fonts) } else { crate::theme(fonts, conn.dark) }).for_app(opts.icon).scaled(k),
         win.configured_size(),
     );
     let mut app = build(&mut ui, &cx);
@@ -321,6 +321,10 @@ impl<M: Clone + 'static> Looper<M> {
                 PEvent::Settings { settings } | PEvent::FullSettings { settings } => {
                     // A new scale: re-theme now; the compositor's Configure with the window's
                     // new pixel size follows and resizes the buffer.
+                    if settings.classic != ui.theme().classic && let Ok(f) = crate::fonts() {
+                        let t = if settings.classic { vibe_ui::Theme::classic(f) } else { crate::theme(f, settings.dark) };
+                        ui.set_theme(t.for_app(self.app_icon).scaled(ui.scale()));
+                    }
                     let k = self.conn.scale;
                     if k != ui.scale() {
                         ui.set_scale(k);

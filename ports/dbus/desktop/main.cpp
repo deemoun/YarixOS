@@ -1,5 +1,9 @@
 #include <QApplication>
 #include <QDBusConnection>
+#include <QDBusAbstractAdaptor>
+#include <QDir>
+#include <QFileDialog>
+#include <QSettings>
 #include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
@@ -56,11 +60,11 @@ class Request : public QObject, protected QDBusContext {
 public:
     QString owner, path;
     explicit Request(QObject *parent) : QObject(parent) {}
-    void finish(uint status) {
+    void finish(uint status, const QVariantMap &results = {}) {
         if (path.isEmpty()) return;
         auto bus = QDBusConnection::sessionBus();
         auto signal = QDBusMessage::createTargetedSignal(owner, path, requestInterface, "Response");
-        signal << status << QVariantMap{};
+        signal << status << results;
         bus.send(signal);
         dispose();
     }
@@ -86,18 +90,13 @@ class Portal : public QObject, protected QDBusContext {
     quint64 serial = 0;
 public:
     uint version() const { return 1; }
-public slots:
-    QDBusObjectPath OpenURI(const QString &, const QString &uri, const QVariantMap &options) {
-        QUrl url(uri, QUrl::StrictMode);
-        if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https")) {
-            sendErrorReply(QDBusError::NotSupported, "Supported URI schemes are http and https");
-            return {};
-        }
+
+    Request *request(const QVariantMap &options) {
         QString token = options.value("handle_token", QString("yarix%1").arg(++serial)).toString();
         static const QRegularExpression valid("^[A-Za-z0-9_]{1,255}$");
-        if (!valid.match(token).hasMatch() || options.value("ask").toBool() || options.value("writable").toBool()) {
+        if (!valid.match(token).hasMatch()) {
             sendErrorReply(QDBusError::InvalidArgs, "Unsupported option or invalid handle token");
-            return {};
+            return nullptr;
         }
         auto req = new Request(this);
         req->owner = message().service();
@@ -105,8 +104,24 @@ public slots:
         if (!connection().registerObject(req->path, req, QDBusConnection::ExportAllSlots)) {
             delete req;
             sendErrorReply(QDBusError::Failed, "Request path already in use");
+            return nullptr;
+        }
+        return req;
+    }
+
+public slots:
+    QDBusObjectPath OpenURI(const QString &, const QString &uri, const QVariantMap &options) {
+        QUrl url(uri, QUrl::StrictMode);
+        if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https")) {
+            sendErrorReply(QDBusError::NotSupported, "Supported URI schemes are http and https");
             return {};
         }
+        if (options.value("ask").toBool() || options.value("writable").toBool()) {
+            sendErrorReply(QDBusError::InvalidArgs, "Unsupported option");
+            return {};
+        }
+        auto req = request(options);
+        if (!req) return {};
         QTimer::singleShot(0, req, [req,url] {
             if (req->path.isEmpty()) return;
             auto child = new QProcess(req);
@@ -119,6 +134,69 @@ public slots:
             child->start("/bin/open", {"--", QString::fromLatin1(url.toEncoded())});
         });
         return QDBusObjectPath(req->path);
+    }
+};
+
+class FileChooser final : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.FileChooser")
+    Q_PROPERTY(uint version READ version CONSTANT)
+    Portal *portal;
+
+    QDBusObjectPath choose(const QString &title, const QVariantMap &options, bool save) {
+        auto request = portal->request(options);
+        if (!request) return {};
+        QTimer::singleShot(0, request, [request, title, options, save] {
+            if (request->path.isEmpty()) return;
+            auto dialog = new QFileDialog;
+            QObject::connect(request, &QObject::destroyed, dialog, &QObject::deleteLater);
+            dialog->setOption(QFileDialog::DontUseNativeDialog);
+            dialog->setWindowTitle(title.isEmpty() ? (save ? "Save File" : "Open File") : title);
+            dialog->setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
+            dialog->setFileMode(save ? QFileDialog::AnyFile :
+                options.value("directory").toBool() ? QFileDialog::Directory :
+                options.value("multiple").toBool() ? QFileDialog::ExistingFiles : QFileDialog::ExistingFile);
+            QSettings preferences("/data/home/.config/yarix-file-dialog.ini", QSettings::IniFormat);
+            const QString home = "/data/home";
+            QString folder = QString::fromUtf8(options.value("current_folder").toByteArray().split('\0').value(0));
+            if (!folder.startsWith('/') || !QFileInfo(folder).isDir())
+                folder = preferences.value("lastFolder", home).toString();
+            if (!QFileInfo(folder).isDir()) folder = home;
+            dialog->setDirectory(folder);
+            QStringList places{home};
+            if (QFileInfo("/shared").isDir()) places.append("/shared");
+            if (!places.contains(folder)) places.append(folder);
+            QList<QUrl> locations;
+            for (const auto &place : places) locations.append(QUrl::fromLocalFile(place));
+            dialog->setSidebarUrls(locations);
+            if (save) {
+                const QString name = options.value("current_name").toString();
+                if (!name.contains('/') && !name.contains(QChar::Null)) dialog->selectFile(name);
+            }
+            QObject::connect(dialog, &QDialog::accepted, request, [request, dialog] {
+                QStringList uris;
+                for (const auto &url : dialog->selectedUrls())
+                    uris.append(QString::fromLatin1(url.toEncoded()));
+                QSettings settings("/data/home/.config/yarix-file-dialog.ini", QSettings::IniFormat);
+                settings.setValue("lastFolder", dialog->directory().absolutePath());
+                request->finish(0, {{"uris", uris}});
+            });
+            QObject::connect(dialog, &QDialog::rejected, request, [request] { request->finish(1); });
+            dialog->open();
+        });
+        return QDBusObjectPath(request->path);
+    }
+
+public:
+    explicit FileChooser(Portal *parent) : QDBusAbstractAdaptor(parent), portal(parent) {}
+    uint version() const { return 1; }
+
+public slots:
+    QDBusObjectPath OpenFile(const QString &, const QString &title, const QVariantMap &options) {
+        return choose(title, options, false);
+    }
+    QDBusObjectPath SaveFile(const QString &, const QString &title, const QVariantMap &options) {
+        return choose(title, options, true);
     }
 };
 
@@ -195,11 +273,12 @@ int main(int argc,char **argv) {
     app.setQuitOnLastWindowClosed(false);
     FileManager files;
     Portal portal;
+    new FileChooser(&portal);
     Notifications notifications;
     auto bus=QDBusConnection::sessionBus();
     auto flags=QDBusConnection::ExportAllSlots|QDBusConnection::ExportAllProperties|QDBusConnection::ExportAllSignals;
     if (!bus.registerObject("/org/freedesktop/FileManager1",&files,flags) ||
-        !bus.registerObject(desktopPath,&portal,flags) ||
+        !bus.registerObject(desktopPath,&portal,flags | QDBusConnection::ExportAdaptors) ||
         !bus.registerObject("/org/freedesktop/Notifications",&notifications,flags) ||
         !bus.registerService("org.freedesktop.FileManager1") ||
         !bus.registerService("org.freedesktop.portal.Desktop") ||

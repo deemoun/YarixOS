@@ -27,7 +27,8 @@ Svg, PrintSupport and DBus, and Hunspell 1.6 or later. Its CMake build supports
 compositor. Keyboard, pointer, focus and redraw events use a pollable native
 descriptor. The platform draws menus, nested popups and tooltips over their
 owning window. Qt sizes menus to the available content area and scrolls long
-lists. This port runs as a native YarixOS executable.
+lists. This port runs as a native YarixOS executable. Qt windows follow the
+compositor appearance live, including Classic menus and beveled controls.
 
 Once the Qt Base, SVG and Hunspell builds are staged, run
 `ports/featherpad/build.sh aarch64` or `ports/featherpad/build.sh x86_64`.

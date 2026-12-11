@@ -291,6 +291,15 @@ impl Engine {
     /// notch is typically 48 px), delivered to the window under the pointer.
     pub fn pointer_scroll(&mut self, now: u64, dx: i32, dy: i32) {
         self.now = self.now.max(now);
+        if self.launcher.open && self.launcher.classic && self.launcher.rect.contains(self.pointer) {
+            if dy != 0 {
+                self.launcher.hover = None;
+                let steps = dy / 48;
+                self.launcher.nav(0, if steps == 0 { dy.signum() } else { steps });
+                self.dirty_launcher();
+            }
+            return;
+        }
         let target = match self.grab {
             Grab::Client { win } => Some(win),
             Grab::None => match self.hit(self.pointer) {
@@ -960,6 +969,7 @@ impl Engine {
     }
 
     fn launcher_key(&mut self, ev: &KeyEvent) {
+        if self.launcher.classic { self.launcher.hover = None; }
         match ev.key {
             Key::Escape => self.close_launcher(),
             Key::Enter => {

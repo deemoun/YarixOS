@@ -206,8 +206,8 @@ impl Engine {
     pub fn new(cfg: Config, fonts: Fonts) -> Engine {
         let screen = Size::new(cfg.screen.w.clamp(64, vibe_gfx::MAX_DIM), cfg.screen.h.clamp(64, vibe_gfx::MAX_DIM));
         let scale = Scale::new(vibe_proto::clamp_scale(res_of(screen), cfg.scale)).unwrap_or(Scale::ONE);
-        let look = Look::new(fonts, cfg.dark, scale);
-        let corner_r = look.radius - look.line;
+        let look = Look::appearance(fonts, cfg.dark, cfg.classic, scale);
+        let corner_r = (look.radius - look.line).max(0);
         let mut kbd = Keyboard::new(cfg.layout);
         kbd.repeat_delay = cfg.repeat_delay_ms;
         kbd.repeat_interval = cfg.repeat_interval_ms;
@@ -227,7 +227,7 @@ impl Engine {
             desktop_items: Vec::new(),
             desktop_tiles: Vec::new(),
             last_desktop_click: None,
-            wallpaper: wallpaper(screen, cfg.dark),
+            wallpaper: desktop_background(screen, &look),
             corner: corner_mask(corner_r),
             corner_r,
             cursors: CursorSet::new(cursor_px(cfg.cursor_size, scale)),
@@ -259,7 +259,7 @@ impl Engine {
             status: Status::default(),
             wall_offset: None,
             clock_face: ClockFace::Uptime(0),
-            panel: Panel::new(screen, scale),
+            panel: Panel::new(screen, scale, cfg.classic),
             launcher: Launcher::new(),
             menu: Menu::new(),
             switcher: Switcher::new(),
@@ -274,7 +274,7 @@ impl Engine {
             actions: VecDeque::new(),
             stats: Stats::default(),
         };
-        e.launcher.place(e.panel.rect, scale);
+        e.launcher.place(e.panel.rect, scale, e.look.ui.classic);
         let apps = core::mem::take(&mut e.apps);
         e.launcher.filter(&apps);
         e.apps = apps;
@@ -311,8 +311,8 @@ impl Engine {
         if scale == old {
             return;
         }
-        self.look = Look::new(self.fonts, self.look.dark, scale);
-        self.corner_r = self.look.radius - self.look.line;
+        self.look = Look::appearance(self.fonts, self.look.dark, self.look.ui.classic, scale);
+        self.corner_r = (self.look.radius - self.look.line).max(0);
         self.corner = corner_mask(self.corner_r);
         self.glyphs = GlyphCache::new(glyph_budget(scale));
         self.icons = IconCache::new();
@@ -321,7 +321,7 @@ impl Engine {
         self.cursors = CursorSet::new(cursor_px(self.cursor_base, scale));
         self.cursor_changed = true;
         self.panel.place(self.screen, scale);
-        self.launcher.place(self.panel.rect, scale);
+        self.launcher.place(self.panel.rect, scale, self.look.ui.classic);
         self.launcher.dirty = true;
         self.menu.open = false;
         self.menu.dirty = true;
@@ -404,7 +404,7 @@ impl Engine {
             return;
         }
         self.screen = size;
-        self.wallpaper = wallpaper(size, self.look.dark);
+        self.wallpaper = desktop_background(size, &self.look);
         self.rebuild_desktop_tiles();
         let s = Scale::new(vibe_proto::clamp_scale(res_of(size), self.look.s.percent())).unwrap_or(Scale::ONE);
         if s != self.look.s {
@@ -412,7 +412,7 @@ impl Engine {
             self.set_scale(s);
         }
         self.panel.place(size, self.look.s);
-        self.launcher.place(self.panel.rect, self.look.s);
+        self.launcher.place(self.panel.rect, self.look.s, self.look.ui.classic);
         self.launcher.dirty = true;
         self.menu.open = false;
         self.switcher.open = false;
@@ -443,11 +443,21 @@ impl Engine {
 
     /// Switches between the light and dark theme (repaints everything and tells clients).
     pub fn set_dark(&mut self, dark: bool) {
-        if dark == self.look.dark {
+        self.set_appearance(dark, false);
+    }
+
+    fn set_appearance(&mut self, dark: bool, classic: bool) {
+        if dark == self.look.dark && classic == self.look.ui.classic {
             return;
         }
-        self.look = Look::new(self.fonts, dark, self.look.s);
-        self.wallpaper = wallpaper(self.screen, dark);
+        self.look = Look::appearance(self.fonts, dark, classic, self.look.s);
+        self.wallpaper = desktop_background(self.screen, &self.look);
+        self.panel.classic = classic;
+        self.panel.place(self.screen, self.look.s);
+        self.launcher.place(self.panel.rect, self.look.s, self.look.ui.classic);
+        self.relayout_panel();
+        self.corner_r = (self.look.radius - self.look.line).max(0);
+        self.corner = corner_mask(self.corner_r);
         self.rebuild_desktop_tiles();
         for w in &mut self.wins {
             w.title_dirty = true;
@@ -542,6 +552,7 @@ impl Engine {
     pub fn settings(&self) -> vibe_proto::Settings {
         vibe_proto::Settings {
             dark: self.look.dark,
+            classic: self.look.ui.classic,
             layout: String::from(self.kbd.layout().code()),
             tz_minutes: self.tz_minutes,
             reduce_motion: self.reduce_motion,
@@ -560,9 +571,14 @@ impl Engine {
         use vibe_proto::Setting;
         let changed = match &s {
             Setting::Dark(v) => {
-                let c = *v != self.look.dark;
+                let c = *v != self.look.dark || self.look.ui.classic;
                 self.set_dark(*v);
                 c
+            }
+            Setting::Classic => {
+                let changed = !self.look.ui.classic;
+                self.set_appearance(false, true);
+                changed
             }
             Setting::Layout(name) => {
                 let Some(l) = Layout::from_code(name) else { return false };
@@ -655,7 +671,8 @@ impl Engine {
     }
 
     /// Sends `settings` in the event the client subscribed with.
-    pub(crate) fn send_settings(&mut self, client: ClientId, settings: vibe_proto::Settings) {
+    pub(crate) fn send_settings(&mut self, client: ClientId, mut settings: vibe_proto::Settings) {
+        if !self.clients.iter().any(|c| c.id == client && c.settings_sub == 3) { settings.classic = false; }
         let full = self.clients.iter().any(|c| c.id == client && c.settings_sub >= 2);
         let ev = if full {
             Event::FullSettings { settings }
@@ -1042,5 +1059,15 @@ impl Engine {
                 self.protocol_error(client, vibe_proto::ErrorCode::Malformed, 0);
             }
         }
+    }
+}
+
+fn desktop_background(size: Size, look: &Look) -> Surface<'static> {
+    if look.ui.classic {
+        let mut surface = Surface::new(size.w, size.h);
+        surface.canvas().clear(vibe_gfx::Color::hex(0x3a6ea5));
+        surface
+    } else {
+        wallpaper(size, look.dark)
     }
 }

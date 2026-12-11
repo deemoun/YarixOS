@@ -120,6 +120,29 @@ impl Look {
         }
     }
 
+    pub fn appearance(fonts: Fonts, dark: bool, classic: bool, scale: Scale) -> Self {
+        let mut look = Self::new(fonts, dark, scale);
+        if classic {
+            look.ui = Theme::classic(fonts).scaled(scale);
+            let c = look.ui.colors;
+            look.radius = 0;
+            look.title_bg = c.accent;
+            look.title_bg_idle = Color::hex(0x777777);
+            look.title_fg = Color::WHITE;
+            look.title_fg_idle = Color::WHITE;
+            look.title_sep = c.border_strong;
+            look.border = c.border_strong;
+            look.panel_bg = c.chrome;
+            look.panel_border = Color::WHITE;
+            look.content_bg = c.bg;
+            look.popup_bg = c.bg;
+            look.shadow_focus = Color::TRANSPARENT;
+            look.shadow_idle = Color::TRANSPARENT;
+            look.panel_shadow = Color::TRANSPARENT;
+        }
+        look
+    }
+
     /// Logical units to pixels at the desktop's scale.
     #[inline]
     pub fn px(&self, v: i32) -> i32 {

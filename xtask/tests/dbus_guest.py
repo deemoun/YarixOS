@@ -6,7 +6,7 @@ from guest_serial import wait_for
 from linux_qt import guest_session
 
 def run(arch):
-    with guest_session(arch) as (guest, _, _):
+    with guest_session(arch) as (guest, monitor, _):
         def command(line):
             guest.stdin.write((line + "\r").encode())
             guest.stdin.flush()
@@ -46,6 +46,17 @@ def run(arch):
         wait_for(guest, b"portal response 0")
         command("ps")
         wait_for(guest, b" files", b" browser")
+        command("/examples/dbus/qt-dbus-echo --check-picker && echo picker-test-passed")
+        wait_for(guest, b"file picker requested")
+        time.sleep(.8)
+        monitor.sendall(b"sendkey esc 100\n")
+        wait_for(guest, b"portal response 1", b"\npicker-test-passed")
+        command("/examples/dbus/qt-dbus-echo --check-save && echo save-test-passed")
+        wait_for(guest, b"file picker requested")
+        time.sleep(.8)
+        monitor.sendall(b"sendkey ret 100\n")
+        wait_for(guest, b"portal response 0", b"\nsave-test-passed")
+        print(f"{arch}: FileChooser returned cancellation and a selected save URI")
         print(f"{arch}: notification round trip and successful OpenURI response")
         print(f"{arch}: desktop services reachable and Files accepted /data/home")
         print(f"{arch}: unmodified Linux dbus-send received the native QtDBus reply")

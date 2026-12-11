@@ -211,7 +211,7 @@ Images and stylesheets share ten requests and a four-second fetch deadline per p
 
 **Desktop**
 - A userspace compositor with shared-memory surfaces and damage tracking; windows that move,
-  resize, tile, maximise and minimise; light and dark themes; UI scaling from 100 % to 200 %.
+  resize, tile, maximise and minimise; Light, Dark and Classic UI in Settings → Appearance; UI scaling from 100 % to 200 %.
 - A 2D graphics library with a TrueType rasteriser, and a widget toolkit on top of it.
 - Apps: Terminal, Files, Editor, Calculator, System Monitor, Settings, About, a widget gallery.
 

@@ -5,7 +5,7 @@
 //!
 //! | key | values | default |
 //! |---|---|---|
-//! | `theme` | `light`, `dark` | `light` |
+//! | `theme` | `light`, `dark`, `classic` | `light` |
 //! | `keyboard` | `us`, `fr` (also `qwerty`, `azerty`) | `us` |
 //! | `timezone` | offset from UTC: `+01:00`, `-05:30` or minutes (`60`) | `+00:00` |
 //! | `reduce_motion` | `true`/`false` (`yes`/`no`, `on`/`off`, `1`/`0`) | `false` |
@@ -292,6 +292,7 @@ pub fn format_offset(minutes: i32) -> String {
 pub fn entry(s: &Setting) -> (&'static str, String) {
     let b = |v: bool| String::from(if v { "true" } else { "false" });
     match s {
+        Setting::Classic => (KEY_THEME, String::from("classic")),
         Setting::Dark(d) => (KEY_THEME, String::from(if *d { "dark" } else { "light" })),
         Setting::Layout(l) => (KEY_KEYBOARD, l.to_ascii_lowercase()),
         Setting::TzMinutes(m) => (KEY_TIMEZONE, format_offset(*m)),
@@ -315,8 +316,9 @@ pub fn apply_file(p: &Prefs, s: &mut Settings, warnings: &mut Vec<String>) {
     let mut bad = |k: &str, v: &str| warnings.push(format!("bad value '{}' for '{}'", v, k));
     if let Some(v) = p.get(KEY_THEME) {
         match v.to_ascii_lowercase().as_str() {
-            "dark" => s.dark = true,
-            "light" => s.dark = false,
+            "classic" => s.apply(&Setting::Classic),
+            "dark" => s.apply(&Setting::Dark(true)),
+            "light" => s.apply(&Setting::Dark(false)),
             _ => bad(KEY_THEME, v),
         }
     }
@@ -378,8 +380,10 @@ pub fn parse_resolution(v: &str) -> Option<Resolution> {
 /// Settings given on the kernel command line (`None`: not given).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
-    /// `theme=light|dark`.
+    /// `theme=light|dark|classic`.
     pub dark: Option<bool>,
+    /// Classic theme override.
+    pub classic: bool,
     /// `kbd=us|fr`.
     pub layout: Option<Layout>,
     /// `tz=<minutes>`: explicit zone (wins over the file).
@@ -415,8 +419,9 @@ impl Overrides {
                     None => warnings.push(format!("unknown keyboard layout '{}'", v)),
                 },
                 Some(("theme", v)) => match v {
-                    "dark" => o.dark = Some(true),
-                    "light" => o.dark = Some(false),
+                    "classic" => { o.classic = true; o.dark = Some(false); }
+                    "dark" => { o.classic = false; o.dark = Some(true); }
+                    "light" => { o.classic = false; o.dark = Some(false); }
                     _ => warnings.push(format!("unknown theme '{}'", v)),
                 },
                 Some(("tz", v)) => o.tz_minutes = tz(v, warnings, "tz").or(o.tz_minutes),
@@ -473,6 +478,7 @@ pub fn resolve(file: Option<&[u8]>, o: &Overrides) -> Resolved {
     apply_file(&prefs, &mut s, &mut warnings);
     if let Some(d) = o.dark {
         s.dark = d;
+        s.classic = o.classic;
     }
     if let Some(l) = o.layout {
         s.layout = l.code().to_string();

@@ -68,6 +68,15 @@ extern "C" fn yarix_window_set_fullscreen(surface: Option<&mut Surface>, on: i32
     }
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn yarix_window_watch_theme(surface: Option<&mut Surface>) -> i32 {
+    let Some(s) = surface else { return -1 };
+    match s.connection.send(&vibe_proto::Request::GetAppearanceSettings) {
+        Ok(_) => 0,
+        Err(_) => -1,
+    }
+}
+
 fn key_code(key: Key) -> i32 {
     let special = match key {
         Key::Char(c) => return c as i32,
@@ -174,6 +183,10 @@ impl Surface {
                     8
                 }
                 Event::PointerLeave { .. } => 9,
+                Event::FullSettings { settings } => {
+                    e.a = if settings.classic { 2 } else { settings.dark as i32 };
+                    10
+                }
                 _ => continue,
             };
             return Ok(Some(e));

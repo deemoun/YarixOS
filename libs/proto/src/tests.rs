@@ -85,7 +85,8 @@ fn events() -> Vec<Event> {
         Event::FullSettings { settings: Settings::default() },
         Event::FullSettings {
             settings: Settings {
-                dark: true,
+                dark: false,
+                classic: true,
                 layout: "fr".to_string(),
                 tz_minutes: -330,
                 reduce_motion: true,
@@ -307,6 +308,7 @@ fn settings_messages() {
         s,
         Settings {
             dark: true,
+            classic: false,
             layout: "fr".to_string(),
             tz_minutes: -300,
             reduce_motion: true,

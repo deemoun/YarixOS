@@ -239,8 +239,9 @@ impl Engine {
                 let settings = self.settings();
                 self.send_settings(client, settings);
             }
-            Request::GetFullSettings => {
-                self.clients[ci].settings_sub = 2;
+            Request::GetFullSettings | Request::GetAppearanceSettings => {
+                let level = if matches!(req, Request::GetAppearanceSettings) { 3 } else { 2 };
+                self.clients[ci].settings_sub = self.clients[ci].settings_sub.max(level);
                 let settings = self.settings();
                 self.send_settings(client, settings);
             }

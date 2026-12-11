@@ -1,6 +1,8 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
+#include <QPalette>
+#include <QVariant>
 #include <QSocketNotifier>
 #include <QWindow>
 #include <QtGui/private/qfreetypefontdatabase_p.h>
@@ -17,6 +19,59 @@
 
 namespace {
 using Events = QWindowSystemInterface;
+
+// QPA also serves plain QGuiApplication clients. Use the QApplication property
+// when present so the platform plugin has no link dependency on QtWidgets.
+void applyAppearance(int theme) {
+    static int current = -1;
+    if (current == theme) return;
+    static const QPalette original = QGuiApplication::palette();
+    static const QVariant sheet = qGuiApp->property("styleSheet");
+    const bool classic = theme == YARIX_CLASSIC;
+    const bool dark = theme == YARIX_DARK;
+    if (current == YARIX_CLASSIC && sheet.isValid())
+        qGuiApp->setProperty("styleSheet", sheet);
+    current = theme;
+    QPalette palette = original;
+    if (classic || dark) {
+        const QColor face(dark ? 0x192836 : 0xd4d0c8);
+        const QColor ink(dark ? 0xe5edf2 : 0x000000);
+        for (auto role : {QPalette::Window, QPalette::Button})
+            palette.setColor(role, face);
+        for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text}) {
+            palette.setColor(role, ink);
+            palette.setColor(QPalette::Disabled, role, QColor(dark ? 0x8999a6 : 0x707070));
+        }
+        palette.setColor(QPalette::Base, QColor(dark ? 0x101a24 : 0xffffff));
+        palette.setColor(QPalette::AlternateBase, face);
+        palette.setColor(QPalette::Highlight, QColor(dark ? 0x35afae : 0x0a246a));
+        palette.setColor(QPalette::HighlightedText, dark ? Qt::black : Qt::white);
+        palette.setColor(QPalette::Light, QColor(dark ? 0x435669 : 0xffffff));
+        palette.setColor(QPalette::Dark, QColor(dark ? 0x0b141c : 0x595959));
+        palette.setColor(QPalette::Mid, QColor(dark ? 0x354759 : 0x99978f));
+    }
+    QGuiApplication::setPalette(palette);
+    if (classic && sheet.isValid()) {
+        const auto rules = QStringLiteral(R"(
+            QMenuBar, QMenu, QToolBar, QStatusBar { background: #d4d0c8; color: black; }
+            QMenu { border: 1px outset white; padding: 2px; }
+            QMenuBar::item, QMenu::item { background: transparent; }
+            QMenuBar::item:selected, QMenu::item:selected { background: #0a246a; color: white; }
+            QMenu::item:disabled, QPushButton:disabled, QToolButton:disabled { color: #707070; }
+            QMenu::separator { height: 1px; background: #99978f; margin: 3px; }
+            QPushButton, QToolButton, QHeaderView::section {
+                background: #d4d0c8; color: black; border-radius: 0;
+                border: 1px solid white; border-right-color: #595959;
+                border-bottom-color: #595959; padding: 3px;
+            }
+            QPushButton:hover, QToolButton:hover { background: #e4e1da; }
+            QPushButton:pressed, QToolButton:pressed, QToolButton:checked {
+                background: #bab7af; border-color: #595959 white white #595959;
+            }
+        )");
+        qGuiApp->setProperty("styleSheet", QString(sheet.toString() + rules));
+    }
+}
 
 class Screen final : public QPlatformScreen {
 public:
@@ -63,6 +118,7 @@ public:
         QSize size = window()->size().expandedTo(QSize(1, 1));
         surface = yarix_window_open(window()->title().toUtf8().constData(), size.width(), size.height());
         if (!surface) { Events::handleCloseEvent(window()); return; }
+        yarix_window_watch_theme(surface);
         fd = yarix_window_event_fd(surface);
         if (fd < 0) { release(); Events::handleCloseEvent(window()); return; }
         notifier = std::make_unique<QSocketNotifier>(fd, QSocketNotifier::Read);
@@ -141,6 +197,7 @@ private:
             QPoint pos(e.x, e.y);
             QPoint global = pos + geometry().topLeft();
             switch (e.kind) {
+            case YARIX_THEME: applyAppearance(e.a); break;
             case YARIX_FRAME: present(); break;
             case YARIX_RESIZE: {
                 QRect rect(geometry().topLeft(), QSize(e.x, e.y));

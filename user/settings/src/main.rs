@@ -46,7 +46,7 @@ struct Section {
 
 const GROUPS: &[&str] = &["All settings", "Desktop", "System", "Applications"];
 const SECTIONS: &[Section] = &[
-    Section { name: "Appearance", icon: Icon::Sun, group: "Desktop", keywords: "theme dark light motion" },
+    Section { name: "Appearance", icon: Icon::Sun, group: "Desktop", keywords: "theme dark light classic motion" },
     Section { name: "Display", icon: Icon::Grid, group: "Desktop", keywords: "resolution scale monitor" },
     Section { name: "Network", icon: Icon::Network, group: "System", keywords: "ip dns gateway dhcp traffic" },
     Section { name: "Remote Login", icon: Icon::Terminal, group: "System", keywords: "ssh server keys" },
@@ -72,7 +72,7 @@ pub enum Msg {
     Settings(Settings),
     Visible(bool),
     Tick(u32),
-    Tile(bool, CanvasEvent),
+    Tile(usize, CanvasEvent),
     Motion(bool),
     Layout(usize),
     Typed,
@@ -105,8 +105,9 @@ struct SettingsApp {
     known: bool,
     light: Palette,
     dark: Palette,
-    hover: [bool; 2],
-    focus: [bool; 2],
+    classic: Palette,
+    hover: [bool; 3],
+    focus: [bool; 3],
     tick_gen: u32,
     ticking: bool,
     /// The resolution choices shown in the dropdown.
@@ -144,8 +145,9 @@ impl SettingsApp {
             known: false,
             light,
             dark,
-            hover: [false; 2],
-            focus: [false; 2],
+            classic: fonts.map_or(light, |f| Theme::classic(f).colors),
+            hover: [false; 3],
+            focus: [false; 3],
             tick_gen: 0,
             ticking: false,
             modes: alloc::vec::Vec::new(),
@@ -249,16 +251,14 @@ impl SettingsApp {
 
     fn redraw_tiles(&mut self, ui: &mut Ui<Msg>) {
         let host = ui.theme().colors;
-        for (k, dark) in [(0, false), (1, true)] {
-            let look = if dark { self.dark } else { self.light };
+        for (k, look) in [self.light, self.dark, self.classic].into_iter().enumerate() {
             let st = preview::TileState {
-                selected: self.settings.dark == dark,
+                selected: k == if self.settings.classic { 2 } else { self.settings.dark as usize },
                 hover: self.hover[k],
                 focused: self.focus[k],
             };
             ui.draw_canvas(self.ids.tiles[k], |d| {
-                let k = d.theme.scale;
-                preview::draw(&mut d.canvas, dark, &look, &host, st, k)
+                preview::draw(&mut d.canvas, k == 1, k == 2, &look, &host, st, d.theme.scale)
             });
         }
     }
@@ -269,8 +269,8 @@ impl SettingsApp {
         self.known = true;
         let old = core::mem::replace(&mut self.settings, s);
         let s = &self.settings;
-        if first || old.dark != s.dark {
-            ui.set_text(self.ids.theme_caption, theme_caption(s.dark));
+        if first || old.dark != s.dark || old.classic != s.classic {
+            ui.set_text(self.ids.theme_caption, theme_caption(s));
         }
         ui.set_checked(self.ids.motion, s.reduce_motion);
         ui.set_selected(self.ids.layout, Some(if s.layout == "fr" { 1 } else { 0 }));
@@ -385,8 +385,8 @@ impl SettingsApp {
         }
     }
 
-    fn tile_event(&mut self, ui: &mut Ui<Msg>, dark: bool, ev: CanvasEvent) {
-        let k = dark as usize;
+    fn tile_event(&mut self, ui: &mut Ui<Msg>, k: usize, ev: CanvasEvent) {
+        let select = |i| if i == 2 { Setting::Classic } else { Setting::Dark(i == 1) };
         match ev {
             CanvasEvent::Resized(_) => self.redraw_tiles(ui),
             CanvasEvent::PointerMove { .. } if !self.hover[k] => {
@@ -397,17 +397,17 @@ impl SettingsApp {
                 self.hover[k] = false;
                 self.redraw_tiles(ui);
             }
-            CanvasEvent::PointerUp { .. } => self.set(Setting::Dark(dark)),
+            CanvasEvent::PointerUp { .. } => self.set(select(k)),
             CanvasEvent::Focus(on) => {
                 self.focus[k] = on;
                 self.redraw_tiles(ui);
             }
             CanvasEvent::KeyDown { key, .. } => match key {
-                Key::Enter | Key::Char(' ') => self.set(Setting::Dark(dark)),
+                Key::Enter | Key::Char(' ') => self.set(select(k)),
                 Key::Left | Key::Right => {
-                    let other = self.ids.tiles[1 - k];
-                    ui.focus(other);
-                    self.set(Setting::Dark(!dark));
+                    let next = (k + if key == Key::Left { 2 } else { 1 }) % 3;
+                    ui.focus(self.ids.tiles[next]);
+                    self.set(select(next));
                 }
                 _ => {}
             },
@@ -465,8 +465,10 @@ impl SettingsApp {
 
 const PREFS: &str = "/data/etc/desktop.conf";
 
-fn theme_caption(dark: bool) -> &'static str {
-    if dark {
+fn theme_caption(s: &Settings) -> &'static str {
+    if s.classic {
+        "Blue desktop, gray controls and navy title bars."
+    } else if s.dark {
         "Graphite surfaces with cyan highlights."
     } else {
         "Pale steel surfaces with deep cyan highlights."

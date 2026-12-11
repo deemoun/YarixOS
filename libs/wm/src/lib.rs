@@ -220,6 +220,8 @@ pub struct Config {
     pub screen: Size,
     /// Start in the dark theme.
     pub dark: bool,
+    /// Start with classic desktop chrome.
+    pub classic: bool,
     /// Keyboard layout.
     pub layout: Layout,
     /// No animations.
@@ -258,6 +260,7 @@ impl Default for Config {
         Config {
             screen: Size::new(1280, 800),
             dark: false,
+            classic: false,
             layout: Layout::Us,
             reduce_motion: false,
             software_cursor: false,

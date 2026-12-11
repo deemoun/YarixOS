@@ -80,7 +80,7 @@ pub(crate) fn desktop_tile(item: &AppEntry, look: &Look, g: &mut GlyphCache, ico
     app_badge(&mut c, look, badge, accent);
     icons.draw_centered(&mut c, item.icon, badge, px(29), accent);
     let label = Rect::new(0,px(49),px(96),px(21));
-    text_centered(&mut c, g, &style(look, 13.0, palette.text), label, &item.name);
+    text_centered(&mut c, g, &style(look, 13.0, if look.ui.classic { Color::WHITE } else { palette.text }), label, &item.name);
     tile
 }
 
@@ -165,6 +165,7 @@ pub(crate) enum PanelHit {
 }
 
 pub(crate) struct Panel {
+    pub classic: bool,
     pub volume: Option<u8>,
     pub network: (bool, bool),
     pub rect: Rect,
@@ -187,15 +188,16 @@ pub(crate) struct Panel {
 const P_BTN: i32 = 38;
 
 impl Panel {
-    pub fn new(screen: Size, s: Scale) -> Panel {
-        let mut p = Panel { capturing: false, network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
+    pub fn new(screen: Size, s: Scale, classic: bool) -> Panel {
+        let mut p = Panel { classic, capturing: false, network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
 
     pub fn place(&mut self, screen: Size, s: Scale) {
         self.s = s;
-        let (m, h) = (s.px(PANEL_MARGIN), s.px(PANEL_H));
+        let m = if self.classic { 0 } else { s.px(PANEL_MARGIN) };
+        let h = s.px(PANEL_H);
         self.rect = Rect::new(m, screen.h - m - h, screen.w - 2 * m, h);
         self.dirty = true;
     }
@@ -209,7 +211,7 @@ impl Panel {
     }
 
     pub fn launcher_btn(&self) -> Rect {
-        Rect::new(self.px(6), self.y0(), self.px(P_BTN + 4), self.px(P_BTN))
+        Rect::new(self.px(6), self.y0(), self.px(if self.classic { 74 } else { P_BTN + 4 }), self.px(P_BTN))
     }
     pub fn power_btn(&self) -> Rect {
         let b = self.px(P_BTN);
@@ -398,7 +400,15 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     if let Some(bg) = bg_for(PanelHit::Launcher, st.launcher_open) {
         c.fill_rounded_rect(lb, pxf(11.0), bg);
     }
-    icons.draw_centered(&mut c, Icon::Yarix, lb, px(28), colors.accent);
+    if look.ui.classic {
+        c.fill_rect(lb, colors.control);
+        look.ui.bevel(&mut c, lb, st.launcher_open || pressed == Some(PanelHit::Launcher));
+        icons.draw_centered(&mut c, Icon::Yarix, Rect::new(lb.x+px(4), lb.y, px(25), lb.h), px(22), colors.accent);
+        let label = Rect::new(lb.x+px(28), lb.y, lb.w-px(32), lb.h);
+        text_centered(&mut c, g, &style(look, 15., colors.text), label, "Start");
+    } else {
+        icons.draw_centered(&mut c, Icon::Yarix, lb, px(28), colors.accent);
+    }
     // Separator between launcher and tasks.
     c.fill_rect(Rect::new(lb.right() + px(5), px(14), l, px(PANEL_H - 28)), look.border);
     for &(app, icon, rect) in &p.quick {
@@ -422,6 +432,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
         if let Some(bg) = bg_for(PanelHit::Task(*id), active) {
             c.fill_rounded_rect(*r, pxf(10.0), bg);
         }
+        if look.ui.classic { look.ui.bevel(&mut c, *r, active); }
         let dim = w.minimized;
         let ic = w.icon.app_accent(look.dark);
         let tc = if dim { colors.text_dim } else { colors.text };
@@ -524,6 +535,8 @@ pub(crate) struct Launcher {
     pub dirty: bool,
     /// The UI scale its geometry is computed for.
     pub s: Scale,
+    pub classic: bool,
+    first: usize,
 }
 
 const L_W: i32 = 572;
@@ -549,6 +562,8 @@ impl Launcher {
             cache: Surface::new(0, 0),
             dirty: true,
             s: Scale::ONE,
+            classic: false,
+            first: 0,
         }
     }
 
@@ -561,13 +576,21 @@ impl Launcher {
         Size::new(px(L_W), px(L_GRID_Y) + L_ROWS * px(L_TILE.h) + px(12 + L_FOOT))
     }
 
-    pub fn place(&mut self, panel: Rect, s: Scale) {
+    pub fn place(&mut self, panel: Rect, s: Scale, classic: bool) {
         if s != self.s {
             self.s = s;
             self.dirty = true;
         }
+        self.classic = classic;
         let size = self.size();
-        self.rect = Rect::new(panel.x, panel.y - self.px(10) - size.h, size.w, size.h);
+        self.rect = if classic {
+            let row = self.px(28);
+            let h = self.px(72) + ((panel.y - self.px(72)) / row).clamp(1, 14) * row;
+            Rect::new(panel.x, (panel.y - h).max(0), self.px(270).min(panel.w), h)
+        } else {
+            Rect::new(panel.x, panel.y - self.px(10) - size.h, size.w, size.h)
+        };
+        self.reveal_selection();
     }
 
     pub fn filter(&mut self, apps: &[AppEntry]) {
@@ -579,26 +602,54 @@ impl Launcher {
             }
         }
         self.sel = self.sel.min(self.matches.len().saturating_sub(1));
+        self.reveal_selection();
         self.dirty = true;
     }
 
     fn page_button(&self, next: bool) -> Rect {
         let power = self.power_btn();
+        if self.classic {
+            return Rect::new(self.px(if next { 78 } else { 10 }), power.y, power.w, power.h);
+        }
         Rect::new(self.px(if next { 322 } else { 214 }), power.y, power.w, power.h)
     }
 
     fn can_page(&self, next: bool) -> bool {
+        if self.classic {
+            return if next { self.first + self.visible_rows() < self.matches.len() } else { self.first > 0 };
+        }
         let page = self.sel / PAGE_SIZE;
         if next { (page + 1) * PAGE_SIZE < self.matches.len() } else { page > 0 }
     }
 
     pub fn change_page(&mut self, next: bool) {
         if self.can_page(next) {
+            if self.classic {
+                let rows = self.visible_rows() as i32;
+                self.nav(0, if next { rows } else { -rows });
+                self.hover = None;
+                return;
+            }
             let start = self.sel / PAGE_SIZE * PAGE_SIZE;
             self.sel = if next { start + PAGE_SIZE } else { start - PAGE_SIZE };
             self.hover = None;
             self.dirty = true;
         }
+    }
+
+    fn visible_rows(&self) -> usize {
+        ((self.rect.h - self.px(72)) / self.px(28)).max(1) as usize
+    }
+
+    fn reveal_selection(&mut self) {
+        let rows = self.visible_rows();
+        self.first = self.first.min(self.sel).min(self.matches.len().saturating_sub(rows));
+        self.first = self.first.max((self.sel + 1).saturating_sub(rows));
+    }
+
+    fn classic_row(&self, row: usize) -> Rect {
+        Rect::new(self.px(5), self.px(36) + row as i32 * self.px(28),
+                  self.rect.w - self.px(10), self.px(28))
     }
 
     fn tile(&self, k: usize) -> Rect {
@@ -611,6 +662,9 @@ impl Launcher {
 
     fn power_btn(&self) -> Rect {
         let h = self.rect.h;
+        if self.classic {
+            return Rect::new(self.rect.w - self.px(36), h - self.px(32), self.px(28), self.px(27));
+        }
         let (b, foot) = (self.px(36), self.px(L_FOOT));
         Rect::new(self.px(L_W - L_PAD - 36 + 6), h - foot + (foot - b) / 2, b, b)
     }
@@ -627,6 +681,14 @@ impl Launcher {
         for next in [false, true] {
             if self.can_page(next) && self.page_button(next).contains(l) { return Some(LauncherHit::Page(next)); }
         }
+        if self.classic {
+            for k in self.first..self.matches.len().min(self.first + self.visible_rows()) {
+                if self.classic_row(k - self.first).contains(l) {
+                    return Some(LauncherHit::App(k));
+                }
+            }
+            return Some(LauncherHit::Inside);
+        }
         let start = self.sel / PAGE_SIZE * PAGE_SIZE;
         for k in start..self.matches.len().min(start + PAGE_SIZE) {
             if self.tile(k - start).inset(i, i).contains(l) {
@@ -642,9 +704,10 @@ impl Launcher {
         if n == 0 {
             return;
         }
-        let s = (self.sel as i32 + dx + dy * L_COLS).clamp(0, n - 1);
+        let s = (self.sel as i32 + dx + dy * if self.classic { 1 } else { L_COLS }).clamp(0, n - 1);
         if s as usize != self.sel {
             self.sel = s as usize;
+            self.reveal_selection();
             self.dirty = true;
         }
     }
@@ -667,6 +730,10 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
     let size = l.rect.size();
     if l.cache.size() != size {
         l.cache = Surface::new(size.w, size.h);
+    }
+    if l.classic {
+        render_classic_launcher(l, apps, look, g, icons);
+        return;
     }
     let colors = look.ui.colors;
     let start = l.sel / PAGE_SIZE * PAGE_SIZE;
@@ -758,6 +825,50 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         c.fill_rounded_rect(power, pxf(10.0), look.btn_hover);
     }
     icons.draw_centered(&mut c, Icon::Power, power, px(18), colors.text_dim);
+}
+
+fn render_classic_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look,
+                           glyphs: &mut GlyphCache, icons: &mut IconCache) {
+    let px = |v| look.px(v);
+    let colors = look.ui.colors;
+    let power = l.power_btn();
+    let arrows = [false, true].map(|next| (next, l.page_button(next), l.can_page(next)));
+    let rows = l.visible_rows();
+    let rect = l.rect;
+    let entries = (l.first..l.matches.len().min(l.first + rows))
+        .map(|index| (index, l.classic_row(index - l.first)));
+    // Each row and its hit target share the same geometry.
+    let entries: Vec<_> = entries.collect();
+    let mut c = l.cache.canvas();
+    c.clear(colors.bg);
+    look.ui.bevel(&mut c, Rect::new(0, 0, rect.w, rect.h), false);
+    let search = Rect::new(px(5), px(5), rect.w - px(10), px(26));
+    c.fill_rect(search, colors.input);
+    look.ui.bevel(&mut c, search, true);
+    let caption = if l.query.is_empty() { "Search apps" } else { &l.query };
+    draw_text_elided(&mut c, glyphs, &style(look, 13.0, colors.text),
+                     Point::new(px(12), px(23)), caption, (search.w - px(14)) as f32);
+    for (index, row) in entries {
+        let app = &apps[l.matches[index]];
+        let selected = match l.hover {
+            Some(LauncherHit::App(hover)) => hover == index,
+            _ => l.sel == index,
+        };
+        if selected { c.fill_rect(row, colors.accent); }
+        let ink = if selected { colors.on_accent } else { colors.text };
+        let badge = Rect::new(row.x + px(5), row.y, px(25), row.h);
+        icons.draw_centered(&mut c, app.icon, badge, px(17), if selected { ink } else { app.icon.app_accent(false) });
+        let text = style(look, 14.0, ink);
+        draw_text_elided(&mut c, glyphs, &text, Point::new(badge.right() + px(6), baseline(&text, row.y, row.h)),
+                         &app.name, (row.w - px(42)) as f32);
+    }
+    for (next, button, enabled) in arrows {
+        look.ui.bevel(&mut c, button, l.hover == Some(LauncherHit::Page(next)));
+        let ink = if enabled { colors.text } else { colors.text_disabled };
+        icons.draw_centered(&mut c, if next { Icon::ChevronDown } else { Icon::ChevronUp }, button, px(16), ink);
+    }
+    look.ui.bevel(&mut c, power, l.hover == Some(LauncherHit::Power));
+    icons.draw_centered(&mut c, Icon::Power, power, px(16), colors.text);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -922,8 +1033,13 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
     let (px, pxf) = (|v: i32| look.px(v), |v: f32| look.pxf(v));
     let lw = look.line;
     let full = Rect::new(0, 0, size.w, size.h);
-    c.fill_rounded_rect(full, pxf(5.0), look.popup_bg);
-    c.stroke_rounded_rect(full, pxf(5.0), lw as f32, look.popup_border);
+    if look.ui.classic {
+        c.fill_rect(full, look.popup_bg);
+        look.ui.bevel(&mut c, full, false);
+    } else {
+        c.fill_rounded_rect(full, pxf(5.0), look.popup_bg);
+        c.stroke_rounded_rect(full, pxf(5.0), lw as f32, look.popup_border);
+    }
     if matches!(m.anchor, MenuAnchor::Calendar(_)) {
         let title = style(look, 17.0, colors.text);
         let header = Rect::new(0, px(4), size.w, px(32));
@@ -959,8 +1075,10 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
             c.fill_rect(Rect::new(r.x + px(8), r.y + (r.h - lw + 1) / 2, r.w - px(16), lw), look.border);
             continue;
         };
-        if hover == Some(i) || sel == Some(i) {
-            c.fill_rounded_rect(r, pxf(9.0), look.btn_hover);
+        let selected = hover == Some(i) || sel == Some(i);
+        if selected {
+            if look.ui.classic { c.fill_rect(r, colors.accent); }
+            else { c.fill_rounded_rect(r, pxf(9.0), look.btn_hover); }
         }
         let danger = item == MenuItem::PowerOff;
         let (icon, label) = match item {
@@ -980,7 +1098,8 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
             MenuItem::Restart => (Icon::Refresh, "Restart"),
             MenuItem::PowerOff => (Icon::Power, "Shut down"),
         };
-        let fg = if danger { colors.danger } else { colors.text };
+        let fg = if selected && look.ui.classic { colors.on_accent }
+                 else if danger { colors.danger } else { colors.text };
         let ir = Rect::new(r.x + px(10), r.y, px(18), r.h);
         if item == MenuItem::Layout {
             // No keyboard icon in the set: a small keycap grid drawn in the icon style.

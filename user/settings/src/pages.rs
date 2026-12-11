@@ -20,7 +20,7 @@ pub struct Ids {
     pub volume: WidgetId,
     pub volume_note: WidgetId,
     pub pages: Vec<WidgetId>,
-    pub tiles: [WidgetId; 2],
+    pub tiles: [WidgetId; 3],
     pub theme_caption: WidgetId,
     pub files_dual: WidgetId,
     pub files_note: WidgetId,
@@ -204,8 +204,7 @@ fn appearance(b: &mut Builder<'_, Msg>, ids: &mut Ids, s: &Settings) -> WidgetId
             b.card().spacing(12).children(|b| {
                 b.heading("Theme");
                 b.row().spacing(18).children(|b| {
-                    for (k, (name, dark)) in
-                        [("Light", false), ("Dark", true)].into_iter().enumerate()
+                    for (k, name) in ["Light", "Dark", "Classic UI"].into_iter().enumerate()
                     {
                         // Tiles share the width (up to 220 px each) at a fixed height.
                         b.column()
@@ -219,17 +218,17 @@ fn appearance(b: &mut Builder<'_, Msg>, ids: &mut Ids, s: &Settings) -> WidgetId
                                     .align(Align::Stretch)
                                     .focusable()
                                     .cursor(CursorShape::Pointer)
-                                    .on_event(if dark {
-                                        |e| Msg::Tile(true, e)
-                                    } else {
-                                        |e| Msg::Tile(false, e)
+                                    .on_event(match k {
+                                        0 => |e| Msg::Tile(0, e),
+                                        1 => |e| Msg::Tile(1, e),
+                                        _ => |e| Msg::Tile(2, e),
                                     })
                                     .bind(&mut ids.tiles[k]);
                                 b.label(name);
                             });
                     }
                 });
-                b.caption(crate::theme_caption(s.dark))
+                b.caption(crate::theme_caption(s))
                     .wrap()
                     .bind(&mut ids.theme_caption);
             });

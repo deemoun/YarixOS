@@ -229,12 +229,17 @@ impl Connection {
     /// [`Event::FullSettings`]. A compositor that does not know the request (it answers an
     /// error) leaves the scale at 100 %.
     pub fn fetch_settings(&mut self) -> Result<Option<Settings>> {
-        self.send(&Request::GetFullSettings)?;
+        self.send(&Request::GetAppearanceSettings)?;
+        let mut fallback = true;
         let deadline = Instant::after(CONNECT_TIMEOUT);
         let mut held = VecDeque::new();
         let r = loop {
             match self.recv(Some(deadline)) {
                 Ok(Event::FullSettings { .. }) => break Ok(self.settings.clone()),
+                Ok(Event::Error { window: 0, .. }) if fallback => {
+                    fallback = false;
+                    self.send(&Request::GetFullSettings)?;
+                }
                 Ok(Event::Error { window: 0, .. }) => break Ok(None),
                 Ok(other) => held.push_back(other),
                 Err(e) => break Err(e),

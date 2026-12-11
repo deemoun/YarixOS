@@ -268,6 +268,7 @@ fn main() -> i32 {
         boot_screen: Some(Size::new(info.width as i32, info.height as i32)),
         fixed_resolution: fixed,
         dark: settings.dark,
+        classic: settings.classic,
         layout: vibe_wm::Layout::from_code(&settings.layout).unwrap_or_default(),
         reduce_motion: settings.reduce_motion,
         software_cursor: opts.sw_cursor,
@@ -294,7 +295,7 @@ fn main() -> i32 {
         screen.h,
         napps,
         eng.layout().short_name(),
-        if settings.dark { "dark" } else { "light" },
+        if settings.classic { "classic" } else if settings.dark { "dark" } else { "light" },
         settings.tz_minutes,
         eng.scale().percent(),
         if opts.sw_cursor {

@@ -182,6 +182,8 @@ impl Default for Scale {
 pub struct Theme {
     /// True for dark themes (used e.g. to pick shadow strength).
     pub dark: bool,
+    /// Square controls with raised and recessed edges.
+    pub classic: bool,
     /// The UI scale the metrics below are computed for.
     pub scale: Scale,
     /// Colours.
@@ -223,6 +225,7 @@ impl Theme {
     fn metrics(dark: bool, colors: Palette, fonts: Fonts) -> Theme {
         Theme {
             dark,
+            classic: false,
             scale: Scale::ONE,
             colors,
             fonts,
@@ -245,6 +248,8 @@ impl Theme {
     /// (colours and fonts are kept; set custom metrics after scaling).
     pub fn scaled(self, scale: Scale) -> Theme {
         let mut t = Theme::metrics(self.dark, self.colors, self.fonts);
+        t.classic = self.classic;
+        if t.classic { t.radius = 0.; t.radius_large = 0.; }
         t.scale = scale;
         let (p, f) = (|v: i32| scale.px(v), |v: f32| scale.pxf(v));
         t.font_size = f(t.font_size);
@@ -282,7 +287,7 @@ impl Theme {
 
     /// Tint selection, focus, and primary actions for an application.
     pub fn for_app(mut self, icon: Option<crate::Icon>) -> Self {
-        if let Some(icon) = icon {
+        if let Some(icon) = icon && !self.classic {
             let c = &mut self.colors;
             c.accent = icon.app_accent(self.dark);
             c.accent_soft = c.surface.lerp(c.accent, 36);
@@ -327,6 +332,43 @@ impl Theme {
             on_tooltip: Color::hex(0xF0F4F4),
         };
         Theme::metrics(false, colors, fonts)
+    }
+
+    /// Classic gray window surfaces with navy selection and white document areas.
+    pub fn classic(fonts: Fonts) -> Theme {
+        let mut t = Theme::light(fonts);
+        t.classic = true;
+        t.radius = 0.;
+        t.radius_large = 0.;
+        let c = &mut t.colors;
+        c.bg = Color::hex(0xd4d0c8);
+        c.chrome = c.bg;
+        c.control = c.bg;
+        c.surface = Color::hex(0xe4e1da);
+        c.input = Color::WHITE;
+        c.text = Color::BLACK;
+        c.text_dim = Color::hex(0x343434);
+        c.border = Color::hex(0x99978f);
+        c.border_strong = Color::hex(0x595959);
+        c.control_hover = Color::hex(0xe4e1da);
+        c.control_pressed = Color::hex(0xbab7af);
+        c.accent = Color::hex(0x0a246a);
+        c.accent_hover = Color::hex(0x234681);
+        c.accent_pressed = Color::hex(0x071942);
+        c.accent_soft = Color::hex(0xc5d5e8);
+        t
+    }
+
+    /// Draw the highlight and shadow edges of a classic control.
+    pub fn bevel(&self, canvas: &mut vibe_gfx::Canvas<'_>, r: vibe_gfx::Rect, pressed: bool) {
+        use vibe_gfx::Rect;
+        let n = self.line();
+        let (hi, lo) = if pressed { (self.colors.border_strong, Color::WHITE) }
+                       else { (Color::WHITE, self.colors.border_strong) };
+        canvas.fill_rect(Rect::new(r.x, r.y, r.w, n), hi);
+        canvas.fill_rect(Rect::new(r.x, r.y, n, r.h), hi);
+        canvas.fill_rect(Rect::new(r.x, r.bottom()-n, r.w, n), lo);
+        canvas.fill_rect(Rect::new(r.right()-n, r.y, n, r.h), lo);
     }
 
     /// The dark preset.
