@@ -1071,10 +1071,17 @@ impl Compositor {
     fn grant(&self, command: &str) -> Vec<Handle> {
         use yarixos_rt::abi::rights;
         let mut out = Vec::new();
+        if command == "/bin/partitioner --eject" {
+            if let Some(handle)=self.root.as_ref().and_then(|r|r.duplicate(rights::BASIC | rights::MEDIA_EJECT).ok()){
+                out.push(handle);
+            }
+            return out;
+        }
         let Some(g) = self.grants.iter().find(|g| g.command == command) else {
             return out;
         };
         let mut r = if matches!(command, "/bin/monitor" | "/bin/settings") { rights::PACKET_INSPECT } else { 0 };
+        if g.caps & options::caps::DISK_RESIZE != 0 { r |= rights::DISK_RESIZE; }
         if g.caps & options::caps::DISK_READ != 0 { r |= rights::DISK_READ; }
         if g.caps & options::caps::FILE_INSPECT != 0 { r |= rights::FILE_INSPECT; }
         if g.caps & options::caps::PROCESS != 0 {

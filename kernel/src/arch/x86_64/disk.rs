@@ -139,7 +139,34 @@ struct Volume(UnsafeCell<Option<Fs<alloc::boxed::Box<dyn BlockDevice>>>>);
 unsafe impl Sync for Volume {}
 static VOLUME: Volume = Volume(UnsafeCell::new(None));
 static DEVICE:crate::once::Once<yarixos_abi::hardware::Node>=crate::once::Once::new();
-pub static PARTITIONS: crate::once::Once<Vec<yarixos_abi::hardware::Node>> = crate::once::Once::new();
+struct PartitionInventory(RefCell<Vec<yarixos_abi::hardware::Node>>);
+// SAFETY: initialized at boot and accessed only by serialized syscalls with interrupts masked.
+unsafe impl Sync for PartitionInventory {}
+static PARTITIONS: PartitionInventory = PartitionInventory(RefCell::new(Vec::new()));
+pub fn partitions() -> Vec<yarixos_abi::hardware::Node> {
+    PARTITIONS.0.borrow().clone()
+}
+pub fn resize(index: usize, slot: usize, mib: u64, token: u64) -> Result<u64, i64> {
+    use yarixos_abi::err;
+    if index & 0x8000_0000 != 0 {
+        return crate::removable::resize(index & 0x7fff_ffff, slot, mib, token);
+    }
+    if index != 0 {
+        return Err(err::NOT_FOUND);
+    }
+    // SAFETY: the syscall runs exclusively on the boot CPU. RAW remains valid for its lifetime.
+    let disk = unsafe {
+        if (*VOLUME.0.get()).is_some() {
+            return Err(err::ACCESS);
+        }
+        (*RAW.0.get()).ok_or(err::NOT_FOUND)?
+    };
+    let result = yarix_fs::resize::physical(disk, slot, mib, token).map_err(errno);
+    if token != 0 {
+        *PARTITIONS.0.borrow_mut() = crate::storage_inventory::partitions(disk, 0);
+    }
+    result
+}
 pub fn device()->Option<yarixos_abi::hardware::Node>{DEVICE.get().copied()}
 pub fn mount() {
     if super::platform::try_mode() {
@@ -162,7 +189,7 @@ pub fn mount() {
         let mut node=hw::Node::new(disk,0,hw::BUS_PCI,hw::BOUND,driver);
         if let Some(bdf)=parent {node.parent=((hw::PCI as u64)<<32)|bdf as u64;}
         let _=DEVICE.set(node);
-        let _ = PARTITIONS.set(crate::storage_inventory::partitions(&*dev, 0));
+        *PARTITIONS.0.borrow_mut()=crate::storage_inventory::partitions(&*dev,0);
         crate::warn!("data disk: {} sectors", dev.num_blocks());
         let options = MountOptions {clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default()};
         let dev: &'static dyn BlockDevice = alloc::boxed::Box::leak(dev);
@@ -181,7 +208,7 @@ pub fn mount() {
         }
     }
 }
-fn errno(e: Error) -> i64 {
+pub(super) fn errno(e: Error) -> i64 {
     use yarixos_abi::err::*;
     match e {
         Error::NotFound => NOT_FOUND,
@@ -189,6 +216,7 @@ fn errno(e: Error) -> i64 {
         Error::NotDir => NOT_DIR,
         Error::IsDir => IS_DIR,
         Error::NoSpace => NO_SPACE,
+        Error::Unsupported => UNSUPPORTED,
         Error::ReadOnly => READ_ONLY,
         Error::NotEmpty => NOT_EMPTY,
         Error::Invalid | Error::InvalidName => INVALID,

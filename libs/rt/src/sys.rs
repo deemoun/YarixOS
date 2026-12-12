@@ -843,6 +843,20 @@ pub fn http_view(resource: u32, id: u64, response: bool, offset: usize, buf: &mu
 
 pub fn log_watch(h:u32)->Result<u64>{ret(raw(sys::LOG_WATCH,h.into(),0,0,0,0,0))}
 
+pub fn disk_resize(resource: u32, disk: u32, slot: u32, mib: u64, token: u64) -> Result<u64> {
+    ret(raw(
+        sys::DISK_RESIZE,
+        resource.into(),
+        disk.into(),
+        slot.into(),
+        mib,
+        token,
+        0,
+    ))
+}
+pub fn media_eject(resource:u32, fs_id:u64)->Result<()> {
+    ret(raw(sys::MEDIA_EJECT,resource.into(),fs_id,0,0,0,0)).map(|_| ())
+}
 pub fn disk_read(resource: u32, index: u32, lba: u64, buf: &mut [u8]) -> Result<()> {
     ret(raw(sys::DISK_READ,resource.into(),index.into(),lba,buf.as_mut_ptr() as u64,buf.len() as u64,0)).map(|_| ())
 }

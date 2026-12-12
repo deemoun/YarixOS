@@ -36,6 +36,10 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
     if let Some(editor) = apps.iter().find(|app| app.command == "/Applications/FeatherPad.app") {
         links.push(AppEntry::new("FeatherPad", editor.icon, &editor.command));
     }
+    for (path,stats) in fs::media_volumes() {
+        let label=alloc::format!("{} ({})",stats.name,fs::path::file_name(&path));
+        links.push(AppEntry::new(&label,Icon::Drive,&path));
+    }
     links.sort_by(|a, b| a.name.cmp(&b.name));
     links
 }

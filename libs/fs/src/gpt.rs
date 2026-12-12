@@ -175,6 +175,14 @@ pub fn read_at(
     sectors: u64,
     read: impl Fn(u64, &mut [u8]) -> Result<(), String>,
 ) -> Result<Vec<Partition>, String> {
+    Ok(read_indexed(sectors, read)?.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Read partitions with their original one-based GPT slots.
+pub fn read_indexed(
+    sectors:u64,
+    read:impl Fn(u64,&mut[u8])->Result<(),String>,
+)->Result<Vec<(usize, Partition)>,String>{
     if sectors < 68 || sectors > u64::MAX / SECTOR {
         return Err("invalid disk size".into());
     }
@@ -243,7 +251,7 @@ pub fn read_at(
             return Err(String::from("GPT metadata overlaps the usable sectors"));
         }
         let mut v = Vec::new();
-        for e in bytes.chunks(esz as usize) {
+        for (slot,e) in bytes.chunks(esz as usize).enumerate() {
             let t = Guid::from_bytes(&e[0..16]);
             if t == Guid(0, 0, 0, [0; 8]) {
                 continue;
@@ -265,11 +273,11 @@ pub fn read_at(
                 return Err(format!("partition {:?} outside the usable area", p.name));
             }
             if v.iter()
-                .any(|q: &Partition| q.first_lba <= p.last_lba && p.first_lba <= q.last_lba)
+                .any(|(_,q): &(usize,Partition)| q.first_lba <= p.last_lba && p.first_lba <= q.last_lba)
             {
                 return Err("overlapping GPT partitions".into());
             }
-            v.push(p);
+            v.push((slot+1,p));
         }
         Ok::<_, String>((
             v,

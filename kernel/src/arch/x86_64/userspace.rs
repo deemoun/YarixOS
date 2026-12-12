@@ -287,6 +287,15 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
         .filter(|(t,_)|t.pid>=6);
     let n = match f.rax {
+        sys::MEDIA_EJECT => {
+            if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::MEDIA_EJECT != 0) { return Err(err::ACCESS); }
+            crate::removable::eject(b as u64)?;
+            0
+        }
+        sys::DISK_RESIZE => {
+            if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::DISK_RESIZE != 0) {return Err(err::ACCESS)}
+            crate::disk::resize(b,c,d as u64,f.r8)? as i64
+        }
         sys::DISK_READ => {
             if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::DISK_READ != 0) { return Err(err::ACCESS); }
             let count = f.r8 as usize;
@@ -389,7 +398,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             if let Some(disk) = disk {
                 emit(disk)?;
-                if let Some(parts) = crate::disk::PARTITIONS.get() { for part in parts { emit(*part)?; } }
+                for part in crate::disk::partitions() {emit(part)?;}
             }
             for node in crate::removable::inventory(){emit(node)?;}
             let mut device = |category, first, second, name: &str| {

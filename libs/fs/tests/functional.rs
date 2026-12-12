@@ -36,6 +36,8 @@ fn format_and_mount() {
 fn probe_and_dirty_flag() {
     let dev = MemDevice::new(4 * MIB);
     assert_eq!(probe(&dev), Ok(Probe::Blank));
+    dev.with_image(|v| v[65536 + 64..65536 + 72].copy_from_slice(b"_BHRfS_M"));
+    assert_eq!(probe(&dev), Ok(Probe::Other));
     dev.with_image(|v| v[100] = 1);
     assert_eq!(probe(&dev), Ok(Probe::Other));
     format(&dev, &FormatOptions::default()).unwrap();

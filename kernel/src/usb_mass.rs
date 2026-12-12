@@ -17,7 +17,8 @@ pub fn command<T: Bulk>(
     wrapper[..4].copy_from_slice(b"USBC");
     wrapper[4..8].copy_from_slice(&tag.to_le_bytes());
     wrapper[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
-    wrapper[12] = 128;
+    let input = cdb[0] != 0x2a; // WRITE(10) has a data-out phase.
+    wrapper[12] = if input {128} else {0};
     wrapper[14] = cdb.len() as u8;
     wrapper[15..15 + cdb.len()].copy_from_slice(cdb);
     if bus.transfer(false, &mut wrapper)? != 31 {
@@ -26,7 +27,7 @@ pub fn command<T: Bulk>(
     let got = if data.is_empty() {
         0
     } else {
-        bus.transfer(true, data)?
+        bus.transfer(input, data)?
     };
     let mut status = [0; 13];
     if bus.transfer(true, &mut status)? != 13

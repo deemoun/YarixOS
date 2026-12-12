@@ -475,7 +475,10 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 169;
+    pub const COUNT: u64 = 171;
+    pub const DISK_RESIZE: u64 = 170;
+    /// Detach a mounted removable drive identified by one of its filesystem IDs.
+    pub const MEDIA_EJECT: u64 = 169;
     /// Read aligned sectors from a disk into a bounded user buffer. Requires DISK_READ.
     pub const DISK_READ: u64 = 168;
     /// Connect a guest-local abstract stream socket. Returns a native channel handle.
@@ -635,6 +638,10 @@ pub mod rights {
     pub const FILE_INSPECT: u32 = 1 << 14;
     /// Read raw disk sectors.
     pub const DISK_READ: u32 = 1 << 15;
+    /// Detach removable filesystem mounts.
+    pub const MEDIA_EJECT: u32 = 1 << 16;
+    /// Apply a validated resize to an offline GPT partition.
+    pub const DISK_RESIZE: u32 = 1 << 17;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;

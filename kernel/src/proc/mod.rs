@@ -840,7 +840,7 @@ pub fn start_init() {
             | rights::NET_ADMIN
             | rights::SECRETS
             | rights::POWER
-            | rights::DISK_READ
+            | rights::DISK_RESIZE | rights::MEDIA_EJECT | rights::DISK_READ
             | rights::FILE_INSPECT
             | rights::PACKET_INSPECT
             | rights::AUTOMATE

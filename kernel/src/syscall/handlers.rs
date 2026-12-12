@@ -99,6 +99,15 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::FUTEX_WAKE => futex_wake(a[0], a[1]),
         sys::TIMER_CREATE => timer_create(),
         sys::TIMER_SET => timer_set(hv(a[0])?, a[1]),
+        sys::MEDIA_EJECT => {
+            proc::current().get::<Resource>(hv(a[0])?, rights::MEDIA_EJECT)?;
+            fs::eject_media(a[1])?;
+            Ok(0)
+        }
+        sys::DISK_RESIZE => {
+            proc::current().get::<Resource>(hv(a[0])?, rights::DISK_RESIZE)?;
+            fs::media::resize(a[1] as usize,a[2] as usize,a[3],a[4])
+        }
         sys::DISK_READ => {
             proc::current().get::<Resource>(hv(a[0])?, rights::DISK_READ)?;
             let len = a[4] as usize;

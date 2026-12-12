@@ -208,7 +208,7 @@ fn files(disk: &Arc<Disk>) -> Result<Option<Arc<dyn Node>>> {
     }
     let mut b = [0; 512];
     disk.sector(0, &mut b).map_err(|_| "sector read failed")?;
-    Ok(fat::probe(disk, &b))
+    Ok(fs::media::volumes(disk.clone(), &b).into_iter().next().map(|v| v.root))
 }
 struct Media {
     address: u8,

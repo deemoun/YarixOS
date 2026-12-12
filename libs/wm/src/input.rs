@@ -382,7 +382,7 @@ impl Engine {
             }
             Hit::Desktop if button == Button::Right => {
                 let anchor = match desktop_item {
-                    Some(i) if i > 0 => MenuAnchor::DesktopItem(p, i, !self.file_clip.is_empty() && self.desktop_items[i].icon == yarixos_ui::Icon::Folder && !self.desktop_items[i].command.ends_with(".ylink")),
+                    Some(i) if i > 0 && !self.desktop_items[i].command.starts_with("/media/") => MenuAnchor::DesktopItem(p, i, !self.file_clip.is_empty() && self.desktop_items[i].icon == yarixos_ui::Icon::Folder && !self.desktop_items[i].command.ends_with(".ylink")),
                     _ => MenuAnchor::Desktop(p, !self.file_clip.is_empty()),
                 };
                 self.open_menu(anchor);
@@ -690,6 +690,9 @@ impl Engine {
             ShellTarget::Panel(PanelHit::Layout) => {
                 let l = self.kbd.next_enabled();
                 self.change_setting(yarixos_proto::Setting::Layout(l.code().into()));
+            }
+            ShellTarget::Panel(PanelHit::Eject) => {
+                self.actions.push_back(HostAction::Launch { command: "/bin/partitioner --eject".into() });
             }
             ShellTarget::Panel(PanelHit::Network) => {
                 self.actions.push_back(HostAction::Launch { command: "/bin/monitor --network".into() });

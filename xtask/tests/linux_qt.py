@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512, before_boot=None, backup_disk=None):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512, before_boot=None, backup_disk=None, backup_readonly=True):
     if arch == "aarch64":
         image = root / "target/vibeos/release"
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
@@ -64,7 +64,8 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
             args.extend(["-audiodev", f"wav,id=sound,path={audio},out.frequency=48000",
                          "-device", f"{device},audiodev=sound"])
         if backup_disk is not None:
-            args.extend(["-drive", f"if=none,id=backupdisk,format=raw,readonly=on,file={backup_disk}"])
+            access = "on" if backup_readonly else "off"
+            args.extend(["-drive", f"if=none,id=backupdisk,format=raw,readonly={access},file={backup_disk}"])
             if arch == "aarch64":
                 args.extend(["-device","virtio-blk-device,drive=backupdisk"])
             else:

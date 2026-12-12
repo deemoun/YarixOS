@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Reject staged Git blobs larger than 32 MiB, regardless of filename."""
+import os
+import subprocess
+import sys
+
+LIMIT = 32 * 1024 * 1024
+
+
+def main():
+    changes = subprocess.check_output([
+        "git", "diff", "--cached", "--raw", "--no-abbrev", "--no-renames",
+        "--diff-filter=AMT", "-z", "--",
+    ]).split(b"\0")[:-1]
+    paths = {}
+    for header, path in zip(changes[::2], changes[1::2]):
+        _, mode, _, oid, _ = header.split()
+        if mode != b"160000":  # A submodule stages a commit pointer.
+            paths.setdefault(oid, []).append(path)
+    if not paths:
+        return 0
+
+    sizes = subprocess.check_output(
+        ["git", "cat-file", "--batch-check=%(objectname) %(objectsize)"],
+        input=b"\n".join(paths) + b"\n",
+    )
+    failed = False
+    for row in sizes.splitlines():
+        oid, size = row.split()
+        if int(size) > LIMIT:
+            for path in paths[oid]:
+                print(f"Commit blocked: {os.fsdecode(path)!r} is {int(size):,} bytes "
+                      f"staged (limit {LIMIT:,} bytes).", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

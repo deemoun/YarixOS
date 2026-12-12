@@ -31,7 +31,7 @@ pub struct Partition {
     name: String,
     /// First block on the disk, and length, in the disk's blocks.
     start: u64,
-    blocks: u64,
+    blocks: core::sync::atomic::AtomicU64,
 }
 
 impl BlockDevice for Partition {
@@ -42,8 +42,9 @@ impl BlockDevice for Partition {
         self.disk.block_size()
     }
     fn num_blocks(&self) -> u64 {
-        self.blocks
+        self.blocks.load(core::sync::atomic::Ordering::Acquire)
     }
+    fn update_partition_length(&self, blocks:u64){self.blocks.store(blocks,core::sync::atomic::Ordering::Release);}
     fn read_only(&self) -> bool {
         self.disk.read_only()
     }
@@ -143,6 +144,13 @@ pub fn init() {
     }
 }
 
+pub fn refresh_inventory(disk: Arc<dyn BlockDevice>, index: u32) {
+    let parts = storage_inventory::partitions(&crate::fs::disk::KDev(disk), index);
+    let parent = ((yarixos_abi::hardware::DISK as u64) << 32) | index as u64;
+    let mut nodes = INVENTORY.lock();
+    nodes.retain(|p| p.parent != parent);
+    nodes.extend(parts);
+}
 pub fn register_data(disk: Arc<dyn BlockDevice>) {
     if let Some(index) = block::devices().iter().position(|d| Arc::ptr_eq(d, &disk)) {
         let parts = storage_inventory::partitions(&crate::fs::disk::KDev(disk.clone()), index as u32);
@@ -161,7 +169,7 @@ pub fn register_data(disk: Arc<dyn BlockDevice>) {
                 name: alloc::format!("{}2", disk.name()),
                 disk,
                 start: card::DATA as u64,
-                blocks: (card::SECTORS - card::DATA) as u64,
+                blocks: ((card::SECTORS - card::DATA) as u64).into(),
             }));
             return;
         }
@@ -181,7 +189,7 @@ pub fn register_data(disk: Arc<dyn BlockDevice>) {
             disk: disk.clone(),
             name,
             start,
-            blocks,
+            blocks:blocks.into(),
         }));
     }
 }
@@ -266,7 +274,7 @@ mod tests {
                 disk: r.clone(),
                 name: String::from("ram2"),
                 start: 100,
-                blocks: 1900,
+                blocks: 1900u64.into(),
             };
             p.write_blocks(0, &[0xab; 512]).unwrap();
             let mut b = [0u8; 512];

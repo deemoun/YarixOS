@@ -17,6 +17,7 @@ pub mod disk;
 pub mod fairlock;
 pub mod initrd;
 pub mod ops;
+pub(crate) mod media;
 pub mod secrets;
 pub mod writeback;
 
@@ -113,6 +114,8 @@ pub trait Node: Send + Sync {
 }
 
 pub trait FileSystem: Send + Sync {
+    /// Shared attachment state for read-only partitions on one ejectable drive.
+    fn media_attachment(&self)->Option<&Arc<core::sync::atomic::AtomicBool>> {None}
     fn root(&self) -> Arc<dyn Node>;
     fn name(&self) -> &str;
     fn read_only(&self) -> bool;
@@ -235,6 +238,16 @@ pub fn mount_with(path: &str, fs: Arc<dyn FileSystem>, protect: bool) -> KResult
         id: new_koid(),
         protect,
     });
+    Ok(())
+}
+
+/// Revoke sector access and remove all sibling mount points in one mount-table update.
+pub fn eject_media(id:u64)->KResult<()> {
+    let _exclusive=media::MAINTENANCE.lock();
+    let mut mounts=MOUNTS.lock();
+    let drive=mounts.iter().find(|m| m.id==id).and_then(|m|m.fs.media_attachment()).cloned().ok_or(Error::NOT_FOUND)?;
+    drive.store(false,core::sync::atomic::Ordering::Release);
+    mounts.retain(|m| !m.fs.media_attachment().is_some_and(|d| Arc::ptr_eq(&drive,d)));
     Ok(())
 }
 
@@ -692,4 +705,5 @@ pub fn init() {
     }
     console::init();
     disk::mount_data();
+    media::mount_disks();
 }

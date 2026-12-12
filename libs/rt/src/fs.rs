@@ -676,6 +676,19 @@ pub fn statfs(path: &str) -> Result<FsStats> {
     })
 }
 
+/// Mounted media volumes in desktop display order.
+pub fn media_volumes() -> Vec<(String, FsStats)> {
+    let mut result=Vec::new();
+    if let Ok(entries)=read_dir("/media") {
+        for entry in entries.flatten().filter(|e|e.is_dir()) {
+            let path=path::join("/media",&entry.name);
+            if let Ok(stats)=statfs(&path){result.push((path,stats));}
+        }
+    }
+    result.sort_by(|a,b|a.0.cmp(&b.0));
+    result
+}
+
 /// Commits every filesystem (blocks until durable).
 pub fn sync() -> Result<()> {
     raw::sync()

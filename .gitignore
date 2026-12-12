@@ -1,5 +1,22 @@
-/target
+# Cargo builds, guest staging, and locally generated artwork
+target/
+/generated_images/
+
+# Guest installation media, virtual disks, and compressed disk backups
 *.img
+*.img.gz
+*.img.xz
+*.img.zst
+*.iso
+*.iso.gz
+*.iso.xz
+*.iso.zst
+*.qcow
+*.qcow2
+*.vdi
+*.vmdk
+*.vhd
+*.vhdx
 *.png
 *.ppm
 .DS_Store

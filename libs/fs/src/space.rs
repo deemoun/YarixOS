@@ -58,6 +58,13 @@ impl Space {
         s
     }
 
+    pub(super) fn resize_within_bitmap(&mut self, blocks: u64) {
+        self.total = blocks;
+        self.meta_hint = self.meta_hint.min(blocks);
+        self.data_hint = self.data_hint.min(blocks);
+        self.all_dirty = true;
+    }
+
     pub fn free(&self) -> u64 {
         self.total - self.used
     }

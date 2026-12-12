@@ -45,10 +45,13 @@ pub mod caps {
 
     /// Read raw disk sectors for backups.
     pub const DISK_READ: u32 = 128;
+    /// Preview and apply filesystem-aware partition resizes.
+    pub const DISK_RESIZE: u32 = 256;
 
     /// The flag of a capability name.
     pub fn from_name(name: &str) -> Option<u32> {
         match name {
+            "disk-resize" => Some(DISK_RESIZE),
             "disk-read" => Some(DISK_READ),
             "process" => Some(PROCESS),
             "file-inspect" => Some(FILE_INSPECT),

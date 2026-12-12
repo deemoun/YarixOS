@@ -52,6 +52,10 @@ pub fn probe(disk: Arc<dyn SectorReader>, m: &[u8; 512]) -> Option<Entry> {
     }
     None
 }
+/// Probe a bounded volume starting at its boot sector.
+pub fn root(disk: Arc<dyn SectorReader>, sector: &[u8;512]) -> Option<Entry> {
+    boot(&disk, 0, disk.sector_count(), sector)
+}
 fn boot(disk: &Arc<dyn SectorReader>, base: u64, len: u64, s: &[u8]) -> Option<Entry> {
     let spc = s[13] as u64;
     let reserved = u16at(s, 14);

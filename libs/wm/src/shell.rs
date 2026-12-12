@@ -160,6 +160,7 @@ pub(crate) enum PanelHit {
     Status,
     Network,
     Volume,
+    Eject,
     Clock,
     Power,
 }
@@ -167,6 +168,7 @@ pub(crate) enum PanelHit {
 pub(crate) struct Panel {
     pub classic: bool,
     pub volume: Option<u8>,
+    pub eject: bool,
     pub network: (bool, bool),
     pub rect: Rect,
     pub cache: Surface<'static>,
@@ -189,7 +191,7 @@ const P_BTN: i32 = 38;
 
 impl Panel {
     pub fn new(screen: Size, s: Scale, classic: bool) -> Panel {
-        let mut p = Panel { classic, capturing: false, network: (false, false), volume: None, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
+        let mut p = Panel { classic, capturing: false, network: (false, false), volume: None, eject:false, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
@@ -235,6 +237,10 @@ impl Panel {
         Rect::new(s.x + self.px(64), s.y, self.px(36), s.h)
     }
 
+    fn eject_rect(&self)->Rect {
+        let next=if self.volume.is_some(){self.volume_rect()}else{self.status_rect()};
+        Rect::new(next.x-self.px(36),next.y,self.px(32),next.h)
+    }
     pub fn volume_rect(&self) -> Rect {
         let status = self.status_rect();
         Rect::new(status.x - self.px(100), status.y, self.px(96), status.h)
@@ -253,6 +259,7 @@ impl Panel {
             PanelHit::Quick(app) => self.quick.iter().find(|q| q.0 == app).map(|q| q.2),
             PanelHit::Task(id) => self.tasks.iter().find(|(i, _)| *i == id).map(|(_, r)| *r),
             PanelHit::Layout => Some(self.layout_rect()),
+            PanelHit::Eject => Some(self.eject_rect()),
             PanelHit::Volume => Some(self.volume_rect()),
             PanelHit::Network => Some(self.network_rect()),
             PanelHit::Status => { let mut r = self.status_rect(); r.w = self.px(64); Some(r) },
@@ -275,7 +282,7 @@ impl Panel {
     pub fn layout_tasks(&mut self, items: &[(u32, i32)], pins: &[(usize, Icon)]) {
         self.tasks.clear();
         let mut x0 = self.launcher_btn().right() + self.px(10);
-        let x1 = if self.volume.is_some() { self.volume_rect() } else { self.status_rect() }.x - self.px(12);
+        let x1 = if self.eject { self.eject_rect() } else if self.volume.is_some() { self.volume_rect() } else { self.status_rect() }.x - self.px(12);
         self.quick.clear();
         for &(app, icon) in pins {
             let width = self.px(34);
@@ -326,6 +333,7 @@ impl Panel {
         if self.launcher_btn().contains(l) {
             return Some(PanelHit::Launcher);
         }
+        if self.eject && self.eject_rect().contains(l) { return Some(PanelHit::Eject); }
         if self.power_btn().contains(l) {
             return Some(PanelHit::Power);
         }
@@ -377,6 +385,7 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     let lb = p.launcher_btn();
     let (pw, cr, lr, sr) = (p.power_btn(), p.clock_rect(), p.layout_rect(), p.status_rect());
     let (volume_rect, track, volume) = (p.volume_rect(), p.volume_track(), p.volume);
+    let eject=p.eject.then(||p.eject_rect());
     let network_rect = p.network_rect();
     let tasks = p.tasks.clone();
     let colors = look.ui.colors;
@@ -448,6 +457,10 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
         let (iw, col) = if active { (px(16), ic) } else { (px(6), colors.border_strong) };
         let ih = px(3);
         c.fill_rounded_rect(Rect::new(r.x + (r.w - iw) / 2, r.bottom() + l, iw, ih), ih as f32 * 0.5, col);
+    }
+    if let Some(rect)=eject {
+        if let Some(bg)=bg_for(PanelHit::Eject,false){c.fill_rounded_rect(rect,pxf(8.0),bg);}
+        icons.draw_centered(&mut c,Icon::Eject,rect,px(18),colors.text);
     }
     if let Some(value) = volume {
         if let Some(bg) = bg_for(PanelHit::Volume, false) {

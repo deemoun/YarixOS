@@ -186,7 +186,7 @@ pub fn format<D: BlockDevice>(dev: &D, opts: &FormatOptions) -> Result<()> {
 /// What [`probe`] found on a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {
-    /// Both superblock slots are all zeros: never formatted (safe to [`format`]).
+    /// Every addressable sector was read and contained only zeros.
     Blank,
     /// A yarix-fs superblock signature is present (mount it; if that fails, it is damaged).
     YarixFs,
@@ -194,7 +194,7 @@ pub enum Probe {
     Other,
 }
 
-/// Looks at the superblock slots without mounting (two block reads).
+/// Checks the superblock slots first. Only an apparently empty disk needs a blank-media scan.
 pub fn probe<D: BlockDevice>(dev: &D) -> Result<Probe> {
     let (spb, blocks) = geometry(dev)?;
     if blocks < SB_SLOTS {
@@ -205,10 +205,25 @@ pub fn probe<D: BlockDevice>(dev: &D) -> Result<Probe> {
     disk.read(0, &mut b)?;
     if b[..8] == SB_MAGIC || b[BS..BS + 8] == SB_MAGIC {
         Ok(Probe::YarixFs)
-    } else if b.iter().all(|&x| x == 0) {
-        Ok(Probe::Blank)
-    } else {
+    } else if b.iter().any(|&x| x != 0) {
         Ok(Probe::Other)
+    } else {
+        // Foreign volumes can leave the first two blocks zero (e.g. Btrfs).
+        // Blank authorizes automatic formatting, so include the final partial FS block.
+        let sector = dev.block_size();
+        let mut lba = (b.len() / sector) as u64;
+        let total = dev.num_blocks();
+        b.resize(64 * 1024, 0);
+        while lba < total {
+            let count = (total - lba).min((b.len() / sector) as u64);
+            let chunk = &mut b[..count as usize * sector];
+            dev.read_blocks(lba, chunk)?;
+            if chunk.iter().any(|&x| x != 0) {
+                return Ok(Probe::Other);
+            }
+            lba += count;
+        }
+        Ok(Probe::Blank)
     }
 }
 
@@ -358,6 +373,27 @@ impl<D: BlockDevice> Fs<D> {
             self.op(|fs| fs.reclaim_orphans())?;
         }
         self.commit()
+    }
+
+    /// Change an offline volume's size without relocating its fixed bitmap or live extents.
+    /// The caller provides a device covering both the old and the new geometry.
+    pub fn resize(&mut self, blocks: u64) -> Result<()> {
+        self.writable()?;
+        if !(MIN_BLOCKS..=MAX_BLOCKS).contains(&blocks) || blocks > geometry(&self.disk.dev)?.1 {
+            return Err(Error::Invalid);
+        }
+        if bitmap_blocks(blocks) != self.space.nbm() {
+            return Err(Error::Unsupported);
+        }
+        self.sync()?;
+        if blocks == self.total { return Ok(()); }
+        if (blocks..self.total).any(|block| self.space.is_used(block)) {
+            return Err(Error::NoSpace);
+        }
+        self.space.resize_within_bitmap(blocks);
+        self.total = blocks;
+        self.mutations += 1;
+        self.sync()
     }
 
     /// Volume usage.

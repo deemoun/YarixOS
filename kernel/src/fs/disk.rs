@@ -4,8 +4,8 @@
 //! # Mount policy (boot, [`mount_data`])
 //! `data=<dev>` on the command line picks the device (`data=none`: no data disk); otherwise
 //! every block device is considered in discovery order. A device holding a yarix-fs volume is
-//! mounted (read-only if the device is); a **blank** writable device (both superblock slots
-//! all zeros) is formatted first; anything else (foreign or damaged data) is logged and left
+//! mounted (read-only if the device is); a **blank** writable device (all sectors
+//! verified zero) is formatted first; anything else (foreign or damaged data) is logged and left
 //! untouched. The first success is mounted at `/data`. No disk: no `/data`, boot goes on.
 //!
 //! # Locking

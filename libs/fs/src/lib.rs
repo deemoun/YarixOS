@@ -172,6 +172,12 @@ extern crate std;
 mod cache;
 mod crc;
 mod dir;
+pub mod partitions;
+mod volume;
+pub mod btrfs;
+pub mod ntfs;
+pub mod exfat;
+pub mod ext;
 pub mod fat;
 pub mod iso9660;
 /// Read-only logical block source for removable filesystems.
@@ -381,3 +387,4 @@ impl core::fmt::Debug for DirEntry {
         f.debug_struct("DirEntry").field("ino", &self.ino).field("kind", &self.kind).field("name", &self.name()).finish()
     }
 }
+pub mod resize;

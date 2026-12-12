@@ -541,7 +541,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
         }
         if handles.len() == 2 { crate::screen::console_fallback(); }
-        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_READ));
+        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
         s.queue.insert(thread(
             s.image,
             6,

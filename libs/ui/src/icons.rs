@@ -78,6 +78,7 @@ pub enum Icon {
     Browser,
     Monitor,
     Drive,
+    Eject,
 }
 
 impl Icon {
@@ -164,6 +165,7 @@ impl Icon {
         Icon::Browser,
         Icon::Monitor,
         Icon::Drive,
+        Icon::Eject,
     ];
 
     /// Stable lower-case names (kebab-case of the variant), parallel to [`Icon::ALL`]: used
@@ -227,6 +229,7 @@ impl Icon {
         "browser",
         "monitor",
         "drive",
+        "eject",
     ];
 
     /// The icon's stable name, e.g. `"file-text"` for [`Icon::FileText`].
@@ -519,6 +522,7 @@ pub fn icon_ops(icon: Icon, ops: &mut Vec<IconOp>) {
             &[(12, 3), (8, 9), (8, 15), (12, 21), (16, 15), (16, 9), (12, 3)],
             &[(3, 12), (21, 12)],
         ],
+        Eject => &[&[(4, 14), (12, 5), (20, 14), (4, 14)], &[(4, 19), (20, 19)]],
         Drive => &[
             &[(3, 13), (6, 5), (18, 5), (21, 13), (21, 19), (3, 19), (3, 13), (21, 13)],
             &[(15, 16), (18, 16)],

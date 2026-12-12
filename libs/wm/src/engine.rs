@@ -720,6 +720,8 @@ impl Engine {
         if matches!(self.menu.anchor, crate::shell::MenuAnchor::DesktopItem(..)) && self.menu.open {
             self.close_menu();
         }
+        let eject=links.iter().any(|v| v.command.starts_with("/media/"));
+        if self.panel.eject!=eject {self.panel.eject=eject;self.relayout_panel();}
         self.desktop_items = links;
         self.rebuild_desktop_tiles();
         self.last_desktop_click = None;

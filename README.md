@@ -364,3 +364,9 @@ samples of at least 250 ms each. The score in scenes per second is the reciproca
 of the sum of the median pass times. Display presentation is outside the timer.
 For repeatable comparisons, record the build profile, hardware or QEMU accelerator,
 and whether the desktop was running alongside the benchmark.
+
+### Git hook setup
+
+Run `git config --local core.hooksPath .githooks` once per checkout to enable the
+pre-commit size check. It checks staged content and rejects individual files
+over 32 MiB. Both bundled QtClock packages fit within this limit.
