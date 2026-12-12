@@ -181,7 +181,7 @@ impl QemuConfig {
             "-device".into(),
             self.virtio("keyboard", false),
             "-device".into(),
-            self.virtio("tablet", true),
+            self.virtio(if std::env::var_os("YARIX_GAME_MOUSE").as_deref() == Some(std::ffi::OsStr::new("1")) { "mouse" } else { "tablet" }, true),
         ]);
         if self.rng && self.bus == Bus::Pci {
             d.extend([

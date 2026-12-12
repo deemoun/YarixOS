@@ -551,7 +551,7 @@ impl Category {
     fn of(app: &AppEntry) -> Self {
         match app.name.as_str() {
             "Help" | "About YarixOS" | "System Log" | "Application Installer" => Self::System,
-            "DOSBox Pure" | "Game 3D" | "Lights Out" => Self::Games,
+            "DOSBox Pure" | "Game 3D" | "Vibe Strike" | "Lights Out" => Self::Games,
             "Gemini Commander" => Self::Files,
             "FeatherPad" => Self::Accessories,
             "Player" => Self::Media,

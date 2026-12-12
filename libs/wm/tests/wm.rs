@@ -715,3 +715,29 @@ fn category_navigation_keeps_the_menu_open_until_an_app_is_chosen() {
         assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/files".into() }]);
     }
 }
+
+#[test]
+fn capture_keeps_relative_motion_and_releases_on_focus_change() {
+    let mut r = Raw::new();
+    let c = r.client();
+    r.window(c, 1, 400, 300);
+    r.wait(300);
+    r.req(c, Request::SetPointerCapture { window: 1, on: true });
+    r.take(c);
+    let origin = r.eng.pointer();
+    r.eng.pointer_motion_relative(400, 2400, -700);
+    r.eng.pointer_motion_relative(401, 300, 50);
+    r.drain();
+    assert_eq!(r.eng.pointer(), origin);
+    assert_eq!(r.eng.cursor(), None);
+    assert!(r.take(c).contains(&Event::PointerDelta { window: 1, dx: 2700, dy: -650 }));
+    let other = r.client();
+    r.window(other, 1, 300, 200);
+    r.wait(300);
+    r.take(c);
+    r.req(c, Request::SetPointerCapture { window: 1, on: true });
+    r.eng.pointer_motion_relative(800, 100, 50);
+    r.drain();
+    assert_ne!(r.eng.pointer(), origin);
+    assert!(!r.take(c).iter().any(|e| matches!(e, Event::PointerDelta { .. })));
+}

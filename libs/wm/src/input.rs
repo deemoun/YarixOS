@@ -129,8 +129,23 @@ impl Engine {
         }
     }
 
-    /// Updates hover highlights, enter/leave/motion and the cursor for the pointer position.
+    /// Capture ends on focus loss or window teardown. Restore hover at the old position.
+    pub(crate) fn set_capture(&mut self, owner: Option<u32>) {
+        if self.capture == owner {
+            return;
+        }
+        self.capture = owner;
+        self.capture_absolute = None;
+        self.grab = Grab::None;
+        self.buttons = 0;
+        self.hover();
+    }
+    /// Update hover highlights, enter/leave events and the cursor at the pointer position.
     fn hover(&mut self) {
+        if self.capture.is_some() {
+            self.set_cursor(None);
+            return;
+        }
         let p = self.pointer;
         let hit = self.hit(p);
         let held = match self.grab {
@@ -232,9 +247,22 @@ impl Engine {
 
     // ---- pointer --------------------------------------------------------------------------
 
+    /// Complete a tablet report. Devices may report only the axis that changed.
+    pub fn pointer_axes(&mut self, now: u64, x: Option<i32>, y: Option<i32>) {
+        let p = self.capture_absolute.unwrap_or(self.pointer);
+        self.pointer_motion(now, x.unwrap_or(p.x), y.unwrap_or(p.y));
+    }
+
     /// Absolute pointer motion to screen pixel `(x, y)` (clamped to the screen).
     pub fn pointer_motion(&mut self, now: u64, x: i32, y: i32) {
         self.now = self.now.max(now);
+        if self.capture.is_some() {
+            let p = Point::new(x, y);
+            if let Some(old) = self.capture_absolute.replace(p) {
+                self.pointer_motion_relative(now, x.saturating_sub(old.x), y.saturating_sub(old.y));
+            }
+            return;
+        }
         let p = Point::new(x.clamp(0, self.screen.w - 1), y.clamp(0, self.screen.h - 1));
         if p == self.pointer {
             return;
@@ -263,6 +291,11 @@ impl Engine {
 
     /// Relative pointer motion (mouse), in pixels.
     pub fn pointer_motion_relative(&mut self, now: u64, dx: i32, dy: i32) {
+        if let Some(i) = self.capture.and_then(|id| self.idx(id)) {
+            let w = &self.wins[i];
+            self.send(w.client, Event::PointerDelta { window: w.cid, dx, dy });
+            return;
+        }
         let p = self.pointer;
         self.pointer_motion(now, p.x.saturating_add(dx), p.y.saturating_add(dy));
     }
@@ -271,6 +304,13 @@ impl Engine {
     pub fn pointer_button(&mut self, now: u64, button: Button, pressed: bool) {
         self.now = self.now.max(now);
         let bit = button_bit(button);
+        if let Some(i) = self.capture.and_then(|id| self.idx(id)) {
+            let w = &self.wins[i];
+            self.send(w.client, Event::PointerButton {
+                window: w.cid, x: 0, y: 0, button, pressed, mods: self.kbd.mods(),
+            });
+            return;
+        }
         if pressed {
             if self.buttons & bit != 0 {
                 return;

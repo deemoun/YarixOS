@@ -31,6 +31,13 @@ impl Engine {
 
     pub(crate) fn send(&mut self, client: ClientId, ev: Event) {
         let Some(c) = self.clients.iter_mut().find(|c| c.id == client) else { return };
+        if let Event::PointerDelta {window, dx, dy} = ev
+            && let Some((cid, Event::PointerDelta {window:w,dx:x,dy:y})) = self.events.back_mut()
+            && *cid == client && *w == window {
+            *x = x.saturating_add(dx);
+            *y = y.saturating_add(dy);
+            return;
+        }
         // Coalesce motion: a client that is behind only needs the latest position.
         if let Event::PointerMotion { window, .. } = ev
             && let Some((cid, last)) = self.events.back_mut()
@@ -238,6 +245,7 @@ impl Engine {
                 self.send(c, Event::FocusOut { window: cid });
             }
         }
+        self.set_capture(None);
         self.clear_pinyin();
         self.focus = id;
         self.kbd.cancel_repeat();
@@ -459,6 +467,7 @@ impl Engine {
             self.wins.remove(i);
         }
         if self.focus == Some(id) {
+            self.set_capture(None);
             self.focus = None;
             self.focus_next(Some(id));
         }

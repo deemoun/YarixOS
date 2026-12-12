@@ -1235,6 +1235,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibestrike"
+version = "0.2.0"
+dependencies = [
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+]
+
+[[package]]
 name = "wc"
 version = "0.2.0"
 dependencies = [

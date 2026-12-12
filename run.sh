@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# A relative device allows captured games to keep turning at desktop edges.
+export YARIX_GAME_MOUSE="${YARIX_GAME_MOUSE:-1}"
 export YARIX_LAUNCH_DIR="$PWD"
 cd "$(dirname "$0")"
 

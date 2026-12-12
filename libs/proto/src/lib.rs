@@ -848,6 +848,13 @@ pub enum Request {
         /// Maximum height.
         max_height: u32,
     },
+    /// Route relative motion and buttons to the focused window and hide the pointer.
+    SetPointerCapture {
+        /// Window id.
+        window: u32,
+        /// Enable capture until explicitly released or focus changes.
+        on: bool,
+    },
     /// The cursor shape to show while the pointer is over the window's content.
     SetCursor {
         /// Window id.
@@ -989,6 +996,15 @@ pub enum Event {
     PointerLeave {
         /// Window id.
         window: u32,
+    },
+    /// Relative motion delivered during pointer capture.
+    PointerDelta {
+        /// Capturing window.
+        window: u32,
+        /// Horizontal displacement.
+        dx: i32,
+        /// Vertical displacement.
+        dy: i32,
     },
     /// Pointer motion in content coordinates (also outside the content while a button
     /// pressed in it is held).
@@ -1466,6 +1482,11 @@ impl Request {
                     w.u32(*v);
                 }
             }
+            Request::SetPointerCapture { window, on } => {
+                w.u8(27);
+                w.u32(*window);
+                w.bool(*on);
+            }
             Request::SetCursor { window, shape } => {
                 w.u8(8);
                 w.u32(*window);
@@ -1586,6 +1607,7 @@ impl Request {
                 max_width: r.u32()?,
                 max_height: r.u32()?,
             },
+            27 => Request::SetPointerCapture { window: r.u32()?, on: r.bool()? },
             8 => Request::SetCursor {
                 window: r.u32()?,
                 shape: CursorShape::from_code(r.u8()?).ok_or(DecodeError::BadValue)?,
@@ -1630,6 +1652,7 @@ impl Event {
             | Event::Configure { window, .. }
             | Event::PointerEnter { window, .. }
             | Event::PointerLeave { window }
+            | Event::PointerDelta { window, .. }
             | Event::PointerMotion { window, .. }
             | Event::PointerButton { window, .. }
             | Event::Scroll { window, .. }
@@ -1672,6 +1695,12 @@ impl Event {
             Event::PointerLeave { window } => {
                 w.u8(4);
                 w.u32(*window);
+            }
+            Event::PointerDelta { window, dx, dy } => {
+                w.u8(22);
+                w.u32(*window);
+                w.i32(*dx);
+                w.i32(*dy);
             }
             Event::PointerMotion { window, x, y } => {
                 w.u8(5);
@@ -1784,6 +1813,7 @@ impl Event {
             },
             3 => Event::PointerEnter { window: r.u32()?, x: r.i32()?, y: r.i32()? },
             4 => Event::PointerLeave { window: r.u32()? },
+            22 => Event::PointerDelta { window: r.u32()?, dx: r.i32()?, dy: r.i32()? },
             5 => Event::PointerMotion { window: r.u32()?, x: r.i32()?, y: r.i32()? },
             6 => Event::PointerButton {
                 window: r.u32()?,

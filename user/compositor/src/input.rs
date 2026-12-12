@@ -94,12 +94,7 @@ impl Decoder {
 
     fn flush(&mut self, eng: &mut Engine, now: u64) {
         if self.x.is_some() || self.y.is_some() {
-            let p = eng.pointer();
-            eng.pointer_motion(
-                now,
-                self.x.take().unwrap_or(p.x),
-                self.y.take().unwrap_or(p.y),
-            );
+            eng.pointer_axes(now, self.x.take(), self.y.take());
         }
         if self.dx != 0 || self.dy != 0 {
             eng.pointer_motion_relative(now, self.dx, self.dy);

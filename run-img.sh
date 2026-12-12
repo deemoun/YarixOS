@@ -59,11 +59,13 @@ if ! "$tcg"; then
         Linux-aarch64) if [ -w /dev/kvm ]; then accel=kvm; cpu=host; gic=host; fi ;;
     esac
 fi
+pointer=virtio-tablet-device
+if [ "${YARIX_GAME_MOUSE:-1}" = 1 ]; then pointer=virtio-mouse-device; fi
 set -- -machine "virt,acpi=off,gic-version=$gic" -accel "$accel" -cpu "$cpu" -m 512 -smp 2 \
     -nodefaults -serial stdio -monitor none -bios "$code" -boot menu=on,splash-time=0 \
     -global virtio-mmio.force-legacy=false -drive "if=none,id=os,format=raw,file=$(escape "$image")" \
     -device virtio-blk-device,drive=os,bootindex=0 -device virtio-gpu-device \
-    -device virtio-keyboard-device -device virtio-tablet-device -device virtio-rng-device \
+    -device virtio-keyboard-device -device "$pointer" -device virtio-rng-device \
     -netdev user,id=net -device virtio-net-device,netdev=net \
     -fsdev "local,id=shared,security_model=none,path=$(escape "$share")" -device virtio-9p-device,fsdev=shared,mount_tag=shared
 if "$headless"; then set -- "$@" -display none; else

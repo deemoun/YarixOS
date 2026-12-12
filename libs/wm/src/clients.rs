@@ -157,6 +157,14 @@ impl Engine {
                 }
                 self.configure(i, true);
             }
+            Request::SetPointerCapture { window, on } => {
+                if let Some(i) = self.idx_of(client, window) {
+                    let id = self.wins[i].id;
+                    if on && self.focus == Some(id) || !on && self.capture == Some(id) {
+                        self.set_capture(on.then_some(id));
+                    }
+                }
+            }
             Request::SetCursor { window, shape } => {
                 let Some(i) = self.idx_of(client, window) else {
                     return self.protocol_error(client, ErrorCode::BadWindow, window);
