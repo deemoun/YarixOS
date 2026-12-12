@@ -2,6 +2,7 @@
 #![no_main]
 extern crate alloc;
 mod combat;
+mod hud;
 mod levels;
 mod scenery;
 use levels::{LEVELS, Level};
@@ -34,6 +35,7 @@ struct Game {
     gun: Loadout,
     held: bool,
     flash: f32,
+    draw_in: f32,
     pain: f32,
     fire: bool,
     active: bool,
@@ -64,6 +66,7 @@ impl Game {
             gun: Loadout::new(),
             held: false,
             flash: 0.,
+            draw_in: 1.,
             pain: 0.,
             fire: false,
             active: true,
@@ -110,6 +113,7 @@ impl Game {
         }
         self.advance_mutants(dt);
         self.gun.tick(dt);
+        self.draw_in = (self.draw_in - dt * 5.).max(0.);
         self.time += dt;
         self.flash = (self.flash - dt).max(0.);
         self.pain = (self.pain - dt).max(0.);
@@ -131,6 +135,7 @@ impl Game {
         audio: &sound::Effects,
         depth: &mut [f32],
         scene: &mut Scenery,
+        hands: &hud::Hands,
     ) {
         let bounds = c.bounds();
         let (w, h) = (bounds.w, bounds.h);
@@ -202,51 +207,9 @@ impl Game {
         rect(c, x + 3, y, 6, 1, col);
         rect(c, x, y - 8, 1, 6, col);
         rect(c, x, y + 3, 1, 6, col);
-        rect(c, w / 2 + 30, h - 29, 36, 29, 0x282f38);
-        rect(c, w / 2 + 34, h - 38, 19, 24, 0x485860);
-        if self.gun.slot == 1 {
-            rect(c, w / 2 + 42, h - 50, 12, 28, 0x39433b);
-            rect(c, w / 2 + 52, h - 28, 33, 15, 0x657452);
-        }
-        draw_ammo(c, &self.gun, h);
-        if self.flash > 0.07 {
-            rect(c, w / 2 + 38, h - 48, 10, 12, 0xffd25d)
-        }
-        rect(c, 9, h - 15, 104, 9, 0x23262b);
-        rect(
-            c,
-            11,
-            h - 13,
-            self.health,
-            5,
-            if self.pain > 0. { 0xff563b } else { 0x69e3b9 },
-        );
-        for i in 0..self.count() {
-            rect(c, w - 15 - i as i32 * 12, h - 15, 8, 8, 0xffa34d)
-        }
+        hands.draw(c, self);
+        hud::draw(c, self);
     }
-}
-fn draw_ammo(c: &mut Canvas, gun: &Loadout, h: i32) {
-    const DIGITS: [u16; 10] = [
-        0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717,
-    ];
-    let color = if gun.reload > 0. { 0xffc55b } else { 0xe4e7dc };
-    let mut x = 128;
-    for n in [gun.ammo[gun.slot], gun.reserve[gun.slot]] {
-        for digit in [n / 10, n % 10] {
-            let bits = DIGITS[digit as usize];
-            for row in 0..5 {
-                for col in 0..3 {
-                    if bits & (1 << (14 - row * 3 - col)) != 0 {
-                        rect(c, x + col * 2, h - 18 + row * 2, 2, 2, color);
-                    }
-                }
-            }
-            x += 8;
-        }
-        x += 8;
-    }
-    rect(c, 146, h - 14, 3, 2, color);
 }
 fn rect(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: u32) {
     if w > 0 && h > 0 {
@@ -269,6 +232,7 @@ fn run() -> Result<()> {
         DEFAULT_HEIGHT as u32,
     )?;
     let mut scene = Scenery::new();
+    let hands = hud::Hands::new();
     let mut g = Game::new(0);
     let audio = sound::Effects::new();
     let mut depth = alloc::vec::Vec::new();
@@ -313,11 +277,16 @@ fn run() -> Result<()> {
                         audio.toggle_music();
                     }
                     if down && !ended {
+                        let previous = g.gun.slot;
                         match key {
                             Key::Char('1') => g.gun.select(0),
                             Key::Char('2') => g.gun.select(1),
                             Key::Char('r') => g.gun.start_reload(),
                             _ => {}
+                        }
+                        if previous != g.gun.slot {
+                            g.draw_in = 1.;
+                            g.flash = 0.;
                         }
                     }
                     if down
@@ -354,7 +323,7 @@ fn run() -> Result<()> {
             if !ended && g.active {
                 g.tick(dt);
                 depth.resize(bounds.w as usize, 0.);
-                g.render(canvas, &audio, &mut depth, &mut scene);
+                g.render(canvas, &audio, &mut depth, &mut scene, &hands);
             }
             let finished = !ended && (g.count() == 0 || g.health == 0);
             ended |= finished;

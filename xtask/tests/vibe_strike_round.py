@@ -46,13 +46,13 @@ def check(arch):
         def ammo():
             pixels, _ = frame()
             values = []
-            for x in [128, 152]:
+            for x in [width-106, width-58]:
                 value = 0
-                for dx in [0, 8]:
+                for dx in [0, 16]:
                     bits = 0
                     for row in range(5):
                         for col in range(3):
-                            bits = bits*2 + (color(pixels,x+dx+2*col,height-18+2*row)
+                            bits = bits*2 + (color(pixels,x+dx+4*col,height-42+4*row)
                                              in (bytes.fromhex("e4e7dc"), bytes.fromhex("ffc55b")))
                     value = 10*value + DIGITS.index(bits)
                 values.append(value)

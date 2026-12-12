@@ -4,6 +4,10 @@ Select **Games → Vibe Strike**. Tab starts a fresh round on the other map.
 After clearing a map, Enter advances and R replays it. F11 toggles fullscreen,
 M toggles music and Escape returns to the desktop.
 
+The circular minimap turns with the player. The amber panels show health,
+elapsed round time and the current loadout. Orange dots count remaining
+mutants. Keys 1 and 2 switch between the two fictional loadouts.
+
 ## 01 · Red Gorge
 
 ![Red Gorge in the ARM64 guest](../../docs/screenshots/vibestrike-red-gorge.png)
@@ -48,3 +52,11 @@ The original generated atlas in src/atlas.rgb565 is a 768×768 little-endian
 RGB565 image with three rows of 256×256 tiles. The first two rows contain
 wall, floor and industrial or entrance textures per theme. The last row
 holds three green-screen sprite poses. The game expands them once on startup.
+
+## First-person artwork
+
+The [FreeCS HUD](https://github.com/parhelia512/FreeCS/blob/master/Source/Client/HUD.c)
+inspired the separate status displays. The artwork and implementation here
+are original. The 512 KiB hands.rgb565 sheet holds two stacked 512×256
+green-screen poses. The HUD decodes them once and uses the existing
+nearest-neighbour blitter for presentation. Motion is sprite-based.
