@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vibe_abi::{Stat, StatFs, fs as vfs, rights};
+use yarixos_abi::{Stat, StatFs, fs as vfs, rights};
 
 use super::{
     File, FileSystem, Node, Resolved, UserPath, is_mount_point, mount_for, resolve_comps,
@@ -173,6 +173,13 @@ pub fn rename_mode(from:&str,to:&str,noreplace:bool) -> KResult<()> {
     s.fs.rename(&*s.dir, &s.name, &*d.dir, &d.name)
 }
 
+pub fn chmod(path: &str, mode: u16) -> KResult<()> {
+    let up = UserPath::parse(path)?;
+    let (volume, _, _) = mount_for(up.comps())?;
+    writable(&volume)?;
+    super::OpenNode::new(path)?.chmod(mode)
+}
+
 pub fn stat(path: &str) -> KResult<Stat> {
     let up = UserPath::parse(path)?;
     let comps = up.comps();
@@ -196,7 +203,7 @@ pub fn statfs(path: &str) -> KResult<StatFs> {
 pub fn list(path: &str) -> KResult<Vec<String>> {
     let (f, _) = open(path, vfs::READ | vfs::DIRECTORY)?;
     let mut out = Vec::new();
-    let mut ents = alloc::vec![vibe_abi::DirEntry::empty(); 16];
+    let mut ents = alloc::vec![yarixos_abi::DirEntry::empty(); 16];
     loop {
         let n = f.readdir(&mut ents)?;
         if n == 0 {

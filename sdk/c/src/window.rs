@@ -1,13 +1,14 @@
 //! Thread-confined opaque windows for C and C++ raster toolkits.
 use alloc::boxed::Box;
 use core::ffi::{CStr, c_char};
-use vibe_app::{Connection, Event, Window, WindowOptions};
-use vibe_gfx::{BlitMode, Point, Region, View};
-use vibe_proto::Key;
+use yarixos_app::{Connection, Event, Window, WindowOptions};
+use yarixos_gfx::{BlitMode, Point, Region, View};
+use yarixos_proto::Key;
 
 struct Surface {
     connection: Connection,
     window: Window,
+    payload: alloc::string::String,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -40,7 +41,11 @@ unsafe extern "C" fn yarix_window_open(
     let Ok(window) = connection.create_window(&WindowOptions::new(title, width, height)) else {
         return core::ptr::null_mut();
     };
-    Box::into_raw(Box::new(Surface { connection, window }))
+    Box::into_raw(Box::new(Surface {
+        connection,
+        window,
+        payload: Default::default(),
+    }))
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_window_close(surface: *mut Surface) {
@@ -49,6 +54,7 @@ unsafe extern "C" fn yarix_window_close(surface: *mut Surface) {
         let Surface {
             mut connection,
             window,
+            ..
         } = *unsafe { Box::from_raw(surface) };
         let _ = window.destroy(&mut connection);
     }
@@ -57,7 +63,7 @@ unsafe extern "C" fn yarix_window_close(surface: *mut Surface) {
 #[unsafe(no_mangle)]
 extern "C" fn yarix_window_set_fullscreen(surface: Option<&mut Surface>, on: i32) -> i32 {
     let Some(s) = surface else { return -1 };
-    let request = vibe_proto::Request::SetFullscreen {
+    let request = yarixos_proto::Request::SetFullscreen {
         window: s.window.id(),
         on: on != 0,
     };
@@ -71,7 +77,10 @@ extern "C" fn yarix_window_set_fullscreen(surface: Option<&mut Surface>, on: i32
 #[unsafe(no_mangle)]
 extern "C" fn yarix_window_watch_theme(surface: Option<&mut Surface>) -> i32 {
     let Some(s) = surface else { return -1 };
-    match s.connection.send(&vibe_proto::Request::GetAppearanceSettings) {
+    match s
+        .connection
+        .send(&yarixos_proto::Request::GetAppearanceSettings)
+    {
         Ok(_) => 0,
         Err(_) => -1,
     }
@@ -113,7 +122,7 @@ fn key_code(key: Key) -> i32 {
 }
 
 impl Surface {
-    fn next(&mut self, wait: bool) -> vibe_rt::Result<Option<Input>> {
+    fn next(&mut self, wait: bool) -> yarixos_rt::Result<Option<Input>> {
         loop {
             let mut e = Input::default();
             if let Some(size) = self.window.apply_configure(&mut self.connection)? {
@@ -123,7 +132,7 @@ impl Surface {
                 e.a = self
                     .window
                     .states()
-                    .has(vibe_proto::WindowStates::FULLSCREEN) as i32;
+                    .has(yarixos_proto::WindowStates::FULLSCREEN) as i32;
                 return Ok(Some(e));
             }
             let Some(event) = self.connection.poll()? else {
@@ -183,8 +192,27 @@ impl Surface {
                     8
                 }
                 Event::PointerLeave { .. } => 9,
+                Event::Clipboard { text } => {
+                    self.payload = text;
+                    e.a = self.payload.len() as i32;
+                    11
+                }
+                Event::FileClipboard { paths, .. } if !paths.is_empty() => {
+                    self.payload = paths;
+                    e.a = self.payload.len() as i32;
+                    13
+                }
+                Event::FileDropped { path, .. } => {
+                    self.payload = path;
+                    e.a = self.payload.len() as i32;
+                    12
+                }
                 Event::FullSettings { settings } => {
-                    e.a = if settings.classic { 2 } else { settings.dark as i32 };
+                    e.a = if settings.classic {
+                        2
+                    } else {
+                        settings.dark as i32
+                    };
                     10
                 }
                 _ => continue,
@@ -254,14 +282,14 @@ unsafe extern "C" fn yarix_window_present(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_window_event_fd(surface: *const Surface) -> i32 {
-    use vibe_rt::handle::AsHandle;
+    use yarixos_rt::handle::AsHandle;
     super::finish((|| {
         // SAFETY: caller retains the live window on its owning thread during this call.
         let surface = unsafe { surface.as_ref() }.ok_or(22)?;
         let handle = surface
             .connection
             .as_handle()
-            .duplicate(vibe_abi::rights::SAME)
+            .duplicate(yarixos_abi::rights::SAME)
             .map_err(super::errno)?;
         let file = super::description(handle, true, false)?;
         let mut table = super::TABLE.lock();
@@ -288,4 +316,51 @@ unsafe extern "C" fn yarix_screen_size(width: *mut i32, height: *mut i32) -> i32
         height.write(conn.screen.h);
     }
     0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_window_request_clipboard(s: &mut Surface) -> i32 {
+    s.connection
+        .send(&yarixos_proto::Request::GetClipboard)
+        .and_then(|_| s.connection.send(&yarixos_proto::Request::WatchFileClipboard))
+        .map_or(-1, |_| 0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_window_payload(s: &Surface) -> *const c_char {
+    s.payload.as_ptr().cast()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn yarix_window_copy(
+    s: &mut Surface,
+    ptr: *const u8,
+    count: u32,
+    kind: u32,
+) -> i32 {
+    if ptr.is_null()
+        || count as usize
+            > (if kind == 2 {
+                4096
+            } else {
+                yarixos_proto::MAX_CLIPBOARD
+            })
+    {
+        return -1;
+    }
+    // SAFETY: the caller supplies count readable bytes for this synchronous copy.
+    let data = unsafe { core::slice::from_raw_parts(ptr, count as usize) };
+    let Ok(text) = core::str::from_utf8(data) else {
+        return -1;
+    };
+    let request = match kind {
+        0 => yarixos_proto::Request::SetClipboard { text: text.into() },
+        1 => yarixos_proto::Request::SetFileClipboard {
+            paths: text.into(),
+            cut: false,
+        },
+        2 => yarixos_proto::Request::DropFile { path: text.into() },
+        _ => return -1,
+    };
+    s.connection.send(&request).map_or(-1, |_| 0)
 }

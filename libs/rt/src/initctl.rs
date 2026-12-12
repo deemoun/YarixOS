@@ -46,7 +46,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_abi::{obj, rights};
+use yarixos_abi::{obj, rights};
 
 use crate::channel::Channel;
 use crate::error::{Error, Result};
@@ -407,7 +407,7 @@ impl Client {
         let mut hs = Vec::new();
         let mut last = None;
         // A queue holds at most `CHANNEL_QUEUE_MAX` messages.
-        for _ in 0..=vibe_abi::limits::CHANNEL_QUEUE_MAX {
+        for _ in 0..=yarixos_abi::limits::CHANNEL_QUEUE_MAX {
             match self.ch.read(&mut buf, &mut hs) {
                 Ok(()) => {
                     if let Some(s) = SshdState::decode(&buf) {
@@ -424,7 +424,7 @@ impl Client {
 
     /// Waits for the next snapshot until `deadline` (tests, command-line tools).
     pub fn next(&self, deadline: Option<crate::time::Instant>) -> Result<SshdState> {
-        use vibe_abi::signals;
+        use yarixos_abi::signals;
         loop {
             if let Some(s) = self.latest()? {
                 return Ok(s);

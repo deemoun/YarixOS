@@ -4,12 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-abi = { workspace = true }
-vibe-fs = { workspace = true, features = ["std"] }
-vibe-http = { workspace = true }
-vibe-json = { workspace = true }
-vibe-agent = { workspace = true }
-vibe-ssh = { workspace = true }
-vibe-tls = { workspace = true }
-vibe-crypto = { workspace = true }
-vibe-flate = { workspace = true }
+yarixos-abi = { workspace = true }
+yarix-fs = { workspace = true, features = ["std"] }
+yarixos-http = { workspace = true }
+yarixos-json = { workspace = true }
+yarixos-agent = { workspace = true }
+yarixos-ssh = { workspace = true }
+yarixos-tls = { workspace = true }
+yarixos-crypto = { workspace = true }
+yarixos-flate = { workspace = true }

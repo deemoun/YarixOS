@@ -23,12 +23,12 @@ use monitor::fmt;
 use monitor::graph::{Painter, Style, memory_color, network_colors};
 use monitor::net::{Rates, peak, scale_for};
 use monitor::table::{Col, ProcSample, Table, ThreadSample, Threads, state_name};
-use vibe_app::{Context, SourceId, WindowOptions};
-use vibe_rt::time::Instant;
-use vibe_rt::{println, sysinfo};
-use vibe_ui::*;
+use yarixos_app::{Context, SourceId, WindowOptions};
+use yarixos_rt::time::Instant;
+use yarixos_rt::{println, sysinfo};
+use yarixos_ui::*;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -124,7 +124,7 @@ struct Monitor {
     selected: Option<u64>,
     end_button: WidgetId,
     /// Resource that opens processes by pid (from the launcher), if granted.
-    resource: Option<vibe_rt::Handle>,
+    resource: Option<yarixos_rt::Handle>,
     /// Processes "End process" refuses: this process's ancestors.
     protected: Vec<u64>,
     /// (pid, private, shared) bytes of the last sample, for the detail pane.
@@ -174,14 +174,14 @@ impl Monitor {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Monitor {
         let si = sysinfo::system().ok();
         let ncpu = si.map_or(1, |s| s.cpu_count as usize).clamp(1, MAX_CPUS);
-        let trace = vibe_rt::process::args().any(|a| a == "--trace");
-        let tab = if vibe_rt::process::args().any(|a| a == "--network") { 2 } else { 0 };
+        let trace = yarixos_rt::process::args().any(|a| a == "--trace");
+        let tab = if yarixos_rt::process::args().any(|a| a == "--network") { 2 } else { 0 };
         let mut m = Monitor {
             cx: cx.clone(),
             timer: cx.every_visible(1000, Msg::Sample),
             period: 1000,
             trace,
-            me: vibe_rt::process::pid(),
+            me: yarixos_rt::process::pid(),
             overview: WidgetId::NONE,
             processes: WidgetId::NONE,
             tab,
@@ -224,7 +224,7 @@ impl Monitor {
             threads: WidgetId::NONE,
             selected: None,
             end_button: WidgetId::NONE,
-            resource: vibe_rt::process::take_startup_handle_of_type(vibe_rt::abi::obj::RESOURCE),
+            resource: yarixos_rt::process::take_startup_handle_of_type(yarixos_rt::abi::obj::RESOURCE),
             protected: Vec::new(),
             mem_split: Vec::new(),
             status: WidgetId::NONE,
@@ -332,7 +332,7 @@ impl Monitor {
                     m.network = b.scroll().fill().visible(tab == 2).padding(16).spacing(8).children(|b| {
                         b.row().spacing(8).children(|b| {
                             b.heading("HTTP and HTTPS exchanges").fill();
-                            b.caption("").tone(vibe_ui::Tone::Warning).bind(&mut m.capture_status);
+                            b.caption("").tone(yarixos_ui::Tone::Warning).bind(&mut m.capture_status);
                             b.button("Start capture").bind(&mut m.capture_button).on_click(Msg::Capture);
                         });
                         b.list(Vec::<String>::new()).height(96).on_select(Msg::Exchange).bind(&mut m.exchanges);
@@ -498,7 +498,7 @@ impl Monitor {
             return;
         };
         let mut bytes = vec![0; 32 * (16384 + 12)];
-        let Ok(n) = vibe_rt::sys::net_packet_detail(handle.raw(), id, &mut bytes) else {
+        let Ok(n) = yarixos_rt::sys::net_packet_detail(handle.raw(), id, &mut bytes) else {
             if self.packet_pages.is_empty() { ui.set_text(self.packet_detail, "Capture expired or packet inspection unavailable."); }
             return;
         };
@@ -543,7 +543,7 @@ impl Monitor {
             return;
         };
         let mut buf = [0; 3072];
-        let Ok(n) = vibe_rt::sys::http_view(h.raw(), 0, false, 0, &mut buf) else { return };
+        let Ok(n) = yarixos_rt::sys::http_view(h.raw(), 0, false, 0, &mut buf) else { return };
         let mut lines = core::str::from_utf8(&buf[..n]).unwrap_or("").lines();
         self.capture_on = lines.next() == Some("1");
         ui.set_text(self.capture_status, if self.capture_on { "● Capturing" } else { "" });
@@ -570,7 +570,7 @@ impl Monitor {
         let Some(h) = &self.resource else { return };
         for (side, offset) in self.exchange_offset.into_iter().enumerate() {
             let mut buf = [0; 1024];
-            let Ok(n) = vibe_rt::sys::http_view(h.raw(), id, side == 1, offset, &mut buf) else {
+            let Ok(n) = yarixos_rt::sys::http_view(h.raw(), id, side == 1, offset, &mut buf) else {
                 ui.set_text(self.exchange_text[side], "Exchange expired.");
                 continue;
             };
@@ -592,7 +592,7 @@ impl Monitor {
     fn refresh_requests(&mut self, ui: &mut Ui<Msg>) {
         self.refresh_exchanges(ui);
         let mut packets = alloc::vec![0; 8192];
-        let text = match vibe_rt::sys::net_packet_history(&mut packets) {
+        let text = match yarixos_rt::sys::net_packet_history(&mut packets) {
             Ok(0) => "Waiting for network traffic…",
             Ok(n) => core::str::from_utf8(&packets[..n]).unwrap_or("Invalid packet record"),
             Err(_) => "Packet history unavailable",
@@ -605,19 +605,19 @@ impl Monitor {
             if index.is_some() { self.load_packet(ui); }
         }
         let mut buf = [0; 3072];
-        let text = match vibe_rt::sys::net_request_history(&mut buf) {
+        let text = match yarixos_rt::sys::net_request_history(&mut buf) {
             Ok(0) => "Waiting for HTTP requests…",
             Ok(n) => core::str::from_utf8(&buf[..n]).unwrap_or("Invalid activity record"),
             Err(_) => "Request history unavailable",
         };
         ui.set_text(self.requests, text);
         let mut peers = Vec::new();
-        if let Ok(sockets) = vibe_rt::net::sockets() {
+        if let Ok(sockets) = yarixos_rt::net::sockets() {
             for socket in sockets {
-                if let Some(peer) = vibe_rt::net::SocketAddr::from_abi(&socket.peer) {
+                if let Some(peer) = yarixos_rt::net::SocketAddr::from_abi(&socket.peer) {
                     let protocol = match socket.kind {
-                        vibe_rt::abi::net::KIND_STREAM => "TCP",
-                        vibe_rt::abi::net::KIND_DGRAM => "UDP",
+                        yarixos_rt::abi::net::KIND_STREAM => "TCP",
+                        yarixos_rt::abi::net::KIND_DGRAM => "UDP",
                         _ => "ICMP",
                     };
                     peers.push(format!("PID {}  {protocol}  {peer}", socket.pid));
@@ -782,7 +782,7 @@ impl Monitor {
 
     /// One `net_info`: throughput since the last sample, totals, the card's texts.
     fn sample_net(&mut self, ui: &mut Ui<Msg>, uptime_ns: u64, now_ms: u64) {
-        let i = vibe_rt::net::interface().ok();
+        let i = yarixos_rt::net::interface().ok();
         let state = match &i {
             Some(i) if i.present => NetState::Up,
             Some(i) if i.disabled => NetState::Off,
@@ -852,10 +852,10 @@ impl Monitor {
         if self.protected.contains(&pid) {
             return;
         }
-        let r = vibe_rt::process::Process::open(
+        let r = yarixos_rt::process::Process::open(
             res,
             pid,
-            vibe_rt::abi::rights::BASIC | vibe_rt::abi::rights::MANAGE,
+            yarixos_rt::abi::rights::BASIC | yarixos_rt::abi::rights::MANAGE,
         )
         .and_then(|p| p.kill());
         match r {
@@ -976,10 +976,10 @@ impl Monitor {
             let r = Rect::new(0, 0, d.size().w, d.size().h);
             if let Some(why) = empty {
                 d.canvas.fill_rect(r, t.colors.surface);
-                let st = vibe_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text_dim);
-                let w = vibe_gfx::measure(&st, why) as i32;
+                let st = yarixos_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text_dim);
+                let w = yarixos_gfx::measure(&st, why) as i32;
                 let p = Point::new((r.w - w) / 2, r.h / 2 + t.px(4));
-                vibe_gfx::draw_text(&mut d.canvas, d.glyphs, &st, p, why);
+                yarixos_gfx::draw_text(&mut d.canvas, d.glyphs, &st, p, why);
                 return;
             }
             painter.paint(&mut d.canvas, d.glyphs, &t, r, rx, now, &st);
@@ -1036,15 +1036,15 @@ impl Monitor {
             let cols = n.min(4) as i32;
             let gap = px(16);
             let w = (size.w - gap * (cols - 1)) / cols;
-            let small = vibe_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text_dim);
-            let strong = vibe_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text);
+            let small = yarixos_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text_dim);
+            let strong = yarixos_gfx::TextStyle::new(t.fonts.ui, t.small_size, t.colors.text);
             let mut s = String::new();
             for (c, h) in hist.iter().enumerate().take(n) {
                 let (col, row) = ((c % 4) as i32, (c / 4) as i32);
                 let x = col * (w + gap);
                 let y = row * px(CORE_ROW_H);
                 let label = format!("CPU {c}");
-                vibe_gfx::draw_text(
+                yarixos_gfx::draw_text(
                     &mut d.canvas,
                     d.glyphs,
                     &small,
@@ -1053,8 +1053,8 @@ impl Monitor {
                 );
                 let v = h.last().map_or(0.0, |s| s.1);
                 fmt::percent0(&mut s, v);
-                let vw = vibe_gfx::measure(&strong, &s) as i32;
-                vibe_gfx::draw_text(
+                let vw = yarixos_gfx::measure(&strong, &s) as i32;
+                yarixos_gfx::draw_text(
                     &mut d.canvas,
                     d.glyphs,
                     &strong,
@@ -1144,7 +1144,7 @@ impl App for Monitor {
             Msg::End => self.end_selected(ui),
             Msg::Capture => {
                 if let Some(h) = &self.resource {
-                    let _ = vibe_rt::sys::http_capture(h.raw(), !self.capture_on);
+                    let _ = yarixos_rt::sys::http_capture(h.raw(), !self.capture_on);
                     self.refresh_exchanges(ui);
                 }
             }
@@ -1159,7 +1159,7 @@ impl App for Monitor {
                 if next {
                     if let (Some(h), Some(id)) = (&self.resource, self.exchange_id) {
                         let mut check = [0];
-                        if vibe_rt::sys::http_view(h.raw(), id, side == 1, *offset + 1024, &mut check) == Ok(1) {
+                        if yarixos_rt::sys::http_view(h.raw(), id, side == 1, *offset + 1024, &mut check) == Ok(1) {
                             *offset += 1024;
                         }
                     }
@@ -1212,7 +1212,7 @@ impl App for Monitor {
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("System Monitor", 860, 600)
             .app("System Monitor", Icon::Monitor)
             .min_size(560, 420),

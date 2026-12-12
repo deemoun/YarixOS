@@ -28,7 +28,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use vibe_crypto::hash::{Hash, Sha256};
+use yarixos_crypto::hash::{Hash, Sha256};
 
 use crate::message::ProviderId;
 

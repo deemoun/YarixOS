@@ -36,7 +36,7 @@ use crate::{bootargs, info, warn};
 
 pub use super::observer::Observer;
 
-pub use vibe_abi::DisplayRect as Rect;
+pub use yarixos_abi::DisplayRect as Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {

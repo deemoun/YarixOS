@@ -284,7 +284,7 @@ pub fn decode(xml: &[u8]) -> Result<Fields> {
                     }
                     // Keep declared attributes together under the stable component or permission name.
                     let attributes =
-                        vibe_json::Value::Object(attrs.into_iter().collect()).to_string();
+                        yarixos_json::Value::Object(attrs.into_iter().collect()).to_string();
                     if fields.insert(key, attributes).is_some() {
                         return Err(format!("Repeated {tag} declaration for {name}"));
                     }

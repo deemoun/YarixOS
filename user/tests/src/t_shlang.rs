@@ -6,12 +6,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_rt::abi::signals;
-use vibe_rt::process::Command;
-use vibe_rt::session::{Capture, READ_BUDGET, Session, capture};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tty::WinSize;
-use vibe_rt::{AsHandle, fs, println};
+use yarixos_rt::abi::signals;
+use yarixos_rt::process::Command;
+use yarixos_rt::session::{Capture, READ_BUDGET, Session, capture};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tty::WinSize;
+use yarixos_rt::{AsHandle, fs, println};
 
 use crate::{Test, check, check_eq};
 
@@ -849,7 +849,7 @@ fn ctrl_c_builtin_loops() {
     let mut acc = Vec::new();
     until(&mut s, &mut acc, "$ ");
     s.send(b"i=0; while true; do i=$((i+1)); done; echo never\r");
-    vibe_rt::time::sleep(Duration::from_millis(100));
+    yarixos_rt::time::sleep(Duration::from_millis(100));
     let t = Instant::now();
     s.interrupt();
     until(&mut s, &mut acc, "^C\n");
@@ -857,11 +857,11 @@ fn ctrl_c_builtin_loops() {
     until(&mut s, &mut acc, "st=130 big=1\n");
     println!("  ctrl-c of a builtin loop: {} us", t.elapsed().as_micros());
     s.send(b"f() { while :; do :; done; }; f; echo never\r");
-    vibe_rt::time::sleep(Duration::from_millis(50));
+    yarixos_rt::time::sleep(Duration::from_millis(50));
     s.interrupt();
     until(&mut s, &mut acc, "^C\n");
     s.send(b"read x; echo never\r");
-    vibe_rt::time::sleep(Duration::from_millis(50));
+    yarixos_rt::time::sleep(Duration::from_millis(50));
     s.interrupt();
     until(&mut s, &mut acc, "^C\n");
     s.send(b"echo alive $?\r");
@@ -1350,7 +1350,7 @@ fn bash_corpus() {
         let d = format!("/data/shlang-corpus/{i}");
         fs::create_dir_all(&d).unwrap();
         // Bash's output is its standard output: messages go to an error stream (dropped).
-        let (w, _) = vibe_rt::channel::Channel::create().unwrap();
+        let (w, _) = yarixos_rt::channel::Channel::create().unwrap();
         let c = capture(
             Command::new(SH)
                 .arg("-c")
@@ -1438,8 +1438,8 @@ fn error_corpus() {
 /// Runs `cmd` with its input at its end and its output and error stream apart, both read
 /// to their end (10 s at most, then killed): (output, errors, exit code).
 fn two_streams(cmd: Command) -> (Vec<u8>, Vec<u8>, i64) {
-    use vibe_rt::channel::Channel;
-    use vibe_rt::handle::{wait_item, wait_many};
+    use yarixos_rt::channel::Channel;
+    use yarixos_rt::handle::{wait_item, wait_many};
     let (in_w, in_r) = Channel::create().unwrap();
     drop(in_w);
     let (out_r, out_w) = Channel::create().unwrap();
@@ -1458,7 +1458,7 @@ fn two_streams(cmd: Command) -> (Vec<u8>, Vec<u8>, i64) {
             while open[k] {
                 match ch.read(&mut buf, &mut Vec::new()) {
                     Ok(()) => got[k].extend_from_slice(&buf),
-                    Err(vibe_rt::Error::SHOULD_WAIT) => break,
+                    Err(yarixos_rt::Error::SHOULD_WAIT) => break,
                     Err(_) => open[k] = false,
                 }
             }
@@ -1527,7 +1527,7 @@ fn ctrl_c_pipelines() {
         "f() { while :; do :; done; }; f | cat",
     ] {
         s.send(format!("{line}; echo never\r").as_bytes());
-        vibe_rt::time::sleep(Duration::from_millis(300));
+        yarixos_rt::time::sleep(Duration::from_millis(300));
         let t = Instant::now();
         s.interrupt();
         until(&mut s, &mut acc, "^C\n");
@@ -1545,7 +1545,7 @@ fn ctrl_c_pipelines() {
     }
     // The `^C` is not written into the pipe.
     s.send(format!("f() {{ while :; do :; done; }}; f | cat > {d}/out\r").as_bytes());
-    vibe_rt::time::sleep(Duration::from_millis(300));
+    yarixos_rt::time::sleep(Duration::from_millis(300));
     s.interrupt();
     until(&mut s, &mut acc, "^C\n");
     s.send(format!("echo st=$?; cat {d}/out; echo end\r").as_bytes());
@@ -1704,17 +1704,17 @@ fn error_stream() {
             .current_dir("/")
             .arg(&"x".repeat(n));
         if err {
-            c = c.stderr(vibe_rt::channel::Channel::create().unwrap().0.into_handle());
+            c = c.stderr(yarixos_rt::channel::Channel::create().unwrap().0.into_handle());
         }
         match c.spawn() {
             Ok(p) => p.wait().is_ok(),
             Err(e) => {
-                check_eq!(e, vibe_rt::Error::TOO_BIG);
+                check_eq!(e, yarixos_rt::Error::TOO_BIG);
                 false
             }
         }
     };
-    let room = vibe_rt::process::ARGS_ROOM;
+    let room = yarixos_rt::process::ARGS_ROOM;
     let max = (room - 64..room).rev().find(|&n| fits(n, false));
     check!(max.is_some_and(|n| fits(n, true) && !fits(n + 1, true) && !fits(n + 1, false)));
     // Syntax: only 0, 1 and 2, and only 2>&1 and >&2.
@@ -1730,7 +1730,7 @@ fn error_stream() {
         "tests child:say o eeeeeeeeeeeeeeee 100000000 2>&1 >/dev/null | sleep 100",
     ] {
         s.send(format!("{line}; echo never\r").as_bytes());
-        vibe_rt::time::sleep(Duration::from_millis(300));
+        yarixos_rt::time::sleep(Duration::from_millis(300));
         let t = Instant::now();
         s.interrupt();
         until(&mut s, &mut acc, "^C\n");
@@ -1760,9 +1760,9 @@ fn error_stream() {
 /// `sh -c script` with its output and error stream apart but on one channel (two handles):
 /// what came out, in the order it was written, and the number of writes.
 fn one_channel(script: &str) -> (String, usize) {
-    use vibe_rt::channel::Channel;
+    use yarixos_rt::channel::Channel;
     let (r, w) = Channel::create().unwrap();
-    let e = w.as_handle().duplicate(vibe_rt::abi::rights::SAME).unwrap();
+    let e = w.as_handle().duplicate(yarixos_rt::abi::rights::SAME).unwrap();
     let (in_w, in_r) = Channel::create().unwrap();
     drop(in_w);
     let p = Command::new(SH)
@@ -1782,7 +1782,7 @@ fn one_channel(script: &str) -> (String, usize) {
                 all.extend_from_slice(&buf);
                 writes += 1;
             }
-            Err(vibe_rt::Error::SHOULD_WAIT) => {
+            Err(yarixos_rt::Error::SHOULD_WAIT) => {
                 let sig = signals::READABLE | signals::PEER_CLOSED;
                 if r.as_handle().wait(sig, deadline(20)).is_err() {
                     break;

@@ -3,10 +3,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use vibe_crypto::hash::{Hash, Sha256};
-use vibe_rt::{Error, Result, cli::Io, fs::File, io::Read, process};
+use yarixos_crypto::hash::{Hash, Sha256};
+use yarixos_rt::{Error, Result, cli::Io, fs::File, io::Read, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn digest(reader: &mut dyn Read) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();

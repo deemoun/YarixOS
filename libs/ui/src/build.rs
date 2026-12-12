@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use vibe_gfx::Color;
+use yarixos_gfx::Color;
 
 use crate::event::CursorShape;
 use crate::icons::Icon;
@@ -53,7 +53,7 @@ pub mod marker {
 /// [`WidgetRef`] to configure it; containers take their children in a closure:
 ///
 /// ```
-/// # use vibe_ui::*;
+/// # use yarixos_ui::*;
 /// # #[derive(Clone)] enum Msg { Name }
 /// # fn f(b: &mut Builder<'_, Msg>) {
 /// b.row().spacing(8).children(|b| {
@@ -783,7 +783,7 @@ impl<'a, M: Clone + 'static> WidgetRef<'a, M, marker::List> {
     }
 
     /// Reports a left-button row drag released outside this list, in window coordinates.
-    pub fn on_row_drop(mut self, f: fn(vibe_gfx::Point) -> M) -> Self {
+    pub fn on_row_drop(mut self, f: fn(yarixos_gfx::Point) -> M) -> Self {
         self.list().row_drag = true;
         self.on(Trigger::RowDrop, Handler::RowDrop(f))
     }

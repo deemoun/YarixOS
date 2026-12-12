@@ -4,6 +4,9 @@
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
 #include <QTimer>
+#include <QFile>
+#include <QDBusUnixFileDescriptor>
+#include <unistd.h>
 #include <QDBusObjectPath>
 #include <QDBusArgument>
 #include <QVariantMap>
@@ -16,6 +19,12 @@ public:
     }
 
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
+        if (message.interface() == "org.yarixos.Echo" && message.member() == "ReadFile" && message.signature() == "h") {
+            auto file = message.arguments().first().value<QDBusUnixFileDescriptor>();
+            char bytes[32];
+            auto n = read(file.fileDescriptor(), bytes, sizeof(bytes));
+            return bus.send(message.createReply(n < 0 ? QString("read failed") : QString::fromUtf8(bytes,n)));
+        }
         if (message.interface() != QStringLiteral("org.yarixos.Echo") ||
             message.member() != QStringLiteral("Echo") || message.signature() != QStringLiteral("s"))
             return false;
@@ -69,7 +78,12 @@ static int checkDesktop(QCoreApplication &app, QDBusConnection &bus, bool picker
         options.insert("current_folder", QByteArray("/data/home"));
         options.insert("current_name", "portal-check.txt");
     }
-    reply = invoke(portal, desktop, picker ? "org.freedesktop.portal.FileChooser" : "org.freedesktop.portal.OpenURI",
+    QFile document("/data/portal-document.txt");
+    if (app.arguments().contains("--check-open-file")) {
+        if (!document.open(QIODevice::ReadOnly)) return 1;
+        reply = invoke(portal, desktop, "org.freedesktop.portal.OpenURI", "OpenFile",
+            {"", QVariant::fromValue(QDBusUnixFileDescriptor(document.handle())), options});
+    } else reply = invoke(portal, desktop, picker ? "org.freedesktop.portal.FileChooser" : "org.freedesktop.portal.OpenURI",
                    picker ? (save ? "SaveFile" : "OpenFile") : "OpenURI",
                    {"", picker ? "Guest file picker" : "http://127.0.0.1/",
                     options});
@@ -83,9 +97,24 @@ static int checkDesktop(QCoreApplication &app, QDBusConnection &bus, bool picker
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     auto bus = QDBusConnection::sessionBus();
-    if (app.arguments().contains("--check-desktop")) return checkDesktop(app,bus,false);
+    if (app.arguments().contains("--check-desktop") || app.arguments().contains("--check-open-file")) return checkDesktop(app,bus,false);
     if (app.arguments().contains("--check-picker")) return checkDesktop(app,bus,true);
     if (app.arguments().contains("--check-save")) return checkDesktop(app,bus,true,true);
+    if (app.arguments().contains("--check-fd")) {
+        QFile file("/etc/dbus-1/session.conf");
+        if (!file.open(QIODevice::ReadOnly) || !file.seek(1)) return 2;
+        auto request = QDBusMessage::createMethodCall("org.yarixos.Echo", "/echo", "org.yarixos.Echo", "ReadFile");
+        request << QVariant::fromValue(QDBusUnixFileDescriptor(file.handle()));
+        auto reply = bus.call(request,QDBus::Block,5000);
+        if (reply.type()!=QDBusMessage::ReplyMessage || reply.arguments().isEmpty() ||
+            !reply.arguments().first().toString().startsWith("busconfig>")) {
+            fprintf(stderr,"descriptor exchange failed: %s %s\n",qPrintable(reply.errorMessage()),
+                qPrintable(reply.arguments().value(0).toString()));
+            return 1;
+        }
+        puts("session descriptor received");
+        return 0;
+    }
     Echo echo;
     if (!bus.registerVirtualObject(QStringLiteral("/echo"), &echo) ||
         !bus.registerService(QStringLiteral("org.yarixos.Echo"))) {

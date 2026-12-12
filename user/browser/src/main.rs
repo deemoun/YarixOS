@@ -52,7 +52,7 @@ struct Browser {
 impl Browser {
     fn build(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Self {
         let none = WidgetId::NONE;
-        let help = vibe_rt::process::args().nth(1) == Some("--manual");
+        let help = yarixos_rt::process::args().nth(1) == Some("--manual");
         let mut a = Self {
             help,
             cx: cx.clone(),
@@ -72,7 +72,7 @@ impl Browser {
             pressed: None,
             busy: false,
         };
-        let initial = vibe_rt::process::args()
+        let initial = yarixos_rt::process::args()
             .nth(1)
             .map(String::from)
             .unwrap_or_else(|| HOME.into());
@@ -323,7 +323,7 @@ impl App for Browser {
     }
 }
 fn main() -> i32 {
-    let help = vibe_rt::process::args().nth(1) == Some("--manual");
+    let help = yarixos_rt::process::args().nth(1) == Some("--manual");
     let name = if help { "Help" } else { "Browser" };
     run(
         WindowOptions::new(

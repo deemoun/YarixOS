@@ -2,7 +2,7 @@
 //! is waiting, then deliver a single key without a newline.
 #![no_std]
 #![no_main]
-use vibe_rt::{
+use yarixos_rt::{
     abi::signals,
     handle::AsHandle,
     process::Command,
@@ -11,7 +11,7 @@ use vibe_rt::{
     tty::WinSize,
 };
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let size = WinSize {

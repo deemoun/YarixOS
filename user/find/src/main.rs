@@ -12,11 +12,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::cli::Io;
-use vibe_rt::fs::{self, path};
-use vibe_rt::process;
+use yarixos_rt::cli::Io;
+use yarixos_rt::fs::{self, path};
+use yarixos_rt::process;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const USAGE: &str = "usage: find [PATH...] [-name PATTERN] [-type f|d] [-mindepth N] [-maxdepth N] [-print|-print0]\n";
 

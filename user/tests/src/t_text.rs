@@ -6,10 +6,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_rt::fs;
-use vibe_rt::process::Command;
-use vibe_rt::session::{Capture, capture};
-use vibe_rt::time::{Duration, Instant};
+use yarixos_rt::fs;
+use yarixos_rt::process::Command;
+use yarixos_rt::session::{Capture, capture};
+use yarixos_rt::time::{Duration, Instant};
 
 use crate::{Test, check, check_eq};
 
@@ -574,7 +574,7 @@ fn pathological_regex() {
     let ms = t0.elapsed().as_millis();
     // Linear: each run is ~10^6 VM steps; backtracking would never finish.
     check!(ms < 20_000, "pathological patterns took {} ms", ms);
-    vibe_rt::println!("  pathological regexes over 100 KB: {} ms", ms);
+    yarixos_rt::println!("  pathological regexes over 100 KB: {} ms", ms);
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -641,7 +641,7 @@ fn input_limits() {
         c.code,
         text(&c)
     );
-    vibe_rt::println!(
+    yarixos_rt::println!(
         "  endless input refused: sort {} ms, diff {} ms",
         sort_ms,
         t0.elapsed().as_millis()

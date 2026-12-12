@@ -6,7 +6,7 @@
 
 use alloc::string::String;
 
-use vibe_gfx::{Point, Size};
+use yarixos_gfx::{Point, Size};
 
 /// A logical key (layout already applied by the host).
 ///

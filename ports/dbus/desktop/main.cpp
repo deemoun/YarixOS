@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QDBusUnixFileDescriptor>
+#include <yarix/local.h>
 #include <QDBusConnection>
 #include <QDBusAbstractAdaptor>
 #include <QDir>
@@ -89,7 +91,7 @@ class Portal : public QObject, protected QDBusContext {
     Q_PROPERTY(uint version READ version CONSTANT)
     quint64 serial = 0;
 public:
-    uint version() const { return 1; }
+    uint version() const { return 2; }
 
     Request *request(const QVariantMap &options) {
         QString token = options.value("handle_token", QString("yarix%1").arg(++serial)).toString();
@@ -110,19 +112,38 @@ public:
     }
 
 public slots:
+    QDBusObjectPath OpenFile(const QString &, const QDBusUnixFileDescriptor &file, const QVariantMap &options) {
+        char path[4096];
+        int n = yarix_file_path(file.fileDescriptor(), path, sizeof(path));
+        if (n <= 0) {
+            sendErrorReply(QDBusError::InvalidArgs, "Expected a readable, named regular file");
+            return {};
+        }
+        auto name = QString::fromUtf8(path, n);
+        // Never hand an executable to the launcher through a document request.
+        if (!QStringList{"txt","md","log","conf","ini","json","csv","xml"}.contains(QFileInfo(name).suffix().toLower())) {
+            sendErrorReply(QDBusError::NotSupported, "Only text documents are supported");
+            return {};
+        }
+        return launch(name, options);
+    }
     QDBusObjectPath OpenURI(const QString &, const QString &uri, const QVariantMap &options) {
         QUrl url(uri, QUrl::StrictMode);
         if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https")) {
             sendErrorReply(QDBusError::NotSupported, "Supported URI schemes are http and https");
             return {};
         }
+        return launch(QString::fromLatin1(url.toEncoded()),options);
+    }
+private:
+    QDBusObjectPath launch(const QString &target, const QVariantMap &options) {
         if (options.value("ask").toBool() || options.value("writable").toBool()) {
             sendErrorReply(QDBusError::InvalidArgs, "Unsupported option");
             return {};
         }
         auto req = request(options);
         if (!req) return {};
-        QTimer::singleShot(0, req, [req,url] {
+        QTimer::singleShot(0, req, [req,target] {
             if (req->path.isEmpty()) return;
             auto child = new QProcess(req);
             QObject::connect(child, &QProcess::finished, req, [req](int code, QProcess::ExitStatus status) {
@@ -131,7 +152,7 @@ public slots:
             QObject::connect(child, &QProcess::errorOccurred, req, [req](QProcess::ProcessError e) {
                 if (e == QProcess::FailedToStart) req->finish(2);
             });
-            child->start("/bin/open", {"--", QString::fromLatin1(url.toEncoded())});
+            child->start("/bin/open", {"--", target});
         });
         return QDBusObjectPath(req->path);
     }

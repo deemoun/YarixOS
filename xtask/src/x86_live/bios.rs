@@ -4,6 +4,7 @@ pub(super) fn install(
     disk: &mut [u8],
     app: &[u8],
     dest: &Path,
+    native: bool,
     offset: usize,
     capacity: usize,
 ) -> Result<(), String> {
@@ -43,6 +44,7 @@ pub(super) fn install(
             "-c",
             "boot/x86-live/bios.S",
         ])
+        .arg(format!("-DNATIVE={}", u8::from(native)))
         .arg(format!("-DPAYLOAD={}", offset / 512))
         .arg(format!("-DENTRY={}", 0x1000000 + entry))
         .arg(format!("-DCHUNKS={}", size.div_ceil(32768)))

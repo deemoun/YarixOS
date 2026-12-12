@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use vibe_tls::der;
-use vibe_tls::pem;
-use vibe_tls::roots::{self, RootStore, RootsError, UserCert};
-use vibe_tls::x509::cert::Cert;
-use vibe_tls::x509::{CertError, ServerName, TrustAnchors, alg, name};
+use yarixos_tls::der;
+use yarixos_tls::pem;
+use yarixos_tls::roots::{self, RootStore, RootsError, UserCert};
+use yarixos_tls::x509::cert::Cert;
+use yarixos_tls::x509::{CertError, ServerName, TrustAnchors, alg, name};
 
 struct Rng(u64);
 

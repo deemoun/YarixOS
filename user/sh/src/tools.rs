@@ -6,9 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sh::syntax::NO_ARRAYS;
-use vibe_rt::fs::{self, OpenOptions};
-use vibe_rt::time::Duration;
-use vibe_rt::{env, random};
+use yarixos_rt::fs::{self, OpenOptions};
+use yarixos_rt::time::Duration;
+use yarixos_rt::{env, random};
 
 use crate::Shell;
 use crate::builtins::is_builtin;
@@ -276,7 +276,7 @@ impl Shell {
             let mut name = String::from(&path[..path.len() - xs]);
             let mut seed = [0u8; 32];
             if random::fill(&mut seed).is_err() {
-                let t = vibe_rt::time::Instant::now().as_nanos().to_le_bytes();
+                let t = yarixos_rt::time::Instant::now().as_nanos().to_le_bytes();
                 seed[..8].copy_from_slice(&t);
                 seed[8] = self.random() as u8;
             }
@@ -294,7 +294,7 @@ impl Shell {
             };
             match r {
                 Ok(()) => return out!(self, "{}\n", name),
-                Err(vibe_rt::Error::ALREADY_EXISTS) => continue,
+                Err(yarixos_rt::Error::ALREADY_EXISTS) => continue,
                 Err(e) => return err!(self, "mktemp: {}: {}\n", name, msg(e)),
             }
         }

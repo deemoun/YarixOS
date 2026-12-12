@@ -176,11 +176,11 @@ impl Firmware {
             })
         }
     }
-    pub fn present(&self, source: &[u32], damage: &[vibe_gfx::Rect]) {
+    pub fn present(&self, source: &[u32], damage: &[yarixos_gfx::Rect]) {
         let (w, h) = self.size;
         assert_eq!(source.len(), (w * h) as usize);
         for rect in damage {
-            let r = rect.intersect(&vibe_gfx::Rect::new(0, 0, w, h));
+            let r = rect.intersect(&yarixos_gfx::Rect::new(0, 0, w, h));
             if r.w <= 0 || r.h <= 0 {
                 continue;
             }

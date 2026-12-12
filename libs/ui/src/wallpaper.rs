@@ -1,5 +1,5 @@
 //! Circuit-board desktop artwork shared by the compositor and Appearance previews.
-use vibe_gfx::{Canvas, Color, GradientStop, LinearGradient, PointF, Rect};
+use yarixos_gfx::{Canvas, Color, GradientStop, LinearGradient, PointF, Rect};
 
 /// Draw the Yarix processor and its routed traces into the supplied desktop bounds.
 pub fn draw(c: &mut Canvas<'_>, r: Rect, dark: bool) {

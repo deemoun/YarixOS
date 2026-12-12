@@ -2,12 +2,12 @@
 #![no_main]
 extern crate alloc;
 use alloc::vec::Vec;
-use vibe_rt::{
+use yarixos_rt::{
     posix::{STDOUT, Stdio},
     process,
 };
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let Ok(mut io) = Stdio::from_startup() else {

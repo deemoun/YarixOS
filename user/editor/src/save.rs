@@ -1,8 +1,8 @@
 //! The atomic-save plan and the texts shown about the document.
 //!
-//! **Atomic save** (performed by the app with `vibe_rt::fs`): write the encoded text to a
+//! **Atomic save** (performed by the app with `yarixos_rt::fs`): write the encoded text to a
 //! temporary file *in the same directory* ([`temp_path`]), `sync_all` it, then `rename` it
-//! over the target (atomic on vibe-fs: after a crash the disk shows the old file or the new
+//! over the target (atomic on yarix-fs: after a crash the disk shows the old file or the new
 //! one, never a mix), then `fs::sync` so the rename is durable. On any error the temporary
 //! file is removed and the target is untouched.
 

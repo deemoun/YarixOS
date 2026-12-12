@@ -1,4 +1,4 @@
-//! curl: transfer a URL (HTTP/1.1 over `vibe_http`; `https://` over TLS 1.3, `vibe_rt::tls`).
+//! curl: transfer a URL (HTTP/1.1 over `yarixos_http`; `https://` over TLS 1.3, `yarixos_rt::tls`).
 //!
 //! `curl [options] URL` writes the body to standard output. Options: `-o FILE` (write to
 //! FILE), `-O` (to the URL's file name), `-L` (follow redirects), `-I` (HEAD, show headers),
@@ -36,16 +36,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_http::http::{self, Error as HErr, Options, Request, Trace};
-use vibe_http::url::Url;
-use vibe_rt::cli::Io;
-use vibe_rt::fs::File;
-use vibe_rt::net::{self, HttpNetError};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tls::{self, HttpsConnector, Problem};
-use vibe_rt::{Error, process};
+use yarixos_http::http::{self, Error as HErr, Options, Request, Trace};
+use yarixos_http::url::Url;
+use yarixos_rt::cli::Io;
+use yarixos_rt::fs::File;
+use yarixos_rt::net::{self, HttpNetError};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tls::{self, HttpsConnector, Problem};
+use yarixos_rt::{Error, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const USAGE: &str = "usage: curl [-o FILE | -O] [-L] [-I] [-i] [-s] [-v] [-f] [-X METHOD] \
 [-H 'Name: value'] [-d DATA] [-A AGENT] [--max-time SECS] [--connect-timeout SECS] URL\n";
@@ -70,7 +70,7 @@ struct Opts {
 
 /// `p` against the working directory (inherited from the shell; `/data` by default).
 fn home_path(p: &str) -> String {
-    vibe_rt::env::absolute(p).into_owned()
+    yarixos_rt::env::absolute(p).into_owned()
 }
 
 fn parse(args: &[&str]) -> Result<Opts, String> {
@@ -221,7 +221,7 @@ fn main() -> i32 {
     }
     let url = match Url::parse(&url_s) {
         Ok(u) => u,
-        Err(vibe_http::url::UrlError::UnsupportedScheme) => {
+        Err(yarixos_http::url::UrlError::UnsupportedScheme) => {
             fail!(1, "Protocol not supported: {url_s}")
         }
         Err(e) => fail!(3, "URL rejected: {e}"),

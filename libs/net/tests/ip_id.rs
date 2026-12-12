@@ -5,8 +5,8 @@
 mod common;
 
 use common::*;
-use vibe_net::wire::{eth, ipv4};
-use vibe_net::*;
+use yarixos_net::wire::{eth, ipv4};
+use yarixos_net::*;
 
 /// The raw IPv4 headers of the frames a host sends while two hosts talk TCP and UDP.
 #[test]

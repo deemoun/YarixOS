@@ -1,7 +1,7 @@
 //! settings: the vibeOS Settings app — appearance, display, network, keyboard, date & time,
 //! storage, about.
 //!
-//! Every control talks to the compositor through `vibe_app`'s settings API: a change is a
+//! Every control talks to the compositor through `yarixos_app`'s settings API: a change is a
 //! `SetSetting` request, applied to the whole desktop at once and saved by the compositor in
 //! `/data/etc/desktop.conf`; the app's controls only ever show what the compositor reports
 //! back (`watch_settings`), so they stay right when the shell's quick menu changes something.
@@ -26,15 +26,15 @@ mod remote;
 use alloc::format;
 use alloc::string::String;
 
-use vibe_app::dialogs::{DialogMsg, Dialogs};
-use vibe_app::{Context, Resolution, Setting, Settings, WindowOptions};
-use vibe_rt::fs;
-use vibe_rt::process::Command;
-use vibe_ui::*;
+use yarixos_app::dialogs::{DialogMsg, Dialogs};
+use yarixos_app::{Context, Resolution, Setting, Settings, WindowOptions};
+use yarixos_rt::fs;
+use yarixos_rt::process::Command;
+use yarixos_ui::*;
 
 use pages::Ids;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 /// Sidebar sections, in order.
 struct Section {
@@ -74,7 +74,8 @@ pub enum Msg {
     Tick(u32),
     Tile(usize, CanvasEvent),
     Motion(bool),
-    Layout(usize),
+    Layout(usize, bool),
+    Shortcut(usize),
     Typed,
     Zone(usize),
     Offset(f32),
@@ -121,7 +122,7 @@ struct SettingsApp {
 
 impl SettingsApp {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> SettingsApp {
-        let fonts = vibe_app::fonts().ok();
+        let fonts = yarixos_app::fonts().ok();
         let (light, dark) = match fonts {
             Some(f) => (Theme::light(f).colors, Theme::dark(f).colors),
             None => (ui.theme().colors, ui.theme().colors),
@@ -159,7 +160,7 @@ impl SettingsApp {
         a.net.init(ui);
         a.remote.init(ui);
         // Accept a stable section name for shortcuts and a numeric index for existing callers.
-        let mut args = vibe_rt::process::args().skip(1);
+        let mut args = yarixos_rt::process::args().skip(1);
         while let Some(a0) = args.next() {
             if a0 == "--page"
                 && let Some(page) = args.next()
@@ -222,7 +223,7 @@ impl SettingsApp {
     /// Updates the clock texts and schedules the next tick just after the next second.
     fn tick(&mut self, ui: &mut Ui<Msg>) {
         if self.section == SOUND {
-            let volume = vibe_rt::sys::audio_volume().ok();
+            let volume = yarixos_rt::sys::audio_volume().ok();
             ui.set_enabled(self.ids.volume, volume.is_some());
             if let Some(value) = volume {
                 ui.set_value(self.ids.volume, f32::from(value));
@@ -233,7 +234,7 @@ impl SettingsApp {
             ui.after(1000, Msg::Tick(self.tick_gen));
             return;
         }
-        let Ok(ns) = vibe_rt::time::wall_clock_ns() else {
+        let Ok(ns) = yarixos_rt::time::wall_clock_ns() else {
             ui.set_text(self.ids.time, "No clock");
             ui.set_text(self.ids.date, "This machine has no real-time clock");
             self.ticking = false;
@@ -273,7 +274,12 @@ impl SettingsApp {
             ui.set_text(self.ids.theme_caption, theme_caption(s));
         }
         ui.set_checked(self.ids.motion, s.reduce_motion);
-        ui.set_selected(self.ids.layout, Some(if s.layout == "fr" { 1 } else { 0 }));
+        for (i, id) in self.ids.layouts.iter().enumerate() {
+            let bit = 1 << i;
+            ui.set_checked(*id, s.layouts & bit != 0);
+            ui.set_enabled(*id, s.layouts != bit);
+        }
+        ui.set_selected(self.ids.shortcut, Some(s.shortcut as usize));
         ui.set_text(self.ids.layout_hint, layout_hint(&s.layout));
         ui.set_selected(self.ids.zone, Some(clock::zone_index(s.tz_minutes)));
         ui.set_value(self.ids.offset, s.tz_minutes as f32);
@@ -288,7 +294,7 @@ impl SettingsApp {
         self.net.draw_glyph(ui);
         if self.ticking {
             // New zone or format: show it now, keep the tick schedule.
-            if let Ok(ns) = vibe_rt::time::wall_clock_ns() {
+            if let Ok(ns) = yarixos_rt::time::wall_clock_ns() {
                 let t = clock::local(ns, tz);
                 ui.set_text(self.ids.time, &clock::time_text(&t, h24));
                 ui.set_text(self.ids.date, &clock::date_text(&t));
@@ -317,7 +323,7 @@ impl SettingsApp {
             ui.set_selected(self.ids.resolution, Some(k));
         }
         // Scales that would leave less than the minimum logical screen are disabled.
-        let allowed = pages::SCALES.map(|p| vibe_proto::scale_allowed(res, p));
+        let allowed = pages::SCALES.map(|p| yarixos_proto::scale_allowed(res, p));
         ui.set_items_enabled(self.ids.scale, &allowed);
         if let Some(k) = pages::SCALES.iter().position(|&p| p == s.scale) {
             ui.set_selected(self.ids.scale, Some(k));
@@ -338,13 +344,13 @@ impl SettingsApp {
             .min();
         match blocked {
             Some(p) => {
-                let need_w = vibe_proto::MIN_LOGICAL_W * p as u32 / 100;
-                let need_h = vibe_proto::MIN_LOGICAL_H * p as u32 / 100;
+                let need_w = yarixos_proto::MIN_LOGICAL_W * p as u32 / 100;
+                let need_h = yarixos_proto::MIN_LOGICAL_H * p as u32 / 100;
                 ui.set_text(
                     self.ids.scale_note,
                     &format!(
                         "{} % and above need a screen of at least {} \u{d7} {}, so that it stays at least {} \u{d7} {} at that size.",
-                        p, need_w, need_h, vibe_proto::MIN_LOGICAL_W, vibe_proto::MIN_LOGICAL_H
+                        p, need_w, need_h, yarixos_proto::MIN_LOGICAL_W, yarixos_proto::MIN_LOGICAL_H
                     ),
                 );
                 ui.set_visible(self.ids.scale_note, true);
@@ -362,7 +368,7 @@ impl SettingsApp {
                         pages::res_text(res)
                     ),
                 );
-                vibe_rt::println!(
+                yarixos_rt::println!(
                     "settings: resolution {}x{} refused",
                     want.width,
                     want.height
@@ -380,7 +386,7 @@ impl SettingsApp {
             static NOTED: core::sync::atomic::AtomicBool =
                 core::sync::atomic::AtomicBool::new(false);
             if !NOTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
-                vibe_rt::println!("settings: resolution fixed at {}x{}", res.width, res.height);
+                yarixos_rt::println!("settings: resolution fixed at {}x{}", res.width, res.height);
             }
         }
     }
@@ -476,7 +482,15 @@ fn theme_caption(s: &Settings) -> &'static str {
 }
 
 fn layout_hint(layout: &str) -> &'static str {
-    if layout == "fr" {
+    if layout == "zh" {
+        "Type a pinyin syllable. Space or 1–9 selects a character from the panel. Use [ and ] for more, Esc to cancel."
+    } else if layout == "uk" {
+        "Active layout: Ukrainian"
+    } else if layout == "be" {
+        "Active layout: Belarusian"
+    } else if layout == "ru" {
+        "Active layout: Russian (ЙЦУКЕН)"
+    } else if layout == "fr" {
         "AZERTY: the top row reads A Z E R T Y; AltGr types the third symbol of a key (\u{20ac}, @, #...)."
     } else {
         "QWERTY: the US layout. Right Alt behaves like Alt."
@@ -535,14 +549,15 @@ impl App for SettingsApp {
             }
             Msg::Tile(dark, ev) => self.tile_event(ui, dark, ev),
             Msg::Motion(on) => self.set(Setting::ReduceMotion(on)),
-            Msg::Layout(i) => self.set(Setting::Layout(String::from(if i == 1 {
-                "fr"
-            } else {
-                "us"
-            }))),
+            Msg::Shortcut(i) => self.set(Setting::Shortcut(i as u8)),
+            Msg::Layout(i, on) => {
+                let bit = 1 << i;
+                let mask = if on { self.settings.layouts | bit } else { self.settings.layouts & !bit };
+                if mask != 0 { self.set(Setting::Layouts(mask)); }
+            }
             // Logged so automated checks can see which layout produced the text.
             Msg::Typed => {
-                vibe_rt::println!("settings: test field {:?}", ui.text(self.ids.test_field))
+                yarixos_rt::println!("settings: test field {:?}", ui.text(self.ids.test_field))
             }
             Msg::Zone(i) => {
                 if let Some((m, _)) = clock::ZONES.get(i) {
@@ -565,7 +580,7 @@ impl App for SettingsApp {
                     && m != self.settings.resolution
                 {
                     self.pending_res = Some(m);
-                    vibe_rt::println!("settings: resolution {}x{} requested", m.width, m.height);
+                    yarixos_rt::println!("settings: resolution {}x{} requested", m.width, m.height);
                     self.set(Setting::Resolution {
                         w: m.width,
                         h: m.height,
@@ -576,7 +591,7 @@ impl App for SettingsApp {
                 if let Some(&p) = pages::SCALES.get(i)
                     && p != self.settings.scale
                 {
-                    vibe_rt::println!("settings: scale {} requested", p);
+                    yarixos_rt::println!("settings: scale {} requested", p);
                     self.set(Setting::Scale(p));
                 }
             }
@@ -591,10 +606,10 @@ impl App for SettingsApp {
             Msg::Dialog(m) => self.dialogs.update(ui, m),
             Msg::FilesDual(on) => {
                 let value = if on { "dual" } else { "single" };
-                match fs::write_atomic(vibe_app::FILES_LAYOUT_PATH, value) {
+                match fs::write_atomic(yarixos_app::FILES_LAYOUT_PATH, value) {
                     Ok(()) => ui.set_text(self.ids.files_note, "Applies to new Files windows."),
                     Err(e) => {
-                        ui.set_checked(self.ids.files_dual, vibe_app::files_dual_default());
+                        ui.set_checked(self.ids.files_dual, yarixos_app::files_dual_default());
                         ui.set_text(
                             self.ids.files_note,
                             &format!("Could not save layout: {e:?}"),
@@ -604,14 +619,14 @@ impl App for SettingsApp {
             }
             Msg::OpenAbout => match Command::new("/bin/about").spawn() {
                 Ok(_) => {}
-                Err(e) => vibe_rt::println!("settings: cannot start /bin/about: {:?}", e),
+                Err(e) => yarixos_rt::println!("settings: cannot start /bin/about: {:?}", e),
             },
         }
     }
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("Settings", 800, 560)
             .min_size(640, 440)
             .app("Settings", Icon::Settings),

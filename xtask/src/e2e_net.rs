@@ -35,12 +35,12 @@ const DISK_MIB: u64 = 48;
 
 pub fn prepare_disk(out: &Path) -> Result<String, String> {
     let p: PathBuf = out.join("net-disk.img");
-    let mut fs = vibe_fs::host::create_image(&p, DISK_MIB << 20)?;
+    let mut fs = yarix_fs::host::create_image(&p, DISK_MIB << 20)?;
     // User certificates (`/data/etc/ssl/certs`), for the trust-store log lines: the test CA
     // (a CA), the wrong-host server's leaf (no CA flag: pinned) and a truncated certificate
     // (refused).
     if let Some(certs) = crate::tlsserve::test_certs(&crate::root()) {
-        let e = |x: vibe_fs::Error| x.to_string();
+        let e = |x: yarix_fs::Error| x.to_string();
         let dir = fs.mkdir_all("/etc/ssl/certs").map_err(e)?;
         let ca = std::fs::read_to_string(certs.join("ca.pem")).map_err(|e| e.to_string())?;
         let wrong =
@@ -69,7 +69,7 @@ pub fn prepare_disk(out: &Path) -> Result<String, String> {
             ("pinned.pem", leaf),
             ("broken.pem", &broken),
         ] {
-            let f = fs.create(dir, name, vibe_fs::Kind::File).map_err(e)?;
+            let f = fs.create(dir, name, yarix_fs::Kind::File).map_err(e)?;
             fs.write_at(f, 0, text.as_bytes()).map_err(e)?;
         }
     }

@@ -7,11 +7,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use vibe_gfx::Size;
-use vibe_proto::{Request, Setting, Settings};
-use vibe_rt::abi::{WaitItem, limits};
-use vibe_rt::handle::AsHandle;
-use vibe_rt::{Error, Result};
+use yarixos_gfx::Size;
+use yarixos_proto::{Request, Setting, Settings};
+use yarixos_rt::abi::{WaitItem, limits};
+use yarixos_rt::handle::AsHandle;
+use yarixos_rt::{Error, Result};
 
 /// Identifies a registered source (for [`Context::cancel`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,7 +50,7 @@ pub(crate) struct Inner<M> {
     pub(crate) focused: bool,
     pub(crate) dark: bool,
     pub(crate) screen: Size,
-    pub(crate) scale: vibe_ui::Scale,
+    pub(crate) scale: yarixos_ui::Scale,
     /// The protocol id of the app's window (set by `run`).
     pub(crate) window: u32,
     pub(crate) quit: Option<i32>,
@@ -105,7 +105,7 @@ impl<M: Clone + 'static> Context<M> {
                 focused: false,
                 dark,
                 screen,
-                scale: vibe_ui::Scale::ONE,
+                scale: yarixos_ui::Scale::ONE,
                 window: 0,
                 quit: None,
                 frame: None,
@@ -174,10 +174,10 @@ impl<M: Clone + 'static> Context<M> {
         let inner = self.inner.borrow();
         if inner.watches.len() >= inner.max_watches { return Err(Error::LIMIT); }
         drop(inner);
-        let worker = vibe_rt::thread::spawn(work)?;
+        let worker = yarixos_rt::thread::spawn(work)?;
         let raw = worker.raw();
         let mut completion = Some((worker, complete));
-        self.add_watch(raw, vibe_rt::abi::signals::TERMINATED, true, Box::new(move |_| {
+        self.add_watch(raw, yarixos_rt::abi::signals::TERMINATED, true, Box::new(move |_| {
             let (worker, complete) = completion.take().expect("one-shot worker");
             complete(worker.join())
         }))
@@ -248,7 +248,7 @@ impl<M: Clone + 'static> Context<M> {
 
     /// Publish NUL-separated paths; return false if the selection exceeds the protocol limit.
     pub fn copy_files(&self, paths: String, cut: bool) -> bool {
-        if paths.len() > vibe_proto::MAX_CLIPBOARD { return false; }
+        if paths.len() > yarixos_proto::MAX_CLIPBOARD { return false; }
         self.inner.borrow_mut().outbox.push(Request::SetFileClipboard { paths, cut });
         true
     }
@@ -276,7 +276,7 @@ impl<M: Clone + 'static> Context<M> {
         let mut i = self.inner.borrow_mut();
         if i.on_settings.is_none() {
             // `run` is subscribed already; asking again brings the first message.
-            i.outbox.push(Request::GetFullSettings);
+            i.outbox.push(Request::GetKeyboardSettings);
         }
         i.on_settings = Some(Box::new(f));
     }
@@ -320,7 +320,7 @@ impl<M: Clone + 'static> Context<M> {
     }
 
     /// The desktop's UI scale (the toolkit follows it by itself; `ui.scale()` is the same).
-    pub fn scale(&self) -> vibe_ui::Scale {
+    pub fn scale(&self) -> yarixos_ui::Scale {
         self.inner.borrow().scale
     }
 
@@ -447,9 +447,9 @@ impl<M: Clone + 'static> Context<M> {
         let mut i = self.inner.borrow_mut();
         i.watches.retain(|w| {
             let mut it = [WaitItem { handle: w.handle, signals: w.signals, ..Default::default() }];
-            let ok = !matches!(vibe_rt::handle::wait_many(&mut it, Some(vibe_rt::time::Instant::from_nanos(0))), Err(e) if e != Error::TIMED_OUT);
+            let ok = !matches!(yarixos_rt::handle::wait_many(&mut it, Some(yarixos_rt::time::Instant::from_nanos(0))), Err(e) if e != Error::TIMED_OUT);
             if !ok {
-                vibe_rt::println!("vibe-app: dropping a watch on closed handle {}", w.handle);
+                yarixos_rt::println!("yarixos-app: dropping a watch on closed handle {}", w.handle);
             }
             ok
         });

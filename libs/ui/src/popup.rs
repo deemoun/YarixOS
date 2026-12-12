@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_gfx::{Color, Point, Rect, Size};
+use yarixos_gfx::{Color, Point, Rect, Size};
 
 use crate::icons::Icon;
 use crate::math::ceil;

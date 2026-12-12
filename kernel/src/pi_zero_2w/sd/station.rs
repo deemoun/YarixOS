@@ -11,7 +11,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering::*},
     time::Duration,
 };
-use vibe_crypto::zeroize::Zeroize;
+use yarixos_crypto::zeroize::Zeroize;
 use yarix_brcm::{
     Bus, Result,
     sdpcm::{self, Packet},

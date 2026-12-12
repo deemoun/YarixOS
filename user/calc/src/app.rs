@@ -13,12 +13,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use calc::{Angle, DISPLAY_DIGITS, Decimal, Error, Syntax, display_text, evaluate};
-use vibe_app::{Context, WindowOptions};
-use vibe_gfx::{Path, PointF, TextStyle, draw_text, measure};
-use vibe_rt::println;
-use vibe_ui::*;
+use yarixos_app::{Context, WindowOptions};
+use yarixos_gfx::{Path, PointF, TextStyle, draw_text, measure};
+use yarixos_rt::println;
+use yarixos_ui::*;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -214,7 +214,7 @@ impl ListModel for Tape {
         let avail = (r.w - px(32)) as f32;
         let small = TextStyle::new(t.fonts.ui, t.small_size, t.colors.text_dim);
         let expr = format!("{} =", e.expr);
-        let el = vibe_gfx::elide(&small, &expr, avail);
+        let el = yarixos_gfx::elide(&small, &expr, avail);
         let shown = &expr[..el.len];
         let w = measure(&small, shown)
             + if el.ellipsis {
@@ -319,15 +319,15 @@ fn value_text(v: &Decimal) -> String {
 }
 
 fn mode_path() -> String {
-    let settings = vibe_rt::env::var(vibe_rt::bundle::SETTINGS_ENV)
+    let settings = yarixos_rt::env::var(yarixos_rt::bundle::SETTINGS_ENV)
         .unwrap_or_else(|| String::from("/data/AppSettings/com.yarixos.calculator"));
-    vibe_rt::fs::path::join(&settings, "scientific")
+    yarixos_rt::fs::path::join(&settings, "scientific")
 }
 
 // A presence flag gives each mode change one atomic directory operation,
 // including when two Calculator windows share the same preferences.
-fn save_mode(scientific: bool) -> vibe_rt::Result<()> {
-    use vibe_rt::{Error, fs};
+fn save_mode(scientific: bool) -> yarixos_rt::Result<()> {
+    use yarixos_rt::{Error, fs};
     let path = mode_path();
     if scientific {
         fs::create_dir_all(fs::path::parent(&path).ok_or(Error::INVALID)?)?;
@@ -344,7 +344,7 @@ fn save_mode(scientific: bool) -> vibe_rt::Result<()> {
 impl Calc {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Calc {
         let _ = cx;
-        let sci = vibe_rt::fs::exists(&mode_path());
+        let sci = yarixos_rt::fs::exists(&mode_path());
         let mut c = Calc {
             display: WidgetId::NONE,
             keypad: WidgetId::NONE,
@@ -1204,7 +1204,7 @@ impl Calc {
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("Calculator", 620, 470)
             .open_functions()
             .app("Calculator", Icon::Calculator)

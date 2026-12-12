@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-app.workspace = true
-vibe-ui.workspace = true
-vibe-rt.workspace = true
+yarixos-app.workspace = true
+yarixos-ui.workspace = true
+yarixos-rt.workspace = true

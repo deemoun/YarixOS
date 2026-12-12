@@ -4,8 +4,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use vibe_gfx::Surface;
-use vibe_ui::*;
+use yarixos_gfx::Surface;
+use yarixos_ui::*;
 
 #[path = "../examples/common/harness.rs"]
 mod harness;

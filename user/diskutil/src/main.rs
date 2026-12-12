@@ -3,61 +3,15 @@
 
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
-use vibe_app::format::size;
-use vibe_rt::{
-    Error,
-    fs::{self, FsStats},
-};
+use yarixos_app::format::size;
+use yarixos_rt::Error;
 use yarix_sdk::{
     prelude::*,
     ui::{Align, ListItem, PanelStyle, Tone, VecModel},
 };
 yarix_sdk::entry!(main);
 
-#[derive(Clone)]
-struct Volume {
-    path: String,
-    stats: FsStats,
-}
-
-impl Volume {
-    fn title(&self) -> &str {
-        match self.path.as_str() {
-            "/" => "System image",
-            "/data" => "Data volume",
-            "/shared" => "Host share",
-            path => path,
-        }
-    }
-}
-
-/// The VFS exposes immediate child mounts as directory entries, including synthetic
-/// mount points. Ordinary directories on the root image share its filesystem ID.
-fn volumes() -> vibe_rt::Result<Vec<Volume>> {
-    let root = fs::statfs("/")?;
-    let mut volumes = alloc::vec![Volume {
-        path: "/".into(),
-        stats: root
-    }];
-    for item in fs::read_dir("/")? {
-        let item = item?;
-        if !item.is_dir() {
-            continue;
-        }
-        let path = fs::path::join("/", &item.name);
-        let stats = fs::statfs(&path)?;
-        if !volumes.iter().any(|v| v.stats.fs_id == stats.fs_id) {
-            volumes.push(Volume { path, stats });
-        }
-    }
-    for base in ["/media","/data"] {
-        if base=="/data"{if let Ok(stats)=fs::statfs(base) && !volumes.iter().any(|v|v.stats.fs_id==stats.fs_id){volumes.push(Volume{path:base.into(),stats})}continue}
-        if let Ok(items)=fs::read_dir(base){for item in items.flatten(){let path=fs::path::join(base,&item.name);if let Ok(stats)=fs::statfs(&path)&&!volumes.iter().any(|v|v.stats.fs_id==stats.fs_id){volumes.push(Volume{path,stats})}}}
-    }
-    volumes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(volumes)
-}
-
+use yarixos_app::storage::{Volume, volumes};
 #[derive(Clone)]
 enum Msg {
     Changed,
@@ -72,7 +26,7 @@ struct DiskUtility {
     selected: usize,
     loading: bool,
     pending: bool,
-    watch: Option<vibe_rt::sysinfo::HardwareWatch>,
+    watch: Option<yarixos_rt::sysinfo::HardwareWatch>,
     list: WidgetId,
     title: WidgetId,
     summary: WidgetId,
@@ -149,7 +103,7 @@ impl DiskUtility {
                 });
             });
         });
-        if let Ok(w)=vibe_rt::sysinfo::HardwareWatch::new() && cx.watch(&w,vibe_rt::abi::signals::SIGNALED,|_|Msg::Changed).is_ok() {
+        if let Ok(w)=yarixos_rt::sysinfo::HardwareWatch::new() && cx.watch(&w,yarixos_rt::abi::signals::SIGNALED,|_|Msg::Changed).is_ok() {
             app.watch=Some(w);
         }
         app.update(ui, Msg::Refresh);
@@ -187,8 +141,8 @@ impl DiskUtility {
         } else {
             "Read-write"
         };
-        let format = match s.name.strip_prefix("vibefs ") {
-            Some(device) => format!("VibeFS ({device})"),
+        let format = match s.name.strip_prefix("yarix-fs ") {
+            Some(device) => format!("yarix-fs ({device})"),
             None if s.name == "virtio-9p" => "9P host share".into(),
             None => s.name.clone(),
         };

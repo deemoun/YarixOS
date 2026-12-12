@@ -9,7 +9,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod doc;
-pub use vibe_ui::find;
+pub use yarixos_ui::find;
 pub mod save;
 
 pub mod markdown;

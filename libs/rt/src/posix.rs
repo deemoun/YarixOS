@@ -40,7 +40,7 @@ impl Stdio {
 
     pub fn isatty(&self, fd: i32) -> Result<bool> {
         let h = self.stream(fd)?.handle();
-        Ok(object_info::<u32>(h.raw(), vibe_abi::info::IS_TERMINAL)? != 0)
+        Ok(object_info::<u32>(h.raw(), yarixos_abi::info::IS_TERMINAL)? != 0)
     }
 
     pub fn read(&mut self, fd: i32, buf: &mut [u8]) -> Result<usize> {

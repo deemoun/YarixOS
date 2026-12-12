@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.partitioner",
+  "name": "Disk Partitioner",
+  "entry": "bin/partitioner",
+  "kind": "gui",
+  "icon": "drive",
+  "version": "1.0",
+  "functions": "open"
+}

@@ -7,15 +7,15 @@ use browser::{
     css::{Align, BoxStyle, Justify, Sheet, Size, Slot, Style, Tracks, distribute},
     image::{self, Image},
 };
-use vibe_gfx::{Color, Filter};
-use vibe_gfx::{Point, Rect, TextStyle, draw_text, measure};
-use vibe_html::{
+use yarixos_gfx::{Color, Filter};
+use yarixos_gfx::{Point, Rect, TextStyle, draw_text, measure};
+use yarixos_html::{
     encoding,
     tokenizer::{Sink, Tag},
     url::{self, Url},
 };
-use vibe_rt::fs::path;
-use vibe_rt::time::{Duration, Instant};
+use yarixos_rt::fs::path;
+use yarixos_rt::time::{Duration, Instant};
 use yarix_sdk::ui::{CanvasDraw, Theme, textlayout};
 
 #[derive(Clone, Copy)]
@@ -149,7 +149,7 @@ impl Parser {
             _ => return None,
         }
         self.requests += 1;
-        vibe_webclient::resource(url, self.deadline).ok()
+        yarixos_webclient::resource(url, self.deadline).ok()
     }
     fn picture(&mut self, t: &Tag, style: Style) -> Option<()> {
         let src = t.attr("src").filter(|a| !a.truncated)?;
@@ -517,10 +517,10 @@ fn style(t: &Theme, size: i32, link: bool, mono: bool) -> TextStyle<'static> {
     )
 }
 pub fn read(target: &str, t: Theme, width: i32) -> Result<Page, String> {
-    let doc = vibe_webclient::document(target)?;
+    let doc = yarixos_webclient::document(target)?;
     render(doc,t,width)
 }
-pub fn render(doc: vibe_webclient::Document, t: Theme, width:i32) -> Result<Page,String> {
+pub fn render(doc: yarixos_webclient::Document, t: Theme, width:i32) -> Result<Page,String> {
     let base = if doc.status.is_some() {
         Some(Url::parse(&doc.url).map_err(|_| "Invalid URL")?)
     } else {

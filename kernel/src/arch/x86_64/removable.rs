@@ -2,7 +2,7 @@
 use super::uhci::Bus;
 use alloc::{format, sync::Arc};
 use core::cell::{Cell, RefCell};
-use vibe_abi::{
+use yarixos_abi::{
     DirEntry, err as Error,
     fs::{KIND_DIR, KIND_FILE},
 };
@@ -15,8 +15,8 @@ pub trait Node: Send + Sync {
     fn lookup(&self, name: &str) -> KResult<Arc<dyn Node>>;
     fn readdir(&self, cookie: u64, out: &mut [DirEntry]) -> KResult<(usize, u64)>;
     fn read_at(&self, offset: u64, out: &mut [u8]) -> KResult<usize>;
-    fn stat(&self) -> vibe_abi::Stat {
-        vibe_abi::Stat {
+    fn stat(&self) -> yarixos_abi::Stat {
+        yarixos_abi::Stat {
             kind: self.kind(),
             size: self.size(),
             mode: if self.kind() == KIND_DIR {
@@ -25,7 +25,7 @@ pub trait Node: Send + Sync {
                 0o444
             },
             nlink: 1,
-            flags: vibe_abi::fs::FLAG_READ_ONLY,
+            flags: yarixos_abi::fs::FLAG_READ_ONLY,
             ..Default::default()
         }
     }
@@ -195,8 +195,21 @@ fn refresh(slot: usize, d: &Arc<Drive>) {
         },
     );
 }
-pub fn inventory() -> impl Iterator<Item = vibe_abi::hardware::Node> {
-    use vibe_abi::hardware as hw;
+pub fn backup_read(slot: usize, lba: u64, out: &mut [u8]) -> KResult<()> {
+    let d = DRIVES.get(slot).and_then(|r| r.get()).ok_or(Error::NOT_FOUND)?;
+    let (blocks, block_size) = d.geometry.get();
+    if block_size == 0 || !out.len().is_multiple_of(block_size) ||
+        lba.checked_add((out.len()/block_size) as u64).is_none_or(|end| end > blocks) {
+        return Err(Error::INVALID);
+    }
+    let disk = Disk {transport:d.clone(), epoch:d.epoch.get(), blocks, block_size};
+    for (offset,sector) in out.chunks_exact_mut(block_size).enumerate() {
+        disk.sector(lba + offset as u64, sector)?;
+    }
+    Ok(())
+}
+pub fn inventory() -> impl Iterator<Item = yarixos_abi::hardware::Node> {
+    use yarixos_abi::hardware as hw;
     DRIVES.iter().enumerate().filter_map(|(slot, r)| {
         let d = r.get()?;refresh(slot,d);
         let (blocks, size) = d.geometry.get();
@@ -228,9 +241,9 @@ pub fn inventory() -> impl Iterator<Item = vibe_abi::hardware::Node> {
         ))
     })
 }
-pub fn stats(path: &str) -> Option<vibe_abi::StatFs> {
+pub fn stats(path: &str) -> Option<yarixos_abi::StatFs> {
     if (path == "/shared" || path.starts_with("/shared/")) && crate::shared::root().is_some() {
-        let mut st = vibe_abi::StatFs { fs_id: 11, block_size: 4096, flags: vibe_abi::fs::FLAG_READ_ONLY, ..Default::default() };
+        let mut st = yarixos_abi::StatFs { fs_id: 11, block_size: 4096, flags: yarixos_abi::fs::FLAG_READ_ONLY, ..Default::default() };
         st.name[..9].copy_from_slice(b"virtio-9p");
         return Some(st);
     }
@@ -241,11 +254,11 @@ pub fn stats(path: &str) -> Option<vibe_abi::StatFs> {
     if d.root.borrow().is_none() {
         return None;
     }
-    let mut st = vibe_abi::StatFs {
+    let mut st = yarixos_abi::StatFs {
         fs_id: 3 + i as u64,
         block_size: size as u32,
         total_blocks: blocks,
-        flags: vibe_abi::fs::FLAG_READ_ONLY,
+        flags: yarixos_abi::fs::FLAG_READ_ONLY,
         ..Default::default()
     };
     let label = if size == 2048 { "ISO 9660" } else { "FAT" };

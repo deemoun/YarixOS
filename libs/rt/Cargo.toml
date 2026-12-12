@@ -1,5 +1,5 @@
 [package]
-name = "vibe-rt"
+name = "yarixos-rt"
 version.workspace = true
 edition.workspace = true
 
@@ -10,12 +10,12 @@ bench = false
 c-sdk = []
 
 [dependencies]
-vibe-json.workspace = true
-vibe-archive.workspace = true
-vibe-abi = { workspace = true }
-vibe-http = { workspace = true }
-vibe-crypto = { workspace = true }
-vibe-tls = { workspace = true }
+yarixos-json.workspace = true
+yarixos-archive.workspace = true
+yarixos-abi = { workspace = true }
+yarixos-http = { workspace = true }
+yarixos-crypto = { workspace = true }
+yarixos-tls = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(yarix_freestanding)'] }

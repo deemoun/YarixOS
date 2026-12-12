@@ -1,6 +1,6 @@
 //! Guest primitives for native C/C++ workers. The caller owns its futex words.
 use core::ffi::c_void;
-use vibe_rt::{sys, thread};
+use yarixos_rt::{sys, thread};
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_spawn_detached(
@@ -19,7 +19,7 @@ extern "C" fn yarix_spawn_detached(
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_wait_word(address: *const u32, expected: u32) {
-    let _ = sys::futex_wait(address, expected, vibe_abi::DEADLINE_INFINITE);
+    let _ = sys::futex_wait(address, expected, yarixos_abi::DEADLINE_INFINITE);
 }
 
 #[unsafe(no_mangle)]
@@ -28,8 +28,8 @@ extern "C" fn yarix_wake_word(address: *const u32, count: u32) {
 }
 
 type Destructor = extern "C" fn(*mut c_void);
-static DESTRUCTORS: vibe_rt::sync::Mutex<alloc::vec::Vec<(Destructor, usize)>> =
-    vibe_rt::sync::Mutex::new(alloc::vec::Vec::new());
+static DESTRUCTORS: yarixos_rt::sync::Mutex<alloc::vec::Vec<(Destructor, usize)>> =
+    yarixos_rt::sync::Mutex::new(alloc::vec::Vec::new());
 
 #[unsafe(no_mangle)]
 extern "C" fn __cxa_atexit(callback: Destructor, argument: *mut c_void, _: *mut c_void) -> i32 {
@@ -59,14 +59,14 @@ extern "C" fn yarix_timed_wait_word(address: *const u32, expected: u32, clock: i
     let deadline = match clock {
         1 => target,
         0 => {
-            let Ok(now) = vibe_rt::time::wall_clock_ns() else { return 5 };
-            vibe_rt::time::Instant::now().as_nanos().saturating_add(target.saturating_sub(now))
+            let Ok(now) = yarixos_rt::time::wall_clock_ns() else { return 5 };
+            yarixos_rt::time::Instant::now().as_nanos().saturating_add(target.saturating_sub(now))
         }
         _ => return 22,
     };
     match sys::futex_wait(address, expected, deadline) {
-        Ok(_) | Err(vibe_rt::Error::SHOULD_WAIT) => 0,
-        Err(vibe_rt::Error::TIMED_OUT) => 110,
+        Ok(_) | Err(yarixos_rt::Error::SHOULD_WAIT) => 0,
+        Err(yarixos_rt::Error::TIMED_OUT) => 110,
         Err(e) => super::errno(e),
     }
 }

@@ -1,22 +1,22 @@
-//! Terminal support: the `vibe_rt::tty` control-channel convention, the shell's line editor
-//! (pure logic, checked against a real `vibe_term::Terminal`), and `/bin/sh` driven like the
+//! Terminal support: the `yarixos_rt::tty` control-channel convention, the shell's line editor
+//! (pure logic, checked against a real `yarixos_term::Terminal`), and `/bin/sh` driven like the
 //! terminal app drives it (window size, Ctrl-C, foreground jobs with their own control
 //! channel).
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_gfx::Font;
-use vibe_rt::channel::Channel;
-use vibe_rt::io::Stream;
-use vibe_rt::process::{self, Command};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tty::{Control, Notice, WinSize};
-use vibe_rt::{AsHandle, println};
-use vibe_term::{Config, Terminal};
+use yarixos_gfx::Font;
+use yarixos_rt::channel::Channel;
+use yarixos_rt::io::Stream;
+use yarixos_rt::process::{self, Command};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tty::{Control, Notice, WinSize};
+use yarixos_rt::{AsHandle, println};
+use yarixos_term::{Config, Terminal};
 
 use crate::{Test, check, check_eq};
-use vibe_rt::lineedit::{Complete, Editor, Event, NoComplete};
+use yarixos_rt::lineedit::{Complete, Editor, Event, NoComplete};
 
 pub static TESTS: &[Test] = &[
     Test {
@@ -213,7 +213,7 @@ struct Rig {
 }
 
 fn mono() -> Font<'static> {
-    let b = vibe_rt::fs::map_static("/fonts/SourceCodePro-Regular.ttf").unwrap();
+    let b = yarixos_rt::fs::map_static("/fonts/SourceCodePro-Regular.ttf").unwrap();
     Font::from_bytes(b).ok().unwrap()
 }
 
@@ -500,7 +500,7 @@ fn shell_in_terminal() {
     acc.clear();
     send(b"tests child:block\r");
     read_until(&from_sh, &mut acc, "child:block\n");
-    vibe_rt::time::sleep(Duration::from_millis(50));
+    yarixos_rt::time::sleep(Duration::from_millis(50));
     ctl.send(Notice::Interrupt).unwrap();
     read_until(&from_sh, &mut acc, "^C\n");
     // Job output reaches the terminal; history and completion work through the streams.

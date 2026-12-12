@@ -1,6 +1,6 @@
 //! A line editor as a pure state machine (`core` + `alloc` only, no I/O): input bytes in,
 //! edited line and terminal output out. The shell's prompt; any program reading lines from a
-//! terminal can use it (the userspace tests run it against a real `vibe_term::Terminal`).
+//! terminal can use it (the userspace tests run it against a real `yarixos_term::Terminal`).
 //!
 //! ```ignore
 //! let mut ed = Editor::new(cols);

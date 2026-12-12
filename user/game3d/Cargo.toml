@@ -1,0 +1,15 @@
+[package]
+name = "game3d"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "game3d"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+yarixos-app = { workspace = true }
+yarixos-gfx = { workspace = true }
+yarixos-proto = { workspace = true }

@@ -1,6 +1,6 @@
 //! Translate a FAT directory entry into the kernel port's file interface.
 use super::{Arc, DirEntry, Disk, Error, KIND_DIR, KIND_FILE, KResult, Node, fs};
-use vibe_fs::{SectorReader, fat::Entry};
+use yarix_fs::{SectorReader, fat::Entry};
 
 impl SectorReader for Disk {
     fn sector_count(&self) -> u64 {
@@ -9,18 +9,18 @@ impl SectorReader for Disk {
     fn sector_size(&self) -> usize {
         self.block_size
     }
-    fn read_sector(&self, lba: u64, out: &mut [u8]) -> vibe_fs::Result<()> {
-        self.sector(lba, out).map_err(|_| vibe_fs::Error::Io)
+    fn read_sector(&self, lba: u64, out: &mut [u8]) -> yarix_fs::Result<()> {
+        self.sector(lba, out).map_err(|_| yarix_fs::Error::Io)
     }
 }
 pub(super) fn probe(disk: &Arc<Disk>, sector: &[u8; 512]) -> Option<Arc<dyn Node>> {
-    vibe_fs::fat::probe(disk.clone(), sector).map(|entry| Arc::new(entry) as _)
+    yarix_fs::fat::probe(disk.clone(), sector).map(|entry| Arc::new(entry) as _)
 }
-fn convert<T>(r: vibe_fs::Result<T>) -> KResult<T> {
+fn convert<T>(r: yarix_fs::Result<T>) -> KResult<T> {
     r.map_err(|e| match e {
-        vibe_fs::Error::NotDir => Error::NOT_DIR,
-        vibe_fs::Error::IsDir => Error::IS_DIR,
-        vibe_fs::Error::NotFound => Error::NOT_FOUND,
+        yarix_fs::Error::NotDir => Error::NOT_DIR,
+        yarix_fs::Error::IsDir => Error::IS_DIR,
+        yarix_fs::Error::NotFound => Error::NOT_FOUND,
         _ => Error::IO,
     })
 }
@@ -59,7 +59,7 @@ macro_rules! node_impl {
     };
 }
 node_impl!(Entry);
-node_impl!(vibe_fs::iso9660::Entry);
+node_impl!(yarix_fs::iso9660::Entry);
 pub(super) fn optical(disk: &Arc<Disk>) -> Option<Arc<dyn Node>> {
-    vibe_fs::iso9660::Entry::probe(disk.clone()).map(|n| Arc::new(n) as _)
+    yarix_fs::iso9660::Entry::probe(disk.clone()).map(|n| Arc::new(n) as _)
 }

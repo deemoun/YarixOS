@@ -15,9 +15,9 @@ use crate::io::{FileHandle, Input, OutputFiles, RecordSep, Sink};
 use crate::regex::Regex;
 use crate::value::{compare, format_number, ArrayKey, Value, DEFAULT_FMT};
 use alloc::collections::BTreeMap;
-use vibe_rt::fs::OpenOptions;
+use yarixos_rt::fs::OpenOptions;
 use crate::platform::BufReader;
-use vibe_rt::io::Write;
+use yarixos_rt::io::Write;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 
@@ -1096,7 +1096,7 @@ impl Engine {
     fn read_getline(&mut self, path: &str, into: Option<&Expr>) -> Ctl<Option<Arc<str>>> {
         let sep = self.record_sep().map_err(Bail::Err)?;
         if !self.getfiles.contains_key(path) {
-            let Ok(f) = vibe_rt::fs::File::open(path) else {
+            let Ok(f) = yarixos_rt::fs::File::open(path) else {
                 return Ok(None);
             };
             self.getfiles.insert(path.to_string(), FileHandle { reader: BufReader::new(f) });

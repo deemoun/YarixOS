@@ -5,7 +5,7 @@
 //! | partition | type | LBA range | contents |
 //! |---|---|---|---|
 //! | 1 `EFI System` | ESP (`C12A7328-…`) | 1 MiB .. 65 MiB | FAT32: `EFI/BOOT/BOOTAA64.EFI` (the loader), `vibeos/kernel`, `vibeos/system.img`, `vibeos/cmdline.txt` |
-//! | 2 `vibeOS data` | [`gpt::VIBE_DATA_TYPE`] | 65 MiB .. end | blank: the kernel formats it as vibe-fs and mounts it at `/data` when no other data disk is found |
+//! | 2 `vibeOS data` | [`gpt::YARIX_DATA_TYPE`] | 65 MiB .. end | blank: the kernel formats it as yarix-fs and mounts it at `/data` when no other data disk is found |
 //!
 //! The file is sparse: only the GPT, the FAT metadata and the files are written.
 
@@ -47,7 +47,7 @@ pub fn write_image(out: &Path, c: &Contents<'_>, data_mib: u64) -> Result<u64, S
             name: "EFI System".into(),
         },
         Partition {
-            type_guid: gpt::VIBE_DATA_TYPE,
+            type_guid: gpt::YARIX_DATA_TYPE,
             guid: Guid::derived("vibeos data"),
             first_lba: data_first,
             last_lba: data_first + data_sectors - 1,
@@ -95,7 +95,7 @@ pub fn verify_image(path: &Path, c: &Contents<'_>) -> Result<(), String> {
         .iter()
         .find(|p| p.type_guid == gpt::ESP_TYPE)
         .ok_or("no ESP in the partition table")?;
-    if !parts.iter().any(|p| p.type_guid == gpt::VIBE_DATA_TYPE) {
+    if !parts.iter().any(|p| p.type_guid == gpt::YARIX_DATA_TYPE) {
         return Err("no vibeOS data partition".into());
     }
     let vol =

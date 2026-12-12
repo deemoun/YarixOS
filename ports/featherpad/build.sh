@@ -21,11 +21,13 @@ src=${FEATHERPAD_SOURCE:-"$root/Shared/FeatherPad/FeatherPad-1.6.4"}
 export YARIX_ARCH="$arch"
 : "${YARIX_CXX_HEADERS:=$(xcrun --show-sdk-path)/usr/include/c++/v1}"
 export YARIX_CXX_HEADERS
-if patch --dry-run -f -p1 -d "$src" < ports/featherpad/featherpad-1.6.4.patch >/dev/null; then
-    patch -f -p1 -d "$src" < ports/featherpad/featherpad-1.6.4.patch
-else
-    patch --dry-run -f -R -p1 -d "$src" < ports/featherpad/featherpad-1.6.4.patch >/dev/null
-fi
+for changes in ports/featherpad/featherpad-1.6.4.patch ports/featherpad/dialog-places.patch; do
+    if patch --dry-run -f -p1 -d "$src" < "$changes" >/dev/null; then
+        patch -f -p1 -d "$src" < "$changes"
+    else
+        patch --dry-run -f -R -p1 -d "$src" < "$changes" >/dev/null
+    fi
+done
 cmake -S "$src" -B "$q/editor-$arch" -G Ninja --toolchain "$root/ports/qt/toolchain.cmake" \
     -DCMAKE_FIND_ROOT_PATH="$base;$svg" -DCMAKE_PREFIX_PATH="$base;$svg" \
     -DQt6_DIR="$base/lib/cmake/Qt6" -DQt6Svg_DIR="$svg/lib/cmake/Qt6Svg" \

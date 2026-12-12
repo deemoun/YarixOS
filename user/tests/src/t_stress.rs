@@ -6,10 +6,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
 
-use vibe_rt::channel::Channel;
-use vibe_rt::process::Process;
-use vibe_rt::thread;
-use vibe_rt::time::{Duration, Instant};
+use yarixos_rt::channel::Channel;
+use yarixos_rt::process::Process;
+use yarixos_rt::thread;
+use yarixos_rt::time::{Duration, Instant};
 
 use crate::{Test, check, check_eq, child};
 

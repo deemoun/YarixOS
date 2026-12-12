@@ -103,7 +103,7 @@ The ISO directory exposes EFI/BOOT/BOOTX64.EFI using the same bytes as that FAT1
 loads that stage at ISO block 32. Both load the flat desktop from the GPT BIOS
 boot partition and enter long mode. BIOS uses VBE, timer and keyboard IRQs.
 Under UEFI the Rust application hosts the existing
-vibe-wm desktop, fonts and graphics engine directly on firmware boot services.
+yarixos-wm desktop, fonts and graphics engine directly on firmware boot services.
 It uses GOP for drawing and waits on input events and a one-shot timer.
 About is an in-process window. Full app launching, filesystem access, the
 ARM64 kernel and userspace, networking and Bluetooth are outside this build.
@@ -127,8 +127,22 @@ Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
 Normal startup hands the firmware display and i8042 input to init. COM1 remains a shell.
 For framebuffer recovery press B at the EFI prompt or hold Shift during BIOS boot.
 Run `bootlog` to read startup messages and `update list` to inspect active module versions. The native kernel accepts i8042 keyboard and mouse input. On QEMU q35 it
-can mount a preformatted whole-disk vibe-fs volume at `/data` through
+can mount a preformatted whole-disk yarix-fs volume at `/data` through
 VirtIO PCI block or SATA AHCI. Closing a writable file and creating, renaming or removing directory entries commit the volume. Files can also remove empty folders. Native file timestamps use the PC clock when available. Use `sync` to commit pending writes to files that are still open.
+
+### Try YarixOS on a PC or Intel Mac
+
+Boot the native x86-64 ISO and press **T** at the YarixOS firmware prompt.
+UEFI and BIOS both offer a four-second selection window. Enter or timeout
+starts the usual session. Try mode provides an 8 MiB RAM filesystem at
+`/data`, skips persistent data disks and shared-folder mounts, and discards
+the session on reboot. Firmware still reads the boot medium.
+
+The classic splash shows the current boot stage. If startup stalls after
+framebuffer setup, photograph the last line. On the desktop, open **Try YarixOS.txt**,
+edit and reopen it, then use the Terminal command in the file to check keyboard
+input and RAM storage. Run `bootlog` for the recorded milestones. The guest
+regression test is `python3 xtask/tests/x86_try.py` (repeat with `--bios`).
 
 ### Keep your files between boots
 
@@ -144,7 +158,7 @@ Use the native ISO with an i440fx VM and a UHCI USB controller. Enable **Use tab
 
 Attach USB bulk-only storage directly to UHCI root ports before power-on. Insert the disc before starting the VM. Run `ls /media` in the guest to find the assigned directories, then use `ls /media/usb0` or `cat /media/usb0/probe.txt`. Mounts are read-only. The flash driver reads FAT16/32 with 512-byte sectors, including MBR primary partitions. The optical driver reads single-extent files from the ISO 9660 primary directory tree. Up to four UHCI controllers can provide additional root ports when the keyboard and pointer occupy the first pair.
 
-The native desktop uses the same application catalog, bundles and programs as ARM. Build and run scripts select it by default. The panel reads UTC from the PC real-time clock and applies the desktop timezone. Change desktop resolution in Settings. Standard VGA uses hardware modes within adapter memory and other firmware displays scale the desktop into their existing framebuffer. List /media again to detect an optical medium change in a boot-attached drive. Live kernel messages are available on optical-only boots. An existing writable vibe-fs /data volume enables the bounded persistent system log.
+The native desktop uses the same application catalog, bundles and programs as ARM. Build and run scripts select it by default. The panel reads UTC from the PC real-time clock and applies the desktop timezone. Change desktop resolution in Settings. Standard VGA uses hardware modes within adapter memory and other firmware displays scale the desktop into their existing framebuffer. List /media again to detect an optical medium change in a boot-attached drive. Live kernel messages are available on optical-only boots. An existing writable yarix-fs /data volume enables the bounded persistent system log.
 
 ### Native x86 sound
 

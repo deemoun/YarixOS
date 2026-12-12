@@ -8,7 +8,7 @@ pub const ETHERTYPE: u16 = 0x86dd;
 const HEADER: usize = 40;
 
 pub fn link_local(mac: MacAddr) -> Ipv6Addr {
-    vibe_abi::net::link_local(mac.0).into()
+    yarixos_abi::net::link_local(mac.0).into()
 }
 
 fn checksum(src: Ipv6Addr, dst: Ipv6Addr, data: &[u8]) -> u16 {

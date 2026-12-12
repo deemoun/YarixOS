@@ -1,7 +1,7 @@
 //! What a file is and how it opens: one small table keyed by extension, plus the two
 //! special kinds (folder, program). Extending it is one line.
 
-use vibe_ui::{Icon, Tone};
+use yarixos_ui::{Icon, Tone};
 
 /// How the app opens an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +129,13 @@ pub static TYPES: &[FileType] = &[
         open: Opener::Nothing,
     },
     FileType {
-        exts: &["img", "iso", "bin", "dat", "raw"],
+        exts: &["iso"],
+        kind: "Disc image",
+        icon: Icon::Drive,
+        open: Opener::Nothing,
+    },
+    FileType {
+        exts: &["img", "bin", "dat", "raw"],
         kind: "Binary data",
         icon: Icon::Memory,
         open: Opener::Sniff,

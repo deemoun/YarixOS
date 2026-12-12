@@ -4,9 +4,9 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_gfx::{Canvas, GlyphCache, Point, Rect, Region, ShadowCache, Size, Surface};
-use vibe_proto::{Event, Request};
-use vibe_ui::{Fonts, IconCache, Scale};
+use yarixos_gfx::{Canvas, GlyphCache, Point, Rect, Region, ShadowCache, Size, Surface};
+use yarixos_proto::{Event, Request};
+use yarixos_ui::{Fonts, IconCache, Scale};
 
 use crate::cursor::{CursorImage, CursorKind, CursorSet};
 use crate::keymap::{Keyboard, Layout};
@@ -38,7 +38,7 @@ pub(crate) struct Client {
     pub greeted: bool,
     pub launch_command: Option<String>,
     pub name: String,
-    pub icon: vibe_ui::Icon,
+    pub icon: yarixos_ui::Icon,
     pub windows: u32,
     pub queued: u32,
     pub errors: u32,
@@ -163,8 +163,8 @@ pub struct WindowInfo {
 }
 
 /// The screen size as a protocol resolution.
-pub(crate) fn res_of(s: Size) -> vibe_proto::Resolution {
-    vibe_proto::Resolution::new(s.w.clamp(0, u16::MAX as i32) as u16, s.h.clamp(0, u16::MAX as i32) as u16)
+pub(crate) fn res_of(s: Size) -> yarixos_proto::Resolution {
+    yarixos_proto::Resolution::new(s.w.clamp(0, u16::MAX as i32) as u16, s.h.clamp(0, u16::MAX as i32) as u16)
 }
 
 /// Glyph cache budget: 512 KiB at 100 %, growing with the glyph area (scale²).
@@ -202,13 +202,15 @@ fn corner_mask(r: i32) -> Vec<u8> {
 
 impl Engine {
     /// Creates the engine for a screen of `cfg.screen` pixels. `fonts` are the desktop fonts
-    /// (as for vibe-ui). Renders the wallpaper and rasterizes the cursors (a few ms).
+    /// (as for yarixos-ui). Renders the wallpaper and rasterizes the cursors (a few ms).
     pub fn new(cfg: Config, fonts: Fonts) -> Engine {
-        let screen = Size::new(cfg.screen.w.clamp(64, vibe_gfx::MAX_DIM), cfg.screen.h.clamp(64, vibe_gfx::MAX_DIM));
-        let scale = Scale::new(vibe_proto::clamp_scale(res_of(screen), cfg.scale)).unwrap_or(Scale::ONE);
+        let screen = Size::new(cfg.screen.w.clamp(64, yarixos_gfx::MAX_DIM), cfg.screen.h.clamp(64, yarixos_gfx::MAX_DIM));
+        let scale = Scale::new(yarixos_proto::clamp_scale(res_of(screen), cfg.scale)).unwrap_or(Scale::ONE);
         let look = Look::appearance(fonts, cfg.dark, cfg.classic, scale);
         let corner_r = (look.radius - look.line).max(0);
         let mut kbd = Keyboard::new(cfg.layout);
+        kbd.enabled = cfg.layouts | (1 << cfg.layout as u8);
+        kbd.shortcut = cfg.shortcut;
         kbd.repeat_delay = cfg.repeat_delay_ms;
         kbd.repeat_interval = cfg.repeat_interval_ms;
         let mut e = Engine {
@@ -302,11 +304,11 @@ impl Engine {
     }
 
     /// Changes the UI scale (lowered to the largest one allowed on this screen, see
-    /// [`vibe_proto::scale_allowed`]): rebuilds the look, cursors and shell, keeps every
+    /// [`yarixos_proto::scale_allowed`]): rebuilds the look, cursors and shell, keeps every
     /// normal window's logical size and relative position (re-fitting maximized, tiled and
     /// fullscreen ones), rescales size limits, configures every window and tells clients.
     pub fn set_scale(&mut self, scale: Scale) {
-        let scale = Scale::new(vibe_proto::clamp_scale(res_of(self.screen), scale.percent())).unwrap_or(Scale::ONE);
+        let scale = Scale::new(yarixos_proto::clamp_scale(res_of(self.screen), scale.percent())).unwrap_or(Scale::ONE);
         let old = self.look.s;
         if scale == old {
             return;
@@ -388,10 +390,10 @@ impl Engine {
         self.resize_screen(size);
         if self.screen != before.0 {
             let r = res_of(self.screen);
-            self.actions.push_back(HostAction::SettingChanged { setting: vibe_proto::Setting::Resolution { w: r.width, h: r.height } });
+            self.actions.push_back(HostAction::SettingChanged { setting: yarixos_proto::Setting::Resolution { w: r.width, h: r.height } });
         }
         if self.look.s != before.1 {
-            self.actions.push_back(HostAction::SettingChanged { setting: vibe_proto::Setting::Scale(self.look.s.percent()) });
+            self.actions.push_back(HostAction::SettingChanged { setting: yarixos_proto::Setting::Scale(self.look.s.percent()) });
         }
         self.broadcast_settings();
     }
@@ -399,14 +401,14 @@ impl Engine {
     /// Changes the screen size (mode change): re-renders the wallpaper, re-fits maximized,
     /// tiled and fullscreen windows, keeps the others reachable, repaints everything.
     pub fn resize_screen(&mut self, size: Size) {
-        let size = Size::new(size.w.clamp(64, vibe_gfx::MAX_DIM), size.h.clamp(64, vibe_gfx::MAX_DIM));
+        let size = Size::new(size.w.clamp(64, yarixos_gfx::MAX_DIM), size.h.clamp(64, yarixos_gfx::MAX_DIM));
         if size == self.screen {
             return;
         }
         self.screen = size;
         self.wallpaper = desktop_background(size, &self.look);
         self.rebuild_desktop_tiles();
-        let s = Scale::new(vibe_proto::clamp_scale(res_of(size), self.look.s.percent())).unwrap_or(Scale::ONE);
+        let s = Scale::new(yarixos_proto::clamp_scale(res_of(size), self.look.s.percent())).unwrap_or(Scale::ONE);
         if s != self.look.s {
             // The new screen is too small for the scale: lower it first (it re-lays out).
             self.set_scale(s);
@@ -549,11 +551,12 @@ impl Engine {
     }
 
     /// The current desktop settings.
-    pub fn settings(&self) -> vibe_proto::Settings {
-        vibe_proto::Settings {
+    pub fn settings(&self) -> yarixos_proto::Settings {
+        yarixos_proto::Settings {
             dark: self.look.dark,
             classic: self.look.ui.classic,
             layout: String::from(self.kbd.layout().code()),
+            layouts: self.kbd.enabled, shortcut: self.kbd.shortcut,
             tz_minutes: self.tz_minutes,
             reduce_motion: self.reduce_motion,
             clock_24h: self.clock_24h,
@@ -567,8 +570,8 @@ impl Engine {
     /// Validates and applies a setting as a change made by the user (or a client): returns
     /// false (nothing changed) for an invalid value. A real change emits
     /// [`HostAction::SettingChanged`] for the host to persist.
-    pub fn change_setting(&mut self, s: vibe_proto::Setting) -> bool {
-        use vibe_proto::Setting;
+    pub fn change_setting(&mut self, s: yarixos_proto::Setting) -> bool {
+        use yarixos_proto::Setting;
         let changed = match &s {
             Setting::Dark(v) => {
                 let c = *v != self.look.dark || self.look.ui.classic;
@@ -580,14 +583,36 @@ impl Engine {
                 self.set_appearance(false, true);
                 changed
             }
+            Setting::Shortcut(value) => {
+                if *value > 2 { return false; }
+                let changed = self.kbd.shortcut != *value;
+                self.kbd.shortcut = *value;
+                if changed { self.broadcast_settings(); }
+                changed
+            }
+            Setting::Layouts(mask) => {
+                if !(1..(1 << Layout::ALL.len())).contains(mask) { return false; }
+                let changed = self.kbd.enabled != *mask;
+                self.kbd.enabled = *mask;
+                if mask & (1 << self.layout() as u8) == 0 {
+                    let next = self.kbd.next_enabled();
+                    self.change_setting(Setting::Layout(next.code().into()));
+                } else if changed {
+                    self.broadcast_settings();
+                }
+                changed
+            }
             Setting::Layout(name) => {
                 let Some(l) = Layout::from_code(name) else { return false };
+                if self.kbd.enabled & (1 << l as u8) == 0 {
+                    self.change_setting(Setting::Layouts(self.kbd.enabled | (1 << l as u8)));
+                }
                 let c = l != self.kbd.layout();
                 self.set_layout(l);
                 c
             }
             Setting::TzMinutes(m) => {
-                if !(vibe_proto::TZ_MIN_MINUTES..=vibe_proto::TZ_MAX_MINUTES).contains(m) {
+                if !(yarixos_proto::TZ_MIN_MINUTES..=yarixos_proto::TZ_MAX_MINUTES).contains(m) {
                     return false;
                 }
                 let c = *m != self.tz_minutes;
@@ -614,14 +639,14 @@ impl Engine {
                 c
             }
             Setting::Scale(v) => {
-                let Some(k) = Scale::new(*v).filter(|_| vibe_proto::scale_allowed(res_of(self.screen), *v)) else { return false };
+                let Some(k) = Scale::new(*v).filter(|_| yarixos_proto::scale_allowed(res_of(self.screen), *v)) else { return false };
                 let c = k != self.look.s;
                 self.set_scale(k);
                 c
             }
             Setting::Resolution { w, h } => {
-                let r = vibe_proto::Resolution::new(*w, *h);
-                if !vibe_proto::resolution_allowed(r, res_of(self.screen), res_of(self.boot_screen)) {
+                let r = yarixos_proto::Resolution::new(*w, *h);
+                if !yarixos_proto::resolution_allowed(r, res_of(self.screen), res_of(self.boot_screen)) {
                     return false;
                 }
                 if self.fixed_resolution && r != res_of(self.screen) {
@@ -671,22 +696,26 @@ impl Engine {
     }
 
     /// Sends `settings` in the event the client subscribed with.
-    pub(crate) fn send_settings(&mut self, client: ClientId, mut settings: vibe_proto::Settings) {
-        if !self.clients.iter().any(|c| c.id == client && c.settings_sub == 3) { settings.classic = false; }
-        let full = self.clients.iter().any(|c| c.id == client && c.settings_sub >= 2);
-        let ev = if full {
+    pub(crate) fn send_settings(&mut self, client: ClientId, mut settings: yarixos_proto::Settings) {
+        let level = self.clients.iter().find(|c| c.id == client).map_or(0, |c| c.settings_sub);
+        if level < 4 {
+            settings.layouts = 3;
+            settings.shortcut = 0;
+        }
+        if level < 3 { settings.classic = false; }
+        let ev = if level >= 2 {
             Event::FullSettings { settings }
         } else {
             // Exactly what a version-1 client decodes: the newer fields at their defaults.
-            let d = vibe_proto::Settings::default();
-            Event::Settings { settings: vibe_proto::Settings { scale: d.scale, resolution: d.resolution, boot_resolution: d.boot_resolution, ..settings } }
+            let d = yarixos_proto::Settings::default();
+            Event::Settings { settings: yarixos_proto::Settings { scale: d.scale, resolution: d.resolution, boot_resolution: d.boot_resolution, ..settings } }
         };
         self.send(client, ev);
     }
 
     /// Replace user-created links. Home occupies the first cell on every desktop.
     pub fn set_desktop_links(&mut self, mut links: Vec<AppEntry>) {
-        links.insert(0, AppEntry::new("Home", vibe_ui::Icon::Home, ""));
+        links.insert(0, AppEntry::new("Home", yarixos_ui::Icon::Home, ""));
         if links == self.desktop_items { return; }
         if matches!(self.menu.anchor, crate::shell::MenuAnchor::DesktopItem(..)) && self.menu.open {
             self.close_menu();
@@ -1024,7 +1053,7 @@ impl Engine {
         }
         let id = ClientId(self.next_client);
         self.next_client = self.next_client.wrapping_add(1).max(1);
-        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: vibe_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, file_clip_sub: false, settings_sub: 0 });
+        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: yarixos_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, file_clip_sub: false, settings_sub: 0 });
         Some(id)
     }
 
@@ -1046,7 +1075,7 @@ impl Engine {
     }
 
     /// Decodes and handles one message from a client. A message that does not decode is
-    /// answered with [`vibe_proto::Event::Error`] and counted; too many errors queue
+    /// answered with [`yarixos_proto::Event::Error`] and counted; too many errors queue
     /// [`HostAction::Disconnect`]. See [`Engine::client_request`] for buffers.
     pub fn client_message(&mut self, now: u64, client: ClientId, bytes: &[u8], handles: &[u32], mem: &dyn ClientMemory) {
         match Request::decode(bytes, handles) {
@@ -1056,7 +1085,7 @@ impl Engine {
                 for &h in handles {
                     self.actions.push_back(HostAction::ReleaseBuffer { client, buffer: h });
                 }
-                self.protocol_error(client, vibe_proto::ErrorCode::Malformed, 0);
+                self.protocol_error(client, yarixos_proto::ErrorCode::Malformed, 0);
             }
         }
     }
@@ -1065,7 +1094,7 @@ impl Engine {
 fn desktop_background(size: Size, look: &Look) -> Surface<'static> {
     if look.ui.classic {
         let mut surface = Surface::new(size.w, size.h);
-        surface.canvas().clear(vibe_gfx::Color::hex(0x3a6ea5));
+        surface.canvas().clear(yarixos_gfx::Color::hex(0x3a6ea5));
         surface
     } else {
         wallpaper(size, look.dark)

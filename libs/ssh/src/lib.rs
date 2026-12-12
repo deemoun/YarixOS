@@ -1,7 +1,7 @@
-//! # vibe-ssh — the SSH-2 server protocol as a pure library
+//! # yarixos-ssh — the SSH-2 server protocol as a pure library
 //!
 //! `no_std` + `alloc`, no syscalls: bytes, time (milliseconds) and randomness (a
-//! [`CryptoRng`](vibe_crypto::rand::CryptoRng)) in; bytes and [`Event`]s out. `/bin/sshd`
+//! [`CryptoRng`](yarixos_crypto::rand::CryptoRng)) in; bytes and [`Event`]s out. `/bin/sshd`
 //! does the I/O (sockets, programs, files); everything here is tested on the host, against
 //! the host's OpenSSH client too.
 //!
@@ -66,8 +66,8 @@
 //! `x25519::SecretKey::agree`'s scrubbed scope and the keys are written from there straight
 //! into the transport's boxed cipher slots ([`kex::agree`], [`transport`]); each side's
 //! exchange step runs out of line and is followed by [`kex::scrub_exchange`]; every packet
-//! seal, open and length decryption scrubs its own frames (vibe-crypto). Not covered: the
-//! host key's Ed25519 signing (vibe-crypto scrubs it and checks that itself); the exchange
+//! seal, open and length decryption scrubs its own frames (yarixos-crypto). Not covered: the
+//! host key's Ed25519 signing (yarixos-crypto scrubs it and checks that itself); the exchange
 //! hash and session id (public); key material in live memory (the boxed slots, the
 //! [`HostKey`]) and in the heap the allocator reuses (slots are erased when replaced or
 //! dropped); the randomness generator's state; callee-saved registers; whatever the OS copies.

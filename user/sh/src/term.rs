@@ -1,4 +1,4 @@
-//! Interactive support: the line editor on the shell's streams, the `vibe_rt::tty` control
+//! Interactive support: the line editor on the shell's streams, the `yarixos_rt::tty` control
 //! channel (window size, Ctrl-C), Tab completion, and waiting for foreground programs.
 //!
 //! The line editor runs in every interactive mode (it only echoes plain text unless the line
@@ -6,7 +6,7 @@
 //! Modes:
 //! * **terminal** (a control channel came with the streams — the GUI terminal, the serial
 //!   console's session): window size from WINSIZE, Ctrl-C as INTERRUPT notices, applied to
-//!   the foreground programs by the rule of `vibe_rt::session`; colours and the window
+//!   the foreground programs by the rule of `yarixos_rt::session`; colours and the window
 //!   title unless `TERM=dumb`;
 //! * otherwise (tests over channels): plain text only, 80 columns assumed, Ctrl-C as the
 //!   `0x03` byte, foreground programs get an empty input.
@@ -23,16 +23,16 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_rt::Error;
-use vibe_rt::abi::WaitItem;
-use vibe_rt::abi::{limits, obj, signals};
-use vibe_rt::env;
-use vibe_rt::fs::{self, path};
-use vibe_rt::handle::{wait_item, wait_many};
-use vibe_rt::lineedit::{Complete, Editor, Event, NoComplete};
-use vibe_rt::session::{Child, Interrupted};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tty::{Control, Notice, WinSize};
+use yarixos_rt::Error;
+use yarixos_rt::abi::WaitItem;
+use yarixos_rt::abi::{limits, obj, signals};
+use yarixos_rt::env;
+use yarixos_rt::fs::{self, path};
+use yarixos_rt::handle::{wait_item, wait_many};
+use yarixos_rt::lineedit::{Complete, Editor, Event, NoComplete};
+use yarixos_rt::session::{Child, Interrupted};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tty::{Control, Notice, WinSize};
 
 use sh::syntax;
 
@@ -61,7 +61,7 @@ struct HistoryFile {
 }
 
 impl HistoryFile {
-    fn refresh(&mut self, editor: &mut Editor) -> vibe_rt::Result<()> {
+    fn refresh(&mut self, editor: &mut Editor) -> yarixos_rt::Result<()> {
         let file = fs::File::open(&self.path)?;
         let meta = file.metadata()?;
         let end = meta.size;
@@ -76,7 +76,7 @@ impl HistoryFile {
         let mut start = end;
         let mut pending = Vec::new();
         let mut newest = Vec::new();
-        while start > from && newest.len() < vibe_rt::lineedit::HISTORY_MAX {
+        while start > from && newest.len() < yarixos_rt::lineedit::HISTORY_MAX {
             let n = (start - from).min(4096) as usize;
             start -= n as u64;
             let mut block = alloc::vec![0; n];
@@ -94,7 +94,7 @@ impl HistoryFile {
                     pending.pop();
                     if let Ok(cmd) = String::from_utf8(core::mem::take(&mut pending)) {
                         newest.push(cmd);
-                        if newest.len() == vibe_rt::lineedit::HISTORY_MAX {
+                        if newest.len() == yarixos_rt::lineedit::HISTORY_MAX {
                             break;
                         }
                     }
@@ -425,7 +425,7 @@ impl Shell {
                     self.pending.extend_from_slice(&b[..k]);
                     return Input::Bytes;
                 }
-                Err(vibe_rt::Error::SHOULD_WAIT) => {}
+                Err(yarixos_rt::Error::SHOULD_WAIT) => {}
                 Err(_) => return Input::Eof,
             }
             let mut items = [
@@ -624,7 +624,7 @@ impl Shell {
                 }
             }
             if items.is_empty() {
-                vibe_rt::time::sleep_until(deadline);
+                yarixos_rt::time::sleep_until(deadline);
                 return true;
             }
             let r = wait_many(&mut items, Some(deadline));
@@ -636,7 +636,7 @@ impl Shell {
             }
             if r.is_err() || Instant::now() >= deadline {
                 if r.is_err_and(|e| e != Error::TIMED_OUT) {
-                    vibe_rt::time::sleep_until(deadline);
+                    yarixos_rt::time::sleep_until(deadline);
                 }
                 return true;
             }
@@ -691,7 +691,7 @@ impl Shell {
                 }
             }
             if wait_many(&mut items, None).is_err() {
-                vibe_rt::time::sleep(vibe_rt::time::Duration::from_millis(10));
+                yarixos_rt::time::sleep(yarixos_rt::time::Duration::from_millis(10));
                 continue;
             }
             for s in self.sinks.iter_mut() {

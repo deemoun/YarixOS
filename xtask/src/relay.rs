@@ -32,7 +32,7 @@ pub const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEEPSEEK_URL: &str = "https://api.deepseek.com/chat/completions";
 /// The API version header sent with Anthropic requests (the agent's direct path sends the
 /// same).
-pub use vibe_agent::provider::anthropic::ANTHROPIC_VERSION;
+pub use yarixos_agent::provider::anthropic::ANTHROPIC_VERSION;
 const BODY_MAX: usize = 32 << 20;
 /// The name of the variable curl reads the key from (its own environment only).
 const CURL_KEY_VAR: &str = "VIBE_RELAY_KEY";
@@ -211,13 +211,13 @@ pub fn announce(cfg: &Config) {
 }
 
 fn error_body(kind: &str, msg: &str) -> String {
-    let mut o = vibe_json::Object::new();
-    let mut e = vibe_json::Object::new();
+    let mut o = yarixos_json::Object::new();
+    let mut e = yarixos_json::Object::new();
     e.insert("type", kind);
     e.insert("message", msg);
     o.insert("type", "error");
-    o.insert("error", vibe_json::Value::Object(e));
-    vibe_json::Value::Object(o).to_string()
+    o.insert("error", yarixos_json::Value::Object(e));
+    yarixos_json::Value::Object(o).to_string()
 }
 
 fn handle(mut c: TcpStream, cfg: &Config) {
@@ -446,12 +446,12 @@ fn forward(
     out.push_str("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
     let mut ok = c.write_all(out.as_bytes()).is_ok();
     if ok && !buf.is_empty() {
-        ok = c.write_all(&vibe_agent::fake::chunk(&buf)).is_ok();
+        ok = c.write_all(&yarixos_agent::fake::chunk(&buf)).is_ok();
     }
     while ok {
         match stdout.read(&mut b) {
             Ok(0) | Err(_) => break,
-            Ok(n) => ok = c.write_all(&vibe_agent::fake::chunk(&b[..n])).is_ok(),
+            Ok(n) => ok = c.write_all(&yarixos_agent::fake::chunk(&b[..n])).is_ok(),
         }
     }
     if !ok {
@@ -512,7 +512,7 @@ fn reason(s: u16) -> &'static str {
 mod tests {
     use super::*;
     use crate::fakemodel::FakeModel;
-    use vibe_http::push::ResponseDecoder;
+    use yarixos_http::push::ResponseDecoder;
 
     /// Sends a raw request to the relay; returns (status, headers, body, time to the first
     /// body byte, total time).

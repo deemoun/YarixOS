@@ -6,15 +6,15 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
-use vibe_agent::config::RelayStatus;
-use vibe_agent::{Agent, Step, Transport};
-use vibe_http::http::{self, Options, Request};
-use vibe_http::url::{Scheme, Url};
-use vibe_rt::abi::signals;
-use vibe_rt::handle::wait_item;
-use vibe_rt::net::{self, HttpConnector, SocketAddr, TcpStream};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::{AsHandle, Error, sys};
+use yarixos_agent::config::RelayStatus;
+use yarixos_agent::{Agent, Step, Transport};
+use yarixos_http::http::{self, Options, Request};
+use yarixos_http::url::{Scheme, Url};
+use yarixos_rt::abi::signals;
+use yarixos_rt::handle::wait_item;
+use yarixos_rt::net::{self, HttpConnector, SocketAddr, TcpStream};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::{AsHandle, Error, sys};
 
 use crate::term::{In, Wake};
 use crate::ui::Ui;

@@ -1,10 +1,10 @@
 [package]
-name = "vibe-app"
+name = "yarixos-app"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-rt = { workspace = true }
-vibe-proto = { workspace = true }
-vibe-ui = { workspace = true }
-vibe-gfx = { workspace = true }
+yarixos-rt = { workspace = true }
+yarixos-proto = { workspace = true }
+yarixos-ui = { workspace = true }
+yarixos-gfx = { workspace = true }

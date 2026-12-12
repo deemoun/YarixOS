@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>chmod — Change file permissions</title>
+<h1>chmod — Change file permissions</h1>
+<pre>chmod MODE FILE...</pre>
+<p>Copy a trusted binary from Shared to the writable data disk before setting its execute bit.</p>
+<pre>cp /shared/dn /data/dn
+chmod +x /data/dn
+open --explain /data/dn
+open /data/dn</pre>
+<p>Use <code>chmod -x /data/dn</code> to clear execute bits. Use <code>stat /data/dn</code> to see the stored mode.</p>
+<p>Choose user, group, other or all with u, g, o or a. Omitting the class selects all. Add, remove or replace permissions with +, - or =. Combine changes with commas, as in <code>chmod u+x,go-w program</code>. An octal mode such as 755 replaces all nine bits.</p>
+<p>System files and read-only shares cannot be changed. Guest mode bits do not provide full multi-user isolation.</p>
+<p><a href="cmd-open.html">open</a> · <a href="commands.html">Command reference</a></p>

@@ -1,11 +1,11 @@
 //! Convert the user's desktop link records to shell icons.
 use alloc::vec::Vec;
-use vibe_rt::{
+use yarixos_rt::{
     desktop::{self, Kind},
     fs,
 };
-use vibe_ui::Icon;
-use vibe_wm::AppEntry;
+use yarixos_ui::Icon;
+use yarixos_wm::AppEntry;
 
 pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
     let mut links = Vec::new();
@@ -16,7 +16,7 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
                 && let Ok((kind, target)) = desktop::read(&path) {
                 let icon = match kind {
                     Kind::Folder => Icon::Folder,
-                    Kind::Bundle => vibe_rt::bundle::Bundle::load(&target)
+                    Kind::Bundle => yarixos_rt::bundle::Bundle::load(&target)
                         .ok()
                         .and_then(|bundle| Icon::from_name(&bundle.icon))
                         .unwrap_or(Icon::Grid),
@@ -40,7 +40,7 @@ pub fn links(apps: &[AppEntry]) -> Vec<AppEntry> {
     links
 }
 
-pub fn open(path: &str) -> vibe_rt::Result<vibe_rt::process::Process> {
+pub fn open(path: &str) -> yarixos_rt::Result<yarixos_rt::process::Process> {
     if fs::metadata(path)?.is_dir() {
         if path.ends_with(".app") { return Kind::Bundle.open(path); }
         return Kind::Folder.open(path);
@@ -50,10 +50,10 @@ pub fn open(path: &str) -> vibe_rt::Result<vibe_rt::process::Process> {
     }
     let lower = path.to_ascii_lowercase();
     if [".com", ".exe", ".bat"].iter().any(|ext| lower.ends_with(ext)) {
-        return vibe_rt::launch::open_with("com.yarixos.dosbox", path);
+        return yarixos_rt::launch::open_with("com.yarixos.dosbox", path);
     }
     if lower.ends_with(".apk") {
-        return vibe_rt::process::Command::new("/bin/apk").args(["inspect", "--gui", "--", path]).spawn();
+        return yarixos_rt::process::Command::new("/bin/apk").args(["inspect", "--gui", "--", path]).spawn();
     }
     if lower.ends_with(".html") || lower.ends_with(".htm") { return Kind::Html.open(path); }
     if [".txt", ".md", ".rs", ".json", ".xml", ".log", ".sh", ".toml", ".smali"].iter().any(|ext| lower.ends_with(ext)) {

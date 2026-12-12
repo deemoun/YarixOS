@@ -1,4 +1,4 @@
-//! widgets: the vibe-ui gallery as a live, resizable window — buttons, toggles, sliders, text
+//! widgets: the yarixos-ui gallery as a live, resizable window — buttons, toggles, sliders, text
 //! fields, a text area, a long list, dropdowns, tabs and popup menus — so input routing, text
 //! entry, scrolling, popups, focus and resize are all exercised for real. Every interaction
 //! is echoed in the status bar (and on the serial console, for automated checks).
@@ -12,11 +12,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_app::WindowOptions;
-use vibe_rt::println;
-use vibe_ui::*;
+use yarixos_app::WindowOptions;
+use yarixos_rt::println;
+use yarixos_ui::*;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -53,7 +53,7 @@ struct Widgets {
 }
 
 impl Widgets {
-    fn new(ui: &mut Ui<Msg>, _cx: &vibe_app::Context<Msg>) -> Widgets {
+    fn new(ui: &mut Ui<Msg>, _cx: &yarixos_app::Context<Msg>) -> Widgets {
         let mut w = Widgets::default();
         let rows: Vec<String> = (1..=200)
             .map(|i| format!("Row {i:03} \u{b7} item number {i}"))
@@ -286,7 +286,7 @@ impl App for Widgets {
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("Widgets", 720, 520)
             .open_functions()
             .app("Widgets", Icon::Grid)

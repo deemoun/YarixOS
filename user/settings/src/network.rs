@@ -1,7 +1,7 @@
 //! The Network page: what the interface is doing (status card) and how it gets its address
 //! (configuration card).
 //!
-//! * **Live, without polling**: a `vibe_rt::net::Watch` is watched by the event loop; the
+//! * **Live, without polling**: a `yarixos_rt::net::Watch` is watched by the event loop; the
 //!   kernel signals it when the link or the configuration changes (DHCP finished, cable,
 //!   someone ran `ifconfig`), and the page re-reads the state then. Only the byte counters
 //!   tick, once a second, while the page is shown and the window is not minimized.
@@ -9,17 +9,17 @@
 //!   it `network`: `NET_ADMIN`, nothing more); without it the controls are disabled and say
 //!   why. Apply configures the interface, then saves `/data/etc/net.conf`, which init applies
 //!   at the next start (the kernel command line, `ip=` or `net=off`, still wins).
-//! * Field checks are `vibe_rt::net::conf`'s, the same the boot uses, so the page cannot save a
+//! * Field checks are `yarixos_rt::net::conf`'s, the same the boot uses, so the page cannot save a
 //!   file the next boot would reject.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_app::{Context, SourceId};
-use vibe_rt::net::{self, Interface, Ipv4Addr, conf};
-use vibe_rt::{Error, Handle, println};
-use vibe_ui::*;
+use yarixos_app::{Context, SourceId};
+use yarixos_rt::net::{self, Interface, Ipv4Addr, conf};
+use yarixos_rt::{Error, Handle, println};
+use yarixos_ui::*;
 
 use crate::Msg;
 use crate::pages::page;
@@ -245,7 +245,7 @@ impl NetPage {
             ids,
             cx: cx.clone(),
             watch,
-            resource: vibe_rt::process::take_startup_handle_of_type(vibe_rt::abi::obj::RESOURCE),
+            resource: yarixos_rt::process::take_startup_handle_of_type(yarixos_rt::abi::obj::RESOURCE),
             iface: None,
             dirty: false,
             shown: false,
@@ -262,8 +262,8 @@ impl NetPage {
     pub fn update(&mut self, ui: &mut Ui<Msg>, m: NetMsg) {
         match m {
             NetMsg::Requests => {
-                let mut command = vibe_rt::process::Command::new("/bin/monitor").arg("--network");
-                use vibe_rt::abi::rights;
+                let mut command = yarixos_rt::process::Command::new("/bin/monitor").arg("--network");
+                use yarixos_rt::abi::rights;
                 if let Some(h) = self.resource.as_ref().and_then(|r| r.duplicate(rights::BASIC | rights::PACKET_INSPECT).ok()) {
                     command = command.handle(h);
                 }
@@ -310,7 +310,7 @@ impl NetPage {
             };
             let size = d.size();
             d.canvas.clear(Color::TRANSPARENT);
-            let r = vibe_gfx::Rect::new(0, 0, size.w, size.h);
+            let r = yarixos_gfx::Rect::new(0, 0, size.w, size.h);
             d.icons
                 .draw_centered(&mut d.canvas, Icon::Network, r, size.w.min(size.h), color);
         });

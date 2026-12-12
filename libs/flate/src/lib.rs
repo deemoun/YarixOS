@@ -1,4 +1,4 @@
-//! # vibe-flate — DEFLATE, gzip and zlib
+//! # yarixos-flate — DEFLATE, gzip and zlib
 //!
 //! A pure library (`no_std` + `alloc`, no syscalls, no globals but constant tables), original
 //! code following the RFCs:
@@ -27,7 +27,7 @@
 //! Decoding HTTP `Content-Encoding: gzip` body bytes as they arrive:
 //!
 //! ```ignore
-//! let mut dec = vibe_flate::gzip::Decoder::new();
+//! let mut dec = yarixos_flate::gzip::Decoder::new();
 //! let mut out = [0u8; 16 * 1024];
 //! for chunk in body_chunks {
 //!     let mut rest = &chunk[..];

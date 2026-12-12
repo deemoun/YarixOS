@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_ui::Icon;
+use yarixos_ui::Icon;
 
 use crate::AppEntry;
 
@@ -29,7 +29,7 @@ pub mod caps {
     pub const NETWORK: u32 = 2;
     /// `services`: may ask init to apply service settings now and watch their state
     /// (Settings → Remote Login): a write-only duplicate of init's service-control channel
-    /// (`vibe_rt::initctl`).
+    /// (`yarixos_rt::initctl`).
     pub const SERVICES: u32 = 4;
     /// `secrets`: may use the protected secret store (the Agent's stored API key): a resource
     /// handle with exactly `BASIC | SECRETS`, separate from any other. The command is
@@ -43,9 +43,13 @@ pub mod caps {
     /// May observe filesystem activity.
     pub const FILE_INSPECT: u32 = 64;
 
+    /// Read raw disk sectors for backups.
+    pub const DISK_READ: u32 = 128;
+
     /// The flag of a capability name.
     pub fn from_name(name: &str) -> Option<u32> {
         match name {
+            "disk-read" => Some(DISK_READ),
             "process" => Some(PROCESS),
             "file-inspect" => Some(FILE_INSPECT),
             "network" => Some(NETWORK),

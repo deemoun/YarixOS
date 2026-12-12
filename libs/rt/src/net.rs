@@ -10,11 +10,11 @@
 //!
 //! Names: dotted IPv4 addresses are used as is; then `/etc/hosts`; then DNS (UDP, the
 //! servers DHCP or `ip=` configured, A records, CNAME chains, retries with timeouts) through
-//! the wire code in `vibe_http::dns`. The kernel never parses DNS.
+//! the wire code in `yarixos_http::dns`. The kernel never parses DNS.
 //!
 //! ```ignore
-//! use vibe_rt::io::{Read, Write};
-//! use vibe_rt::net::TcpStream;
+//! use yarixos_rt::io::{Read, Write};
+//! use yarixos_rt::net::TcpStream;
 //! let mut s = TcpStream::connect("10.0.2.2:8080")?;
 //! s.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
 //! let mut page = alloc::vec::Vec::new();
@@ -27,10 +27,10 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use vibe_abi::{
+use yarixos_abi::{
     DEADLINE_INFINITE, DatagramInfo, NetConfig, NetInfo, SockAddr, SocketInfo, net as nabi,
 };
-use vibe_http::dns;
+use yarixos_http::dns;
 
 use crate::error::{Error, Result};
 use crate::handle::{AsHandle, Handle};
@@ -659,12 +659,12 @@ fn ip_of(s: &SockAddr) -> Option<Ipv4Addr> {
 
 /// Current interface state and counters.
 pub fn interface() -> Result<Interface> {
-    let mut n = vibe_abi::NetInfoV2::default();
+    let mut n = yarixos_abi::NetInfoV2::default();
     sys::net_info_v2(&mut n, 0)?;
     Ok(decode(n))
 }
 
-fn decode(snap: vibe_abi::NetInfoV2) -> Interface {
+fn decode(snap: yarixos_abi::NetInfoV2) -> Interface {
     let n = snap.base;
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&n.mac[..6]);
@@ -699,10 +699,10 @@ fn decode(snap: vibe_abi::NetInfoV2) -> Interface {
 
 /// Every socket the network stack holds (all processes, plus connections closing in the
 /// background and ones waiting to be accepted).
-pub fn sockets() -> Result<Vec<vibe_abi::NetSocket>> {
+pub fn sockets() -> Result<Vec<yarixos_abi::NetSocket>> {
     let mut cap = 64;
     loop {
-        let mut v = vec![vibe_abi::NetSocket::default(); cap];
+        let mut v = vec![yarixos_abi::NetSocket::default(); cap];
         let total = sys::net_sockets(&mut v)?;
         if total <= cap {
             v.truncate(total);
@@ -712,7 +712,7 @@ pub fn sockets() -> Result<Vec<vibe_abi::NetSocket>> {
     }
 }
 
-/// TCP state name (`vibe_abi::net::TCP_*`).
+/// TCP state name (`yarixos_abi::net::TCP_*`).
 pub fn tcp_state_name(s: u32) -> &'static str {
     match s {
         nabi::TCP_CLOSED => "CLOSED",
@@ -742,7 +742,7 @@ pub struct Watch {
 
 impl Watch {
     /// The signal (`signals::SIGNALED`) a change asserts.
-    pub const SIGNAL: u32 = vibe_abi::signals::SIGNALED;
+    pub const SIGNAL: u32 = yarixos_abi::signals::SIGNALED;
 
     pub fn new() -> Result<Watch> {
         let h = sys::net_watch()?;
@@ -765,7 +765,7 @@ impl Watch {
 
     /// The current state; clears the signal first, so a change after this read fires again.
     pub fn interface(&self) -> Result<Interface> {
-        let mut n = vibe_abi::NetInfoV2::default();
+        let mut n = yarixos_abi::NetInfoV2::default();
         sys::net_info_v2(&mut n, self.h.raw())?;
         Ok(decode(n))
     }
@@ -823,8 +823,8 @@ pub fn set_link(resource: &Handle, up: bool) -> Result<()> {
 
 // ---- saved configuration ------------------------------------------------------------------
 
-/// The `/data/etc/net.conf` format and its field checks (pure: `vibe_http::netconf`).
-pub use vibe_http::netconf as conf;
+/// The `/data/etc/net.conf` format and its field checks (pure: `yarixos_http::netconf`).
+pub use yarixos_http::netconf as conf;
 
 /// Why [`load_conf`] found no usable configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1132,7 +1132,7 @@ pub fn error_text(e: Error) -> &'static str {
     }
 }
 
-// ---- HTTP glue (`vibe_http` over TCP) -----------------------------------------------------
+// ---- HTTP glue (`yarixos_http` over TCP) -----------------------------------------------------
 
 /// Where an HTTP transfer failed (tools map these to exit codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1144,21 +1144,21 @@ pub enum HttpNetError {
     /// Reading or writing the connection failed.
     Io(Error),
     /// `https://` through a connector without TLS ([`HttpConnector`]; use
-    /// `vibe_rt::tls::HttpsConnector`).
+    /// `yarixos_rt::tls::HttpsConnector`).
     TlsUnsupported,
     /// The TLS handshake or connection failed (certificate, protocol, truncation).
-    Tls(vibe_tls::Error),
+    Tls(yarixos_tls::Error),
     /// HTTPS without an entropy source (fails closed, nothing sent).
     NoEntropy,
     /// HTTPS without a wall clock (fails closed, nothing sent).
     NoTime,
 }
 
-/// A TCP connection as a `vibe_http::http::Conn`.
+/// A TCP connection as a `yarixos_http::http::Conn`.
 pub struct HttpConn(pub TcpStream);
 
-impl vibe_http::http::Conn for HttpConn {
-    fn inspect(method: &str, url: &vibe_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
+impl yarixos_http::http::Conn for HttpConn {
+    fn inspect(method: &str, url: &yarixos_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
     fn inspect_bytes(id: u64, response: bool, bytes: &[u8]) {
         crate::sys::http_append(id, response, bytes);
     }
@@ -1178,7 +1178,7 @@ impl vibe_http::http::Conn for HttpConn {
 
 /// Opens plain HTTP connections: resolves, connects (within `connect_timeout` and `deadline`)
 /// and applies `deadline` to every read and write. `https://` URLs are refused
-/// ([`HttpNetError::TlsUnsupported`]): `vibe_rt::tls::HttpsConnector` handles both (and links
+/// ([`HttpNetError::TlsUnsupported`]): `yarixos_rt::tls::HttpsConnector` handles both (and links
 /// the TLS code, which programs that only speak plain HTTP do not pay for).
 pub struct HttpConnector {
     pub deadline: Option<Instant>,
@@ -1199,12 +1199,12 @@ impl HttpConnector {
     }
 }
 
-pub(crate) fn begin_http_inspection(method: &str, url: &vibe_http::url::Url) -> u64 {
+pub(crate) fn begin_http_inspection(method: &str, url: &yarixos_http::url::Url) -> u64 {
     let label = alloc::format!("{method} {}://{}:{}{}", url.scheme.as_str(), url.host, url.port, url.path.split('?').next().unwrap_or("/"));
     crate::sys::http_begin(&label[..label.floor_char_boundary(192)])
 }
 
-pub(crate) fn record_http(method: &str, url: &vibe_http::url::Url, state: &str) {
+pub(crate) fn record_http(method: &str, url: &yarixos_http::url::Url, state: &str) {
     // Omit query parameters from the system-wide display.
     let path = url.path.split(['?', '#']).next().unwrap_or("/");
     let mut line = alloc::format!("{state}  {method} {}://{}:{}{path}", url.scheme.as_str(), url.host, url.port);
@@ -1212,17 +1212,17 @@ pub(crate) fn record_http(method: &str, url: &vibe_http::url::Url, state: &str) 
     crate::sys::net_request_note(&line);
 }
 
-impl vibe_http::http::Connector for HttpConnector {
-    fn activity(&self, method: &str, url: &vibe_http::url::Url, state: &str) {
+impl yarixos_http::http::Connector for HttpConnector {
+    fn activity(&self, method: &str, url: &yarixos_http::url::Url, state: &str) {
         crate::net::record_http(method, url, state);
     }
     type Error = HttpNetError;
     type Conn = HttpConn;
     fn connect(
         &mut self,
-        url: &vibe_http::url::Url,
+        url: &yarixos_http::url::Url,
     ) -> core::result::Result<HttpConn, HttpNetError> {
-        if url.scheme == vibe_http::url::Scheme::Https {
+        if url.scheme == yarixos_http::url::Scheme::Https {
             return Err(HttpNetError::TlsUnsupported);
         }
         let addrs = self

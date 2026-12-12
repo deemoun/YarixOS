@@ -3,8 +3,8 @@
 
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec};
-use vibe_app::format::size;
-use vibe_rt::{abi::hardware as hw, net, sysinfo};
+use yarixos_app::format::size;
+use yarixos_rt::{abi::hardware as hw, net, sysinfo};
 use yarix_sdk::{
     prelude::*,
     ui::{Column, ListItem, VecModel},
@@ -106,7 +106,7 @@ fn snapshot() -> Rows {
 enum Msg {
     Changed,
     Refresh,
-    Loaded(vibe_rt::Result<Rows>),
+    Loaded(yarixos_rt::Result<Rows>),
 }
 struct Inspector {
     cx: Context<Msg>,
@@ -115,7 +115,7 @@ struct Inspector {
     status: WidgetId,
     loading: bool,
     pending: bool,
-    watch: Option<vibe_rt::sysinfo::HardwareWatch>,
+    watch: Option<yarixos_rt::sysinfo::HardwareWatch>,
 }
 impl Inspector {
     fn build(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Self {
@@ -148,9 +148,9 @@ impl Inspector {
                     .bind(&mut app.table);
             });
         });
-        if let Ok(w) = vibe_rt::sysinfo::HardwareWatch::new()
+        if let Ok(w) = yarixos_rt::sysinfo::HardwareWatch::new()
             && cx
-                .watch(&w, vibe_rt::abi::signals::SIGNALED, |_| Msg::Changed)
+                .watch(&w, yarixos_rt::abi::signals::SIGNALED, |_| Msg::Changed)
                 .is_ok()
         {
             app.watch = Some(w);

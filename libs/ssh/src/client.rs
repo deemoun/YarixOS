@@ -11,8 +11,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use alloc::boxed::Box;
-use vibe_crypto::rand::CryptoRng;
-use vibe_crypto::x25519;
+use yarixos_crypto::rand::CryptoRng;
+use yarixos_crypto::x25519;
 
 use crate::error::{Error, Result};
 use crate::kex::{self, Transcript};

@@ -2,12 +2,12 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use vibe_fdt::Fdt;
-use vibe_fdt::tree::Tree;
+use yarixos_fdt::Fdt;
+use yarixos_fdt::tree::Tree;
 
 use crate::*;
 
-/// QEMU's `virt` tree (shared with vibe-fdt's tests).
+/// QEMU's `virt` tree (shared with yarixos-fdt's tests).
 const QEMU_VIRT: &[u8] = include_bytes!("../../../libs/fdt/testdata/qemu-virt.dtb");
 
 fn d(ty: u32, start: u64, pages: u64) -> MemDesc {

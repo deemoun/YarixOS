@@ -9,6 +9,6 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt = { workspace = true }
-vibe-json = { workspace = true }
-vibe-webclient.workspace = true
+yarixos-rt = { workspace = true }
+yarixos-json = { workspace = true }
+yarixos-webclient.workspace = true

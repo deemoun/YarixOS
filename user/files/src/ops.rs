@@ -9,10 +9,10 @@ use alloc::vec::Vec;
 
 use files_core::path::{file_name, join, parent};
 use files_core::plan::{Mode, Step};
-use vibe_rt::Result;
-use vibe_rt::error::Error;
-use vibe_rt::fs::{self, File};
-use vibe_rt::time::Instant;
+use yarixos_rt::Result;
+use yarixos_rt::error::Error;
+use yarixos_rt::fs::{self, File};
+use yarixos_rt::time::Instant;
 
 use crate::jobs::{Job, Notifier, Waker, spawn};
 

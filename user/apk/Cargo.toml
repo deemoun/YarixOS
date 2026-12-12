@@ -10,7 +10,7 @@ bench = false
 
 [dependencies]
 yarix-apk = { path = "../../libs/apk" }
-vibe-rt.workspace = true
-vibe-app.workspace = true
-vibe-ui.workspace = true
+yarixos-rt.workspace = true
+yarixos-app.workspace = true
+yarixos-ui.workspace = true
 zeroize = { version = "1", default-features = false, features = ["alloc"] }

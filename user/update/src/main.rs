@@ -4,10 +4,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use vibe_crypto::ed25519::VerifyingKey;
-use vibe_rt::{cli::Io, fs::File};
+use yarixos_crypto::ed25519::VerifyingKey;
+use yarixos_rt::{cli::Io, fs::File};
 use yarix_update::{Arch, MAX_PAYLOAD, OVERHEAD};
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn bounded(path: &str, max: usize) -> Result<Vec<u8>, &'static str> {
     let file = File::open(path).map_err(|_| "cannot open file")?;
@@ -52,7 +52,7 @@ fn run(io: &mut Io, args: &[&str]) -> Result<(), &'static str> {
         ["status", name] => store::status(io, name),
         ["rollback", name] => store::rollback(name),
         [cmd @ ("install" | "verify"), path] => {
-            let bytes = bounded(&vibe_rt::env::absolute(path), MAX_PAYLOAD + OVERHEAD)?;
+            let bytes = bounded(&yarixos_rt::env::absolute(path), MAX_PAYLOAD + OVERHEAD)?;
             let p = verified(&bytes)?;
             if *cmd == "install" {
                 store::install(&p, &bytes)?;
@@ -68,7 +68,7 @@ fn run(io: &mut Io, args: &[&str]) -> Result<(), &'static str> {
 }
 fn main() -> i32 {
     let mut io = Io::take();
-    let args: Vec<_> = vibe_rt::process::args().skip(1).collect();
+    let args: Vec<_> = yarixos_rt::process::args().skip(1).collect();
     if let Err(e) = run(&mut io, &args) {
         let _ = writeln!(io.err(), "update: {e}");
         1

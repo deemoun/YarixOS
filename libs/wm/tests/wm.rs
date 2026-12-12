@@ -5,9 +5,9 @@
 mod raw;
 
 use raw::Raw;
-use vibe_proto::{CursorShape, ErrorCode, Event, Key, KeyState, Request, WindowFlags, WindowStates};
-use vibe_wm::keymap::evdev::*;
-use vibe_wm::*;
+use yarixos_proto::{CursorShape, ErrorCode, Event, Key, KeyState, Request, WindowFlags, WindowStates};
+use yarixos_wm::keymap::evdev::*;
+use yarixos_wm::*;
 
 fn title_point(i: &WindowInfo) -> (i32, i32) {
     (i.frame.x + 120, i.frame.y + 18)
@@ -19,7 +19,7 @@ fn handshake_create_map_focus_frame_done() {
     let c = r.eng.client_connected().unwrap();
     r.req(c, Request::GetClipboard);
     assert!(matches!(r.take(c).as_slice(), [Event::Error { code: ErrorCode::Handshake, .. }]));
-    r.req(c, Request::Hello { version: vibe_proto::VERSION, app_name: "t".into(), icon: 3 });
+    r.req(c, Request::Hello { version: yarixos_proto::VERSION, app_name: "t".into(), icon: 3 });
     assert!(matches!(r.take(c).as_slice(), [Event::Welcome { screen_width: 1280, screen_height: 800, dark: false, .. }]));
     r.create(c, 7, 400, 300);
     let ev = r.take(c);
@@ -445,7 +445,7 @@ fn dialogs_center_on_parent_and_follow_it() {
     r.window(c, 1, 600, 400);
     r.req(c, Request::CreateWindow {
         window: 2,
-        kind: vibe_proto::WindowKind::Dialog,
+        kind: yarixos_proto::WindowKind::Dialog,
         parent: 1,
         flags: WindowFlags::NONE,
         title: "Confirm".into(),
@@ -539,7 +539,7 @@ fn desktop_context_menu_clamps_dismisses_and_launches_terminal_once() {
     let right_click = |r: &mut Raw, x, y| {
         r.move_to(x, y);
         for pressed in [true, false] {
-            r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+            r.eng.pointer_button(r.now, yarixos_proto::Button::Right, pressed);
             r.drain();
         }
     };
@@ -583,7 +583,7 @@ fn speaker_drag_changes_volume_and_context_item_plays_preview() {
     r.actions.clear();
     r.move_to(950, 768);
     for pressed in [true, false] {
-        r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+        r.eng.pointer_button(r.now, yarixos_proto::Button::Right, pressed);
     }
     assert!(r.eng.menu_open());
     r.click(845, 713);
@@ -616,7 +616,7 @@ fn pinned_terminal_and_agent_control_their_own_windows() {
     let mut windows = Vec::new();
     for command in ["/bin/terminal", "/bin/terminal /bin/agent"] {
         let c = r.eng.client_connected_for(Some(command.into())).unwrap();
-        r.req(c, Request::Hello { version: vibe_proto::VERSION, app_name: "Terminal".into(), icon: 0 });
+        r.req(c, Request::Hello { version: yarixos_proto::VERSION, app_name: "Terminal".into(), icon: 0 });
         r.window(c, 1, 340, 200);
         windows.push(c);
     }
@@ -648,7 +648,7 @@ fn desktop_copy_updates_files_and_invalidates_an_older_cut() {
     r.eng.set_desktop_links(vec![AppEntry::new("New note.txt", Icon::File, path)]);
     r.eng.pointer_motion(r.now, 55, 120);
     for pressed in [true, false] {
-        r.eng.pointer_button(r.now, vibe_proto::Button::Right, pressed);
+        r.eng.pointer_button(r.now, yarixos_proto::Button::Right, pressed);
     }
     r.click(110, 144);
     assert!(r.take(files).contains(&Event::FileClipboard { paths: path.into(), cut: false }));
@@ -687,9 +687,31 @@ fn launcher_can_browse_back_and_open_an_app_beyond_the_first_page() {
     let mut r = Raw::with(Config { apps, ..Config::default() });
     r.click(35, 768);
     r.wait(200);
+    r.click(85, 400); // Open Other apps.
+    assert!(r.eng.launcher_open() && r.actions.is_empty());
     r.click(346, 703);
     r.click(237, 703);
     r.click(346, 703);
     r.click(85, 400);
     assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/app15".into() }]);
+}
+
+#[test]
+fn category_navigation_keeps_the_menu_open_until_an_app_is_chosen() {
+    for classic in [false, true] {
+        let apps = vec![
+            AppEntry::new("Editor", Icon::Edit, "/bin/editor"),
+            AppEntry::new("Files", Icon::Folder, "/bin/files"),
+        ];
+        let mut r = Raw::with(Config { classic, apps, ..Config::default() });
+        r.tap(KEY_LEFTMETA);
+        r.wait(200);
+        r.tap(KEY_ENTER); // Accessories
+        r.tap(KEY_ESC);
+        assert!(r.eng.launcher_open() && r.actions.is_empty());
+        r.tap(if classic { KEY_DOWN } else { KEY_RIGHT }); // File managers
+        r.tap(KEY_ENTER);
+        r.tap(KEY_ENTER);
+        assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/files".into() }]);
+    }
 }

@@ -1,7 +1,7 @@
 //! Validation shared by native ELF64 loaders.
 use crate::mm::PAGE_SIZE;
 use alloc::vec::Vec;
-use vibe_abi::limits;
+use yarixos_abi::limits;
 const PT_LOAD: u32 = 1;
 pub(super) const PF_X: u32 = 1;
 pub(super) const PF_W: u32 = 2;

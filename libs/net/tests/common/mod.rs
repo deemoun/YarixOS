@@ -2,8 +2,8 @@
 //! and a seeded impairment model (loss, duplication, reordering, delay).
 #![allow(dead_code)]
 
-use vibe_net::wire::{eth, ipv4, tcp as wtcp};
-use vibe_net::*;
+use yarixos_net::wire::{eth, ipv4, tcp as wtcp};
+use yarixos_net::*;
 
 pub const MS: u64 = 1_000_000;
 pub const S: u64 = 1_000_000_000;
@@ -127,7 +127,7 @@ pub fn config(n: u8) -> Config {
 
 /// A deterministic stack seed for simulations (the kernel draws real ones from its CSPRNG):
 /// both parts expanded from `x` with SplitMix64.
-pub fn seed(x: u64) -> vibe_net::rng::Seed {
+pub fn seed(x: u64) -> yarixos_net::rng::Seed {
     let mut s = x;
     let mut next = || {
         s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -136,7 +136,7 @@ pub fn seed(x: u64) -> vibe_net::rng::Seed {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
-    let mut seed = vibe_net::rng::Seed {
+    let mut seed = yarixos_net::rng::Seed {
         isn_key: [0; 16],
         stream: [0; 32],
     };
@@ -203,7 +203,7 @@ impl Net {
     fn wire(&mut self, from: usize, f: Vec<u8>) {
         // This harness replays seeded IPv4 link impairments. IPv6 Ethernet tests
         // use the two-guest segment in xtask/tests/ipv6_guests.py.
-        if eth::parse(&f).is_some_and(|e|e.ethertype==vibe_net::wire::icmpv6::ETHERTYPE) {return;}
+        if eth::parse(&f).is_some_and(|e|e.ethertype==yarixos_net::wire::icmpv6::ETHERTYPE) {return;}
         if self.keep_log {
             self.log.push((self.now, from, f.clone()));
         }

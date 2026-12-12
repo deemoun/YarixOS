@@ -1,9 +1,9 @@
 [package]
-name = "vibe-agent"
+name = "yarixos-agent"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-json = { workspace = true }
-vibe-http = { workspace = true }
-vibe-crypto = { workspace = true }
+yarixos-json = { workspace = true }
+yarixos-http = { workspace = true }
+yarixos-crypto = { workspace = true }

@@ -1,6 +1,6 @@
 //! Exact matches against manifest declarations and DEX method IDs.
 use super::*;
-use vibe_json::Value;
+use yarixos_json::Value;
 
 pub const DEFAULT_RULES: &str = include_str!("../../../assets/etc/apk-rules.json");
 
@@ -18,7 +18,7 @@ impl Rules {
         if text.len() > 256 * 1024 {
             return Err("Rule file exceeds 256 KiB".into());
         }
-        let root = vibe_json::parse_str(text).map_err(|e| format!("Invalid rule JSON: {e:?}"))?;
+        let root = yarixos_json::parse_str(text).map_err(|e| format!("Invalid rule JSON: {e:?}"))?;
         if root.get("version").and_then(Value::as_u64) != Some(1) {
             return Err("Expected rule format version 1".into());
         }

@@ -100,11 +100,11 @@ impl ZoneFile {
             mtime: (zone >> 16) * 1_000_000,
         })
     }
-    pub fn metadata(&self) -> vibe_abi::Stat {
-        vibe_abi::Stat {
-            kind: vibe_abi::fs::KIND_FILE,
+    pub fn metadata(&self) -> yarixos_abi::Stat {
+        yarixos_abi::Stat {
+            kind: yarixos_abi::fs::KIND_FILE,
             mode: 0o444,
-            flags: vibe_abi::fs::FLAG_READ_ONLY,
+            flags: yarixos_abi::fs::FLAG_READ_ONLY,
             nlink: 1,
             size: self.data.len() as u64,
             mtime: self.mtime,
@@ -122,12 +122,12 @@ impl ZoneFile {
 #[cfg(target_arch = "aarch64")]
 impl crate::fs::Node for ZoneFile {
     fn kind(&self) -> u32 {
-        vibe_abi::fs::KIND_FILE
+        yarixos_abi::fs::KIND_FILE
     }
     fn size(&self) -> u64 {
         self.data.len() as u64
     }
-    fn stat(&self) -> crate::object::KResult<vibe_abi::Stat> {
+    fn stat(&self) -> crate::object::KResult<yarixos_abi::Stat> {
         Ok(self.metadata())
     }
     fn read_at(&self, offset: u64, out: &mut [u8]) -> crate::object::KResult<usize> {
@@ -137,21 +137,21 @@ impl crate::fs::Node for ZoneFile {
 #[cfg(target_arch = "x86_64")]
 impl crate::removable::Node for ZoneFile {
     fn kind(&self) -> u32 {
-        vibe_abi::fs::KIND_FILE
+        yarixos_abi::fs::KIND_FILE
     }
     fn size(&self) -> u64 {
         self.data.len() as u64
     }
-    fn stat(&self) -> vibe_abi::Stat {
+    fn stat(&self) -> yarixos_abi::Stat {
         self.metadata()
     }
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize, i64> {
         Ok(self.read(offset, out))
     }
     fn lookup(&self, _: &str) -> Result<alloc::sync::Arc<dyn crate::removable::Node>, i64> {
-        Err(vibe_abi::err::NOT_DIR)
+        Err(yarixos_abi::err::NOT_DIR)
     }
-    fn readdir(&self, _: u64, _: &mut [vibe_abi::DirEntry]) -> Result<(usize, u64), i64> {
-        Err(vibe_abi::err::NOT_DIR)
+    fn readdir(&self, _: u64, _: &mut [yarixos_abi::DirEntry]) -> Result<(usize, u64), i64> {
+        Err(yarixos_abi::err::NOT_DIR)
     }
 }

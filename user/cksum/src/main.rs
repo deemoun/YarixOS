@@ -13,11 +13,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::cli::Io;
-use vibe_rt::fs::File;
-use vibe_rt::process;
+use yarixos_rt::cli::Io;
+use yarixos_rt::fs::File;
+use yarixos_rt::process;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn table() -> [u32; 256] {
     let mut t = [0u32; 256];
@@ -37,7 +37,7 @@ fn table() -> [u32; 256] {
 
 /// `p` against the working directory (inherited from the shell; `/data` by default).
 fn home_path(p: &str) -> String {
-    vibe_rt::env::absolute(p).into_owned()
+    yarixos_rt::env::absolute(p).into_owned()
 }
 
 fn main() -> i32 {

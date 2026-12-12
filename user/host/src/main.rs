@@ -11,11 +11,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::cli::Io;
-use vibe_rt::net::{self, Resolver, SocketAddr};
-use vibe_rt::{Error, process};
+use yarixos_rt::cli::Io;
+use yarixos_rt::net::{self, Resolver, SocketAddr};
+use yarixos_rt::{Error, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let mut io = Io::take();
@@ -53,7 +53,7 @@ fn main() -> i32 {
 }
 
 fn report<A: core::fmt::Display>(
-    lookup: vibe_rt::Result<net::Lookup<A>>,
+    lookup: yarixos_rt::Result<net::Lookup<A>>,
     name: &str,
     kind: &str,
     io: &mut Io,

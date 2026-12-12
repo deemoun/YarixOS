@@ -1,8 +1,8 @@
-//! `vibe-rt`: the vibeOS userspace runtime (`#![no_std]` + `alloc`, target
+//! `yarixos-rt`: the vibeOS userspace runtime (`#![no_std]` + `alloc`, target
 //! `aarch64-unknown-none`).
 //!
 //! Provides the process entry point, a global allocator, `print!`/`println!`, a panic handler
-//! (logs message + location, exits with `vibe_abi::EXIT_PANIC`) and safe, RAII wrappers around
+//! (logs message + location, exits with `yarixos_abi::EXIT_PANIC`) and safe, RAII wrappers around
 //! every system call.
 //!
 //! | module | what |
@@ -22,7 +22,7 @@
 //! | [`sysinfo`] | `system()`, `processes()`, `threads()`, `Timer`, `poweroff` |
 //! | [`io`] | `print!`, `println!`, `Stream` (byte stream over console / channel), `Read` / `Write` traits |
 //! | [`random`] | cryptographically secure random bytes from the kernel CSPRNG (`fill`, `u64`, `available`; fails closed) |
-//! | [`tls`] | TLS 1.3 client streams over TCP (`TlsStream`), the system trust store, `HttpsConnector` for `vibe_http` |
+//! | [`tls`] | TLS 1.3 client streams over TCP (`TlsStream`), the system trust store, `HttpsConnector` for `yarixos_http` |
 //! | [`net`] | std-like sockets: `TcpStream`, `TcpListener`, `UdpSocket`, `PingSocket`, addresses, `ToSocketAddrs`, DNS resolver, interface info |
 //! | [`tty`] | terminal control channel: window size, Ctrl-C (`Control`, `Notice`) |
 //! | [`session`] | the terminal side: run a program on streams + control channel (`Session`, `Child`), or to completion (`capture`) |
@@ -46,19 +46,19 @@
 //!    bench = false
 //!
 //!    [dependencies]
-//!    vibe-rt = { workspace = true }
+//!    yarixos-rt = { workspace = true }
 //!    ```
 //! 2. `user/hello/src/main.rs`:
 //!    ```ignore
 //!    #![no_std]
 //!    #![no_main]
 //!    extern crate alloc;
-//!    use vibe_rt::println;
+//!    use yarixos_rt::println;
 //!
-//!    vibe_rt::entry!(main);
+//!    yarixos_rt::entry!(main);
 //!
 //!    fn main() {
-//!        println!("hello from pid {}", vibe_rt::process::pid());
+//!        println!("hello from pid {}", yarixos_rt::process::pid());
 //!    }
 //!    ```
 //!    `main` may return `()`, `i32` (exit code) or `Result<(), E: Debug>`.
@@ -112,7 +112,7 @@ pub mod vmo;
 
 pub use error::{Error, Result};
 pub use handle::{AsHandle, Handle};
-pub use vibe_abi as abi;
+pub use yarixos_abi as abi;
 
 // The hosted ELF target supplies core offline. Its compiler-generated calls
 // require the System V memory primitives even when linked without libc.

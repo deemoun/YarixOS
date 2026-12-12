@@ -7,13 +7,13 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt::Write;
-use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog};
-use vibe_app::{Context, WindowOptions};
-use vibe_rt::{cli::Io, fs::File, process};
-use vibe_ui::{App, Icon, Ui, WidgetId};
+use yarixos_app::dialogs::{DialogMsg, Dialogs, FileDialog};
+use yarixos_app::{Context, WindowOptions};
+use yarixos_rt::{cli::Io, fs::File, process};
+use yarixos_ui::{App, Icon, Ui, WidgetId};
 use yarix_apk::{Package, Report};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 const RULE_FILE: &str = "/etc/apk-rules.json";
 const USAGE: &str = "usage: apk pack WORKSPACE --out NEW.apk [--unsigned | --ks FILE --ks-key-alias ALIAS < PASSWORDS] | apk unpack APK --out NEW_DIR | apk smali [--class DESCRIPTOR | --finding N | --out NEW_DIR] APK | apk gui | apk scan|inspect [--rules FILE] [--json] APK | apk diff [--json] OLD.apk NEW.apk";
 struct Input {
@@ -81,7 +81,7 @@ mod viewer;
 mod workspace;
 use viewer::viewer;
 fn export_code(p: &Package, dir: &str) -> Result<(), String> {
-    use vibe_rt::fs;
+    use yarixos_rt::fs;
     if p.smali.classes.is_empty() {
         return Err("No classes to export".into());
     }

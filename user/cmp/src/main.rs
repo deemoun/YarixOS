@@ -3,9 +3,9 @@
 extern crate alloc;
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt::Write;
-use vibe_rt::{Error, Result, cli::Io, fs::File, io::Read, process};
+use yarixos_rt::{Error, Result, cli::Io, fs::File, io::Read, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn open(name: &str, io: &mut Io) -> Result<Box<dyn Read>> {
     if name == "-" {

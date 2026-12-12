@@ -85,7 +85,7 @@ impl Phase<'_> {
     }
 
     fn read_conf(&self) -> Result<String, String> {
-        let mut fs = vibe_fs::host::open_image(&self.disk, true)?;
+        let mut fs = yarix_fs::host::open_image(&self.disk, true)?;
         let d = fs
             .read_file("/etc/desktop.conf")
             .map_err(|e| format!("host read: {e}"))?;
@@ -142,7 +142,7 @@ fn section(s: &mut Session, c: (i32, i32), k: i32) -> Result<(), String> {
 /// Types `keys` (US key names) into the keyboard test field; waits for the app's log line.
 fn type_test(s: &mut Session, c: (i32, i32), keys: &str, want: &str) -> Result<bool, String> {
     section(s, c, KEYBOARD)?;
-    click(s, c.0 + 497, c.1 + 306)?;
+    click(s, c.0 + 497, c.1 + 475)?;
     sleep(150);
     s.type_text(keys)?;
     Ok(s.wait_serial(
@@ -193,7 +193,9 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
         || "boot 1: the Settings window did not follow the theme".into(),
     );
     section(&mut s, c, KEYBOARD)?;
-    click(&mut s, c.0 + 248, c.1 + 174)?; // "Français — AZERTY"
+    click(&mut s, c.0 + 738, c.1 + 263)?; // Add French.
+    s.chord(&["ctrl", "shift"])?; // EN → RU
+    s.chord(&["ctrl", "shift"])?; // RU → FR
     let saved = s.wait_serial("compositor: settings saved", Duration::from_secs(5));
     r.check(saved.is_ok(), || "boot 1: layout change not saved".into());
     let typed = type_test(&mut s, c, "q", "a")?;
@@ -247,7 +249,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     sleep(1500);
     let log = p.finish(s, "3");
     let line = startup(&log);
-    r.check(line.contains("layout US, light theme"), || {
+    r.check(line.contains("layout EN, light theme"), || {
         format!("boot 3 startup: {line:?}")
     });
     r.check(!log.iter().any(|l| l.contains("settings saved")), || {
@@ -260,7 +262,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
 
     // 4. A corrupted file: defaults and one warning.
     {
-        let mut fs = vibe_fs::host::open_image(&p.disk, false)?;
+        let mut fs = yarix_fs::host::open_image(&p.disk, false)?;
         let mut junk = b"theme = purple\n\x00\xff\xfe garbage\nkeyboard = klingon\n".to_vec();
         junk.extend((0..300u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8));
         fs.write_file("/etc/desktop.conf", &junk)
@@ -275,7 +277,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     });
     let log = p.finish(s, "4");
     let line = startup(&log);
-    r.check(line.contains("layout US, dark theme"), || {
+    r.check(line.contains("layout EN, dark theme"), || {
         format!("boot 4 startup: {line:?}")
     });
     let warnings = log

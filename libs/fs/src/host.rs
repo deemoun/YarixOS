@@ -1,5 +1,5 @@
 //! Host-side helpers (feature `std`): a file-backed block device, copying host directory
-//! trees in and out, and the `vibefs` command-line tool. The build system uses
+//! trees in and out, and the `yarix-fs` command-line tool. The build system uses
 //! [`create_image`] + [`import_dir`] to produce pre-populated disk images.
 
 use std::boxed::Box;
@@ -189,26 +189,26 @@ fn tree<D: BlockDevice>(fs: &mut Fs<D>, dir: Ino, prefix: &str) -> Result<()> {
 }
 
 const USAGE: &str = "usage:
-  vibefs mkfs <image> [--size N]        create a formatted image (default 64M; K/M/G/T suffixes)
-  vibefs ls <image> [path]              list a directory
-  vibefs tree <image> [path]            show the tree
-  vibefs cat <image> <path>             print a file
-  vibefs put <image> <host-file> <path> copy a host file in
-  vibefs import <image> <host-dir> <path> copy a host directory tree in
-  vibefs get <image> <path> <host-file> copy a file out
-  vibefs mkdir <image> <path>           create a directory (and parents)
-  vibefs rm <image> <path>              remove a file or empty directory
-  vibefs mv <image> <from> <to>         rename
-  vibefs stat <image> <path>            show attributes
-  vibefs df <image>                     show usage
-  vibefs fsck <image>                   full consistency check";
+  yarix-fs mkfs <image> [--size N]        create a formatted image (default 64M; K/M/G/T suffixes)
+  yarix-fs ls <image> [path]              list a directory
+  yarix-fs tree <image> [path]            show the tree
+  yarix-fs cat <image> <path>             print a file
+  yarix-fs put <image> <host-file> <path> copy a host file in
+  yarix-fs import <image> <host-dir> <path> copy a host directory tree in
+  yarix-fs get <image> <path> <host-file> copy a file out
+  yarix-fs mkdir <image> <path>           create a directory (and parents)
+  yarix-fs rm <image> <path>              remove a file or empty directory
+  yarix-fs mv <image> <from> <to>         rename
+  yarix-fs stat <image> <path>            show attributes
+  yarix-fs df <image>                     show usage
+  yarix-fs fsck <image>                   full consistency check";
 
-/// Runs the `vibefs` tool with `args` (without the program name). Returns the exit code.
+/// Runs the `yarix-fs` tool with `args` (without the program name). Returns the exit code.
 pub fn cli(args: &[String]) -> i32 {
     match cli_inner(args) {
         Ok(code) => code,
         Err(e) => {
-            std::eprintln!("vibefs: {e}");
+            std::eprintln!("yarix-fs: {e}");
             1
         }
     }

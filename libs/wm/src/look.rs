@@ -1,13 +1,13 @@
 //! The desktop's look: colours and metrics of window frames, panel and overlays (derived
-//! from the vibe-ui "Lagoon" theme), the procedural wallpaper, and small geometry helpers.
+//! from the yarixos-ui "Lagoon" theme), the procedural wallpaper, and small geometry helpers.
 
-use vibe_gfx::{Color, Point, Rect, Size, Surface};
-use vibe_ui::{Fonts, Scale, Theme};
+use yarixos_gfx::{Color, Point, Rect, Size, Surface};
+use yarixos_ui::{Fonts, Scale, Theme};
 
 /// Colours and metrics of everything the compositor draws itself.
 #[derive(Clone, Copy)]
 pub(crate) struct Look {
-    /// The vibe-ui theme at the desktop's scale.
+    /// The yarixos-ui theme at the desktop's scale.
     pub ui: Theme,
     pub dark: bool,
     /// The UI scale every metric here is computed for.
@@ -243,7 +243,7 @@ fn dither_px(p: u32, inc: u32) -> u32 {
 /// Rasterize the shared artwork once per desktop size and theme.
 pub(crate) fn wallpaper(size: Size, dark: bool) -> Surface<'static> {
     let mut s = Surface::new(size.w, size.h);
-    vibe_ui::wallpaper::draw(&mut s.canvas(), Rect::new(0, 0, size.w, size.h), dark);
+    yarixos_ui::wallpaper::draw(&mut s.canvas(), Rect::new(0, 0, size.w, size.h), dark);
     // Ordered dither (±1 level) hides 8-bit gradient banding on large calm areas.
     const BAYER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
     let stride = s.stride();

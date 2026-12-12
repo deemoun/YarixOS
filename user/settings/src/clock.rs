@@ -3,7 +3,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use vibe_rt::time::DateTime;
+use yarixos_rt::time::DateTime;
 
 /// Named fixed offsets offered in the zone dropdown (minutes east of UTC). There is no zone
 /// database: daylight-saving time is not applied.

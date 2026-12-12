@@ -2,7 +2,7 @@
 #[path = "linux_log.rs"]
 mod linux_log;
 pub use linux_log::linux_call;
-const CAP: usize = vibe_abi::info::LOG_CAPACITY;
+const CAP: usize = yarixos_abi::info::LOG_CAPACITY;
 struct Ring {
     bytes: [u8; CAP],
     next: usize,

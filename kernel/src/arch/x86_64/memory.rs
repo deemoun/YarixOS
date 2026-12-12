@@ -96,7 +96,7 @@ impl Root {
         }
         let mut leaves=alloc::vec::Vec::new();
         walk(self.0,39,0,&mut leaves);
-        if available() < leaves.len()+1536 {return Err(vibe_abi::err::NO_MEMORY);}
+        if available() < leaves.len()+1536 {return Err(yarixos_abi::err::NO_MEMORY);}
         let root=Self::kernel(image);
         for (va,src,flags) in leaves {
             let dst=pages(0);
@@ -191,14 +191,14 @@ impl Root {
 
     fn user_byte(&self, va: usize, writable: bool) -> Result<usize, i64> {
         if va >= 1 << 47 {
-            return Err(vibe_abi::err::FAULT);
+            return Err(yarixos_abi::err::FAULT);
         }
         let mut table = self.0;
         for shift in [39, 30, 21, 12] {
             // SAFETY: all present intermediate tables are owned, identity-mapped frames.
             let entry = unsafe { *((table as *const u64).add((va >> shift) & 511)) };
             if entry & (USER | 1) != USER | 1 || writable && entry & WRITE == 0 {
-                return Err(vibe_abi::err::FAULT);
+                return Err(yarixos_abi::err::FAULT);
             }
             table = (entry & 0x000f_ffff_ffff_f000) as usize;
         }
@@ -208,7 +208,7 @@ impl Root {
     pub fn copy_in(&self, va: usize, out: &mut [u8]) -> Result<(), i64> {
         let mut n = 0;
         while n < out.len() {
-            let pa = self.user_byte(va.checked_add(n).ok_or(vibe_abi::err::FAULT)?, false)?;
+            let pa = self.user_byte(va.checked_add(n).ok_or(yarixos_abi::err::FAULT)?, false)?;
             let count = (4096 - (pa & 4095)).min(out.len() - n);
             // SAFETY: translated readable frame and disjoint bounded kernel buffer.
             unsafe {
@@ -222,7 +222,7 @@ impl Root {
     pub fn copy_out(&self, va: usize, data: &[u8]) -> Result<(), i64> {
         let mut n = 0;
         while n < data.len() {
-            let pa = self.user_byte(va.checked_add(n).ok_or(vibe_abi::err::FAULT)?, true)?;
+            let pa = self.user_byte(va.checked_add(n).ok_or(yarixos_abi::err::FAULT)?, true)?;
             let count = (4096 - (pa & 4095)).min(data.len() - n);
             // SAFETY: translated writable user frame and disjoint bounded kernel buffer.
             unsafe {

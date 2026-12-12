@@ -8,12 +8,12 @@
 //! into a fixed buffer that is erased afterwards (no growing `Vec` leaving copies behind) and
 //! never printed.
 
-use vibe_crypto::zeroize::Zeroizing;
-use vibe_rt::fs::{self, File};
-use vibe_rt::initctl::reason;
-use vibe_rt::random::OsRng;
-use vibe_ssh::HostKey;
-use vibe_ssh::keys::openssh_line;
+use yarixos_crypto::zeroize::Zeroizing;
+use yarixos_rt::fs::{self, File};
+use yarixos_rt::initctl::reason;
+use yarixos_rt::random::OsRng;
+use yarixos_ssh::HostKey;
+use yarixos_ssh::keys::openssh_line;
 
 pub const DIR: &str = "/data/etc/ssh";
 pub const PATH: &str = "/data/etc/ssh/host_ed25519_key";
@@ -44,7 +44,7 @@ pub fn load_or_create() -> Result<HostKey, (&'static str, u8)> {
             check_pub(&k);
             Ok(k)
         }
-        Err(vibe_rt::Error::NOT_FOUND) => {
+        Err(yarixos_rt::Error::NOT_FOUND) => {
             let k = HostKey::generate(&mut OsRng);
             fs::create_dir_all(DIR).map_err(|_| {
                 (
@@ -56,7 +56,7 @@ pub fn load_or_create() -> Result<HostKey, (&'static str, u8)> {
             fs::write_atomic(PATH, &file[..])
                 .map_err(|_| ("cannot write the host key file", reason::HOST_KEY_WRITE))?;
             drop(file);
-            vibe_rt::println!("sshd: generated a new host key");
+            yarixos_rt::println!("sshd: generated a new host key");
             write_pub(&k);
             Ok(k)
         }
@@ -69,7 +69,7 @@ fn write_pub(k: &HostKey) {
     let mut line = openssh_line(k.public(), "vibeOS host key");
     line.push('\n');
     if let Err(e) = fs::write_atomic(PUB_PATH, line.as_bytes()) {
-        vibe_rt::println!("sshd: cannot write {}: {:?}", PUB_PATH, e);
+        yarixos_rt::println!("sshd: cannot write {}: {:?}", PUB_PATH, e);
     }
 }
 
@@ -79,11 +79,11 @@ fn check_pub(k: &HostKey) {
         core::str::from_utf8(&b)
             .ok()
             .and_then(|t| t.lines().next())
-            .and_then(|l| vibe_ssh::keys::parse_public_line(l.trim()).ok())
+            .and_then(|l| yarixos_ssh::keys::parse_public_line(l.trim()).ok())
             == Some(*k.public())
     });
     if !ok {
-        vibe_rt::println!("sshd: {} missing or stale: rewritten", PUB_PATH);
+        yarixos_rt::println!("sshd: {} missing or stale: rewritten", PUB_PATH);
         write_pub(k);
     }
 }

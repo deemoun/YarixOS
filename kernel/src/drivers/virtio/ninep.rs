@@ -9,7 +9,7 @@ use crate::{
 };
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
-use vibe_abi::{DirEntry, Stat, fs as abi};
+use yarixos_abi::{DirEntry, Stat, fs as abi};
 
 pub const DRIVER: Driver = Driver {
     device_id: 9,

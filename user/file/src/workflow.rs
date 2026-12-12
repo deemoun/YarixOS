@@ -1,7 +1,7 @@
 //! A headless handler gets the classified file and a separate readiness channel.
 use alloc::{vec, vec::Vec};
 use core::fmt::Write;
-use vibe_rt::{
+use yarixos_rt::{
     Error, Result,
     channel::Channel,
     cli::Io,

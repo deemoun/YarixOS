@@ -17,7 +17,7 @@ impl Counter {
         true
     }
     pub fn signals(&self) -> u32 {
-        use vibe_abi::signals::{READABLE, WRITABLE};
+        use yarixos_abi::signals::{READABLE, WRITABLE};
         u32::from(self.value > 0) * READABLE | u32::from(self.value < u64::MAX - 1) * WRITABLE
     }
 }

@@ -14,9 +14,9 @@ use alloc::{
 };
 use core::fmt::Write;
 use lang::{Atom, Base, Call, Line};
-use vibe_rt::abi::{limits, signals};
-use vibe_rt::handle::{wait_item, wait_many};
-use vibe_rt::{
+use yarixos_rt::abi::{limits, signals};
+use yarixos_rt::handle::{wait_item, wait_many};
+use yarixos_rt::{
     abi::obj,
     bundle::Bundle,
     channel::Channel,
@@ -26,7 +26,7 @@ use vibe_rt::{
     process, service, sysinfo,
     time::{Duration, Instant},
 };
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 type R<T> = Result<T, String>;
 const HELP: &str = "ys FILE.ys | ys apps | ys windows | ys inspect APP|PID|--focused | ys call APP|PID FUNCTION [ARG]\n";
 #[derive(Clone)]

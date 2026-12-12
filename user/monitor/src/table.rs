@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use vibe_ui::{Icon, ListModel, Row, Tone};
+use yarixos_ui::{Icon, ListModel, Row, Tone};
 
 use crate::fmt;
 
@@ -48,7 +48,7 @@ impl Col {
     }
 }
 
-/// Process / thread states (`vibe_abi::state`), mirrored so the library has no ABI dependency.
+/// Process / thread states (`yarixos_abi::state`), mirrored so the library has no ABI dependency.
 pub mod state {
     pub const RUNNING: u32 = 1;
     pub const BLOCKED: u32 = 2;

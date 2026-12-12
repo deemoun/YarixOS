@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>bootlog — Read recent kernel startup messages</title>
 <h1>bootlog — Read recent kernel startup messages</h1>
-<h2>Syntax</h2><pre>bootlog</pre>
-<p>Read recent kernel startup messages. Takes no arguments. Pipe the snapshot into a text filter to narrow it down.</p>
+<h2>Syntax</h2><pre>bootlog [--stages]</pre>
+<p>Read recent kernel startup messages. Use --stages for timestamped native x86 startup milestones retained in the log. Pipe the snapshot into a text filter to narrow it down.</p>
 <h2>Try it</h2><pre>bootlog | grep -in usb</pre>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

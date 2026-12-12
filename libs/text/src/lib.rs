@@ -1,6 +1,6 @@
-//! # vibe-text — the logic of the text tools
+//! # yarixos-text — the logic of the text tools
 //!
-//! A pure library (`no_std` + `alloc`, no syscalls), host-tested with `cargo test -p vibe-text`;
+//! A pure library (`no_std` + `alloc`, no syscalls), host-tested with `cargo test -p yarixos-text`;
 //! the programs in `user/` (`grep`, `sed`, `sort`, `uniq`, `cut`, `tr`, `diff`, `patch`) only
 //! read files and write their output around it.
 //!

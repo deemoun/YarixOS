@@ -1,5 +1,5 @@
 //! Disk images: scratch disks for tests, the persistent disk `cargo xtask run` attaches by
-//! default, and the `cargo xtask disk` passthrough to the `vibefs` host tool (all under
+//! default, and the `cargo xtask disk` passthrough to the `yarix-fs` host tool (all under
 //! `target/vibeos/`).
 
 use std::path::PathBuf;
@@ -93,7 +93,7 @@ pub fn default_drive() -> Result<Drive, String> {
 const DISK_USAGE: &str = "\
 usage: cargo xtask disk [--image FILE] <command> [args]
 
-Inspects or changes a vibe-fs disk image from the host (default: target/vibeos/disk.img,
+Inspects or changes a yarix-fs disk image from the host (default: target/vibeos/disk.img,
 the disk `cargo xtask run` attaches). Paths inside the image are absolute (`/` = /data in
 the guest). Do not modify an image while QEMU is using it.
 
@@ -114,7 +114,7 @@ commands:
   blank [--size N]        create a fresh blank image (the kernel formats it at boot)
 ";
 
-/// `cargo xtask disk ...`: forwards to `vibe_fs::host::cli` with the image path inserted.
+/// `cargo xtask disk ...`: forwards to `yarix_fs::host::cli` with the image path inserted.
 pub fn main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let mut img = default_disk_path();
     let mut rest: Vec<String> = Vec::new();
@@ -137,7 +137,7 @@ pub fn main(args: &[String]) -> Result<std::process::ExitCode, String> {
         match r.iter().position(|a| a == "--size") {
             Some(i) => r
                 .get(i + 1)
-                .and_then(|s| vibe_fs::host::parse_size(s))
+                .and_then(|s| yarix_fs::host::parse_size(s))
                 .ok_or_else(|| "bad --size".to_string()),
             None => Ok(DEFAULT_DISK_MIB << 20),
         }
@@ -158,7 +158,7 @@ pub fn main(args: &[String]) -> Result<std::process::ExitCode, String> {
                 "--size".into(),
                 format!("{size}"),
             ];
-            return Ok(exit(vibe_fs::host::cli(&a)));
+            return Ok(exit(yarix_fs::host::cli(&a)));
         }
         _ => {}
     }
@@ -168,17 +168,17 @@ pub fn main(args: &[String]) -> Result<std::process::ExitCode, String> {
             img.display()
         ));
     }
-    if let Ok(dev) = vibe_fs::host::FileDevice::open(&img, true) {
-        match vibe_fs::probe(&dev) {
-            Ok(vibe_fs::Probe::Blank) => {
+    if let Ok(dev) = yarix_fs::host::FileDevice::open(&img, true) {
+        match yarix_fs::probe(&dev) {
+            Ok(yarix_fs::Probe::Blank) => {
                 return Err(format!(
                     "{}: blank image, not formatted yet (the kernel formats it at the first \
                      boot; or `cargo xtask disk mkfs`)",
                     img.display()
                 ));
             }
-            Ok(vibe_fs::Probe::Other) => {
-                return Err(format!("{}: not a vibe-fs image", img.display()));
+            Ok(yarix_fs::Probe::Other) => {
+                return Err(format!("{}: not a yarix-fs image", img.display()));
             }
             _ => {}
         }
@@ -205,7 +205,7 @@ pub fn main(args: &[String]) -> Result<std::process::ExitCode, String> {
     }
     let mut a = vec![cmd, img.display().to_string()];
     a.extend(rest.into_iter().skip(1));
-    Ok(exit(vibe_fs::host::cli(&a)))
+    Ok(exit(yarix_fs::host::cli(&a)))
 }
 
 fn exit(code: i32) -> std::process::ExitCode {

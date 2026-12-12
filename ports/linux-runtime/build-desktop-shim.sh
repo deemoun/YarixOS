@@ -10,3 +10,5 @@ lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/b
 "$lld" -flavor gnu -shared -soname libyarix-desktop.so -o "$arch/lib/libyarix-desktop.so" "$obj"
 clang --target="$arch-linux-gnu" -Os -ffreestanding -fno-stack-protector -c open-cli.c -o "$obj"
 "$lld" -flavor gnu -static -e _start -o "$arch/open-cli" "$obj"
+clang --target="$arch-linux-gnu" -Os -ffreestanding -fno-stack-protector -c app-command.c -o "$obj"
+"$lld" -flavor gnu -static -e _start -o "$arch/app-command" "$obj"

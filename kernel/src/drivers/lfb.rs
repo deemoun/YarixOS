@@ -367,8 +367,8 @@ mod tests {
 
     use super::*;
     use crate::object::display::Display;
-    use vibe_abi::{display as dabi, signals};
-    use vibe_fdt::tree::{Tree, TreeNode, reg};
+    use yarixos_abi::{display as dabi, signals};
+    use yarixos_fdt::tree::{Tree, TreeNode, reg};
 
     type Edit<'a> = &'a dyn Fn(&mut TreeNode);
 
@@ -391,7 +391,7 @@ mod tests {
     }
 
     fn parse(b: &[u8]) -> Result<SimpleFb, SimpleFbError> {
-        let f = vibe_fdt::Fdt::new(b).unwrap();
+        let f = yarixos_fdt::Fdt::new(b).unwrap();
         let n = f.find_compatible("simple-framebuffer").next().unwrap();
         parse_simplefb(&n)
     }

@@ -1,10 +1,10 @@
 [package]
-name = "vibe-kernel"
+name = "yarixos-kernel"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "vibe-kernel"
+name = "yarixos-kernel"
 path = "src/main.rs"
 test = false
 bench = false
@@ -27,8 +27,8 @@ pi-zero-2w = ["dep:yarix-brcm"]
 [dependencies]
 yarix-update = { path = "../libs/update" }
 yarix-brcm = { path = "../libs/brcm", optional = true }
-vibe-abi = { workspace = true }
-vibe-fs = { workspace = true }
-vibe-fdt = { workspace = true }
-vibe-net = { workspace = true }
-vibe-crypto = { workspace = true }
+yarixos-abi = { workspace = true }
+yarix-fs = { workspace = true }
+yarixos-fdt = { workspace = true }
+yarixos-net = { workspace = true }
+yarixos-crypto = { workspace = true }

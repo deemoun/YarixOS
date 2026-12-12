@@ -50,9 +50,9 @@ For example, from Linux Shell:
 dbus-send --session --print-reply --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:file:///etc/dbus-1/session.conf string:
 ```
 
-The desktop test uses stock Linux dbus-send to reach the native services. A Qt client creates and closes a notification, sends a loopback URL through the portal and checks the request path and response.
+The `--check-fd` client sends an open file after seeking past its first byte. A second native process reads through the Linux broker. The `--check-open-file` client sends a named text document to the portal. The desktop test uses stock Linux dbus-send to reach the native services. A Qt client creates and closes a notification, sends a loopback URL through the portal and checks the request path and response.
 
-The transport supports abstract Unix streams, polling and kernel-supplied peer credentials. Descriptor transfer and the descriptor-based `org.freedesktop.portal.OpenURI.OpenFile` remain unsupported. The broker disables descriptor negotiation. Service activation, filesystem-backed Unix sockets, a system bus and independent user sessions also remain outside the current implementation.
+The transport supports abstract Unix streams, polling and kernel-supplied peer credentials. The broker accepts one file descriptor per message. Native libdbus and Linux sendmsg/recvmsg pass a duplicate with the first byte. The duplicate shares the file offset. Socket and pipe transfer and multiple descriptors per message are unsupported. The descriptor-based `org.freedesktop.portal.OpenURI.OpenFile` accepts readable, named text documents with txt, md, log, conf, ini, json, csv or xml extensions. It resolves the file to its guest path and uses the desktop opener. It rejects writable and ask requests. This path-based handoff does not grant exclusive access to the original inode. Service activation, filesystem-backed Unix sockets, a system bus and independent user sessions also remain outside the current implementation.
 
 Run the desktop app compatibility checks against both rebuilt guest images with
 `python3 xtask/tests/app_compat.py`. The checks exercise the opener, the

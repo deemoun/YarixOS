@@ -1,7 +1,7 @@
 //! Read-only metadata from firmware and driver registries. No hardware probes.
 use super::{block, display, input, pci};
 use crate::object::KResult;
-use vibe_abi::hardware::{self, Device};
+use yarixos_abi::hardware::{self, Device};
 
 fn record(category: u32, name: &str) -> Device {
     let mut r = Device {
@@ -105,6 +105,7 @@ pub fn visit(mut emit: impl FnMut(hardware::Node) -> KResult<()>) -> KResult<()>
         if let Some(parent)=d.parent_address(){node.parent=(u64::from(hardware::PCI)<<32)|u64::from(parent.bdf());}
         emit(node)?;
     }
+    for part in super::partition::INVENTORY.lock().clone() { emit(part)?; }
     Ok(())
 }
 
@@ -134,12 +135,12 @@ impl Watch {
     }
     pub fn clear(&self,log:bool)->KResult<()> {
         if log!=self.log{return Err(crate::object::Error::WRONG_TYPE)}
-        self.signal.update(vibe_abi::signals::SIGNALED, 0);Ok(())
+        self.signal.update(yarixos_abi::signals::SIGNALED, 0);Ok(())
     }
 }
 impl KernelObject for Watch {
     fn obj_type(&self) -> u32 {
-        if self.log{vibe_abi::obj::LOG_WATCH}else{vibe_abi::obj::HARDWARE_WATCH}
+        if self.log{yarixos_abi::obj::LOG_WATCH}else{yarixos_abi::obj::HARDWARE_WATCH}
     }
     fn koid(&self) -> u64 {
         self.id
@@ -155,7 +156,7 @@ pub fn log_changed(){notify(&LOG_WATCHES)}
 fn notify(watches:&SpinLock<alloc::vec::Vec<Weak<Watch>>>){
     watches.lock().retain(|w| {
         if let Some(w) = w.upgrade() {
-            w.signal.update(0, vibe_abi::signals::SIGNALED);
+            w.signal.update(0, yarixos_abi::signals::SIGNALED);
             true
         } else {
             false

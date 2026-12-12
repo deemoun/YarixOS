@@ -250,7 +250,7 @@ Keep each board's firmware list, DTB and boot arguments in the host
 `Board` profile in `xtask/src/pi.rs`. The current kernel's `Wiring` profile
 selects pins only for the explicit Zero 2 W compatible string. Check
 interrupt routing, DMA aliases, boot protocol and the correct controller
-before enabling another model. The card format lives in `vibe_abi::card`.
+before enabling another model. The card format lives in `yarixos_abi::card`.
 The Broadcom download logic in `libs/brcm` depends only on its bus trait.
 Run `cargo test -p yarix-brcm` for simulated RAM and corruption checks.
 

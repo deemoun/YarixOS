@@ -1,21 +1,21 @@
 //! The desktop compositor against hostile clients. The test starts its own `/bin/compositor`
 //! (with duplicates of the suite's display and input handles), attacks it through raw
 //! protocol channels, and after every attack proves it is still alive and responsive with a
-//! well-behaved `vibe_app` client (draw + commit, `FrameDone` within a bound). Finally the
+//! well-behaved `yarixos_app` client (draw + commit, `FrameDone` within a bound). Finally the
 //! compositor's memory must be back near its baseline (buffers released) and it is killed.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use vibe_app::{Connection, Window, WindowOptions};
-use vibe_proto::{Damage, ErrorCode, Event, Request, WindowFlags, WindowKind};
-use vibe_rt::abi::rights;
-use vibe_rt::channel::Channel;
-use vibe_rt::error::Error;
-use vibe_rt::process::{Command, Process};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::vmo::Vmo;
-use vibe_rt::{AsHandle, service};
+use yarixos_app::{Connection, Window, WindowOptions};
+use yarixos_proto::{Damage, ErrorCode, Event, Request, WindowFlags, WindowKind};
+use yarixos_rt::abi::rights;
+use yarixos_rt::channel::Channel;
+use yarixos_rt::error::Error;
+use yarixos_rt::process::{Command, Process};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::vmo::Vmo;
+use yarixos_rt::{AsHandle, service};
 
 use crate::{Test, check, check_eq, child};
 
@@ -24,7 +24,7 @@ pub static TESTS: &[Test] = &[Test {
     f: || {
         if let Some(resource) = crate::t_polish::resource() {
             let reduced = resource.duplicate(rights::BASIC).unwrap();
-            check_eq!(vibe_rt::sys::file_activity(&reduced).err(), Some(Error::ACCESS));
+            check_eq!(yarixos_rt::sys::file_activity(&reduced).err(), Some(Error::ACCESS));
         }
     },
 }, Test {
@@ -36,11 +36,11 @@ pub static TESTS: &[Test] = &[Test {
 }];
 
 fn launch_by_id() {
-    use vibe_rt::{fs, launch};
+    use yarixos_rt::{fs, launch};
     let root = "/data/Applications/LaunchFixture.app";
     let duplicate = "/data/Applications/LaunchDuplicate.app";
     if !fs::exists("/data") { return; }
-    fs::create_dir_all(vibe_rt::bundle::INSTALLED).unwrap();
+    fs::create_dir_all(yarixos_rt::bundle::INSTALLED).unwrap();
     fs::create_dir(root).unwrap();
     fs::create_dir(duplicate).unwrap();
     let document = "/data/Applications/LaunchFixture.app/document with spaces";
@@ -91,7 +91,7 @@ fn raw_client() -> Channel {
     send(
         &ch,
         &Request::Hello {
-            version: vibe_proto::VERSION,
+            version: yarixos_proto::VERSION,
             app_name: "hostile".into(),
             icon: 0,
         },
@@ -160,7 +160,7 @@ fn attach(ch: &Channel, id: u32, vmo_bytes: usize, w: u32, h: u32, stride: u32) 
 fn commit(ch: &Channel, id: u32) -> Result<(), Error> {
     let r = Request::Commit {
         window: id,
-        damage: Damage::from_rect(vibe_proto::Rect::new(0, 0, 4096, 4096)),
+        damage: Damage::from_rect(yarixos_proto::Rect::new(0, 0, 4096, 4096)),
     };
     ch.write(&encode(&r), &mut Vec::new())
 }
@@ -198,13 +198,13 @@ impl Probe {
         self.n += 1;
         let color = 0xFF00_0000 | (self.n * 0x0040_2010);
         if let Some(mut c) = self.win.canvas() {
-            c.clear(vibe_gfx::Color(color));
+            c.clear(yarixos_gfx::Color(color));
         }
         let s = self.win.size();
         self.win
             .commit(
                 &mut self.conn,
-                &vibe_gfx::Region::from_rect(vibe_gfx::Rect::new(0, 0, s.w, s.h)),
+                &yarixos_gfx::Region::from_rect(yarixos_gfx::Rect::new(0, 0, s.w, s.h)),
             )
             .expect("probe commit");
         let frames = self.win.frames();
@@ -251,8 +251,8 @@ fn closed_within(ch: &Channel, ms: u64) -> bool {
 
 /// The worker cannot finish until the app processes a frame on its UI thread.
 fn worker_keeps_ui_responsive() {
-    use vibe_app::Context;
-    use vibe_ui::{App, Ui};
+    use yarixos_app::Context;
+    use yarixos_ui::{App, Ui};
     #[derive(Clone)]
     enum Msg { Frame, Done(bool) }
     struct TestApp { cx: Context<Msg>, release: Channel }
@@ -265,7 +265,7 @@ fn worker_keeps_ui_responsive() {
             }
         }
     }
-    let code = vibe_app::run(WindowOptions::new("Worker test", 200, 100), |ui, cx| {
+    let code = yarixos_app::run(WindowOptions::new("Worker test", 200, 100), |ui, cx| {
         let (release, gate) = Channel::create().unwrap();
         ui.build(|b| { b.label("Working"); });
         cx.background(move || {
@@ -430,7 +430,7 @@ fn hostile_clients() {
     //    attaching + committing.
     for _ in 0..3 {
         let c = child("wm_flood", &[], Vec::new(), None);
-        vibe_rt::time::sleep(Duration::from_millis(150));
+        yarixos_rt::time::sleep(Duration::from_millis(150));
         let _ = c.kill();
         let _ = c.wait();
         let v = raw_client();
@@ -457,7 +457,7 @@ fn hostile_clients() {
     probe.check(2000);
 
     // Buffers of gone clients were released: memory is back near the baseline.
-    vibe_rt::time::sleep(Duration::from_millis(500));
+    yarixos_rt::time::sleep(Duration::from_millis(500));
     probe.check(2000);
     let mem = mem_of(&comp);
     check!(
@@ -470,7 +470,7 @@ fn hostile_clients() {
     comp.kill().unwrap();
     let _ = comp.wait();
     // The service name is free again.
-    vibe_rt::time::sleep(Duration::from_millis(50));
+    yarixos_rt::time::sleep(Duration::from_millis(50));
     check_eq!(service::connect("compositor").err(), Some(Error::NOT_FOUND));
 }
 
@@ -483,7 +483,7 @@ pub fn flood_child() -> i32 {
     send(
         &ch,
         &Request::Hello {
-            version: vibe_proto::VERSION,
+            version: yarixos_proto::VERSION,
             app_name: "flood".into(),
             icon: 0,
         },
@@ -492,7 +492,7 @@ pub fn flood_child() -> i32 {
     attach(&ch, 1, 400 * 300 * 4, 400, 300, 400);
     let msg = encode(&Request::Commit {
         window: 1,
-        damage: Damage::from_rect(vibe_proto::Rect::new(0, 0, 400, 300)),
+        damage: Damage::from_rect(yarixos_proto::Rect::new(0, 0, 400, 300)),
     });
     loop {
         if ch.write_blocking(&msg, &mut Vec::new()).is_err() {

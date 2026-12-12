@@ -1,8 +1,8 @@
 //! Build the unpacked workspace from a private snapshot of the input.
 use super::*;
-use vibe_rt::fs;
+use yarixos_rt::fs;
 
-fn io(e: vibe_rt::Error) -> String {
+fn io(e: yarixos_rt::Error) -> String {
     format!("{e:?}")
 }
 
@@ -10,7 +10,7 @@ pub fn unpack(source: &str, rules: &str, dir: &str) -> Result<(), String> {
     if dir.is_empty() || fs::exists(dir) {
         return Err(format!("Choose a new workspace directory: {dir}"));
     }
-    let stage = format!("{dir}.unpacking-{}", vibe_rt::start::pid());
+    let stage = format!("{dir}.unpacking-{}", yarixos_rt::start::pid());
     fs::create_dir(&stage).map_err(io)?;
     let result = (|| {
         let original = format!("{stage}/original.apk");

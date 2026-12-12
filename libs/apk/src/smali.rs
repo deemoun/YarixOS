@@ -477,7 +477,7 @@ pub(super) fn render(
     b: &[u8],
     rules: &Rules,
     listing: &mut Smali,
-    hits: &mut Vec<vibe_json::Value>,
+    hits: &mut Vec<yarixos_json::Value>,
     notes: &mut Vec<String>,
 ) -> Result<()> {
     render_methods(path, b, Some(rules), listing, hits, notes, None)?;
@@ -560,7 +560,7 @@ fn render_methods(
     b: &[u8],
     rules: Option<&Rules>,
     listing: &mut Smali,
-    hits: &mut Vec<vibe_json::Value>,
+    hits: &mut Vec<yarixos_json::Value>,
     notes: &mut Vec<String>,
     lookup: Option<&Lookup<'_>>,
 ) -> Result<Option<CallSite>> {

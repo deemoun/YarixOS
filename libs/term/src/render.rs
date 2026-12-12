@@ -10,7 +10,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_gfx::{
+use yarixos_gfx::{
     Canvas, Color, Font, GlyphCache, Path, Point, Rasterizer, Rect, Region, Size, TextStyle,
     Transform, draw_glyph,
 };
@@ -516,6 +516,9 @@ impl Renderer {
                 Some(g) => (reg, g),
                 None => {
                     if deco & D_EXTRA == 0 {
+                        let side = cell.w.min(cell.h);
+                        let rect = Rect::new(cell.x + (cell.w - side) / 2, cell.y + (cell.h - side) / 2, side, side);
+                        if yarixos_gfx::han::draw(cv, ch, rect, fg) { return; }
                         // Missing glyph: a hollow box.
                         let inset = (m.cw / 6).max(1);
                         let top = cell.y + m.baseline - (m.ch * 5 / 8);

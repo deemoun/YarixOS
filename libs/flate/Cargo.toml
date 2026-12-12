@@ -1,5 +1,5 @@
 [package]
-name = "vibe-flate"
+name = "yarixos-flate"
 version.workspace = true
 edition.workspace = true
 

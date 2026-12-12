@@ -6,8 +6,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 CHECKS = (
-    "file_opener", "dbus_guest", "linux_qt", "qt_appearance",
-    "featherpad_guest", "gemini_guest",
+    "file_opener", "chmod_guest", "dbus_guest", "linux_qt", "linux_editor", "qt_appearance",
+    "featherpad_guest", "gemini_guest", "qt_drop",
 )
 
 

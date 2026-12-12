@@ -1,6 +1,6 @@
 //! Sign with a separately managed raw 32-byte Ed25519 seed.
 use std::{env, fs, io::Write};
-use vibe_crypto::ed25519::SigningKey;
+use yarixos_crypto::ed25519::SigningKey;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let seed = args.first().ok_or("missing seed file")?;

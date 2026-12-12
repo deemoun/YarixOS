@@ -4,8 +4,8 @@
 //! coverage masks, so one cached mask serves every colour and drawing an icon is a single masked blend.
 //!
 //! ```
-//! use vibe_ui::{Icon, IconCache};
-//! use vibe_gfx::{Color, Point, Surface};
+//! use yarixos_ui::{Icon, IconCache};
+//! use yarixos_gfx::{Color, Point, Surface};
 //! let mut cache = IconCache::new();
 //! let mut s = Surface::new(32, 32);
 //! cache.draw(&mut s.canvas(), Icon::Folder, Point::new(8, 8), 16, Color::BLACK);
@@ -14,7 +14,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_gfx::{Canvas, Color, Mask, Path, Point, Rasterizer, Rect, Surface, Transform};
+use yarixos_gfx::{Canvas, Color, Mask, Path, Point, Rasterizer, Rect, Surface, Transform};
 
 /// A built-in icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

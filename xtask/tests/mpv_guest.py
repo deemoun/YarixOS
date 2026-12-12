@@ -13,7 +13,7 @@ from linux_qt import guest_session, screenshot
 
 def verify(arch, video, dn):
     def seed(disk):
-        tool = root / "target/debug/examples/vibefs"
+        tool = root / "target/debug/examples/yarix-fs"
         subprocess.run([tool, "mkdir", disk, "/movies"], check=True)
         for source, dest in ((video, "/movies/flower.mp4"), (dn, "/dn")):
             subprocess.run([tool, "put", disk, source, dest], check=True)

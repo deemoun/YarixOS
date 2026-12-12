@@ -32,7 +32,7 @@ impl FpState {
 }
 pub struct Thread {
     process: alloc::rc::Rc<UnsafeCell<ProcessState>>,
-    waiting: core::cell::RefCell<Vec<vibe_abi::WaitItem>>,
+    waiting: core::cell::RefCell<Vec<yarixos_abi::WaitItem>>,
     deadline: core::cell::Cell<u64>,
     futex: core::cell::Cell<Option<usize>>,
     terminated: alloc::rc::Rc<core::cell::Cell<bool>>,
@@ -396,11 +396,11 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                     trace(0);
                     userspace::linux::clear_thread_tid(s);
                     f.vector = 128;
-                    f.rax = vibe_abi::sys::THREAD_EXIT;
+                    f.rax = yarixos_abi::sys::THREAD_EXIT;
                     f.rsi = 0;
                     f.rdx = 0;
                 }
-                60 | 231 => { trace(0); f.vector = 128; f.rax = vibe_abi::sys::PROCESS_EXIT; f.rdi &= 255; }
+                60 | 231 => { trace(0); f.vector = 128; f.rax = yarixos_abi::sys::PROCESS_EXIT; f.rdi &= 255; }
                 _ => match userspace::linux::call(s, f, fp) {
                     Ok(Some(n)) => {
                         trace(n);
@@ -425,22 +425,22 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.current.vruntime.fetch_add(1, Ordering::Relaxed);
         }
         128 => match f.rax {
-            vibe_abi::sys::NOP => {
+            yarixos_abi::sys::NOP => {
                 f.rax = 0;
                 return s.current.root.0;
             }
-            vibe_abi::sys::CLOCK_GET => {
+            yarixos_abi::sys::CLOCK_GET => {
                 f.rax = s.ticks * 10_000_000;
                 return s.current.root.0;
             }
-            vibe_abi::sys::THREAD_EXIT if s.current.id != s.current.pid => {
+            yarixos_abi::sys::THREAD_EXIT if s.current.id != s.current.pid => {
                 userspace::exit_worker(&s.current, f.rsi as usize, f.rdx as usize);
                 exited = true;
             }
-            vibe_abi::sys::THREAD_YIELD => {
+            yarixos_abi::sys::THREAD_YIELD => {
                 f.rax = 0;
             }
-            vibe_abi::sys::PROCESS_EXIT => {
+            yarixos_abi::sys::PROCESS_EXIT => {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
                 if s.current.id < 6 {
                     assert_eq!(f.rdi, u64::from(s.current.id == 4));
@@ -500,6 +500,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.switches
         );
         crate::bootlog::append(concat!("YarixOS native ", env!("YARIX_BUILD_ID"), "\n").as_bytes());
+        crate::screen::milestone(4, b"System image ready - starting input");
         crate::console::init();
         crate::uhci::init();
         crate::ac97::init();
@@ -516,8 +517,10 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         if crate::platform::base_system() {
             crate::console::output(b"Boot base system: modules disabled\n");
         }
+        crate::screen::milestone(5, if crate::ps2::active() || crate::uhci::keyboard() { b"Keyboard detected - preparing data" } else { b"No supported keyboard - preparing data" });
         crate::disk::mount();
-        crate::shared::mount();
+        if !crate::platform::try_mode() { crate::shared::mount(); }
+        crate::screen::milestone(6, if crate::platform::try_mode() { b"Temporary /data ready - starting desktop" } else if crate::disk::stats().is_ok() { b"Disk /data ready - starting desktop" } else { b"No writable /data - starting desktop" });
         let mut handles = alloc::vec![Object::Console, Object::Input];
         if !crate::platform::base_system()
             && (crate::ps2::active() || crate::uhci::keyboard())
@@ -537,11 +540,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                 crate::warn!("init: graphical session enabled");
             }
         }
+        if handles.len() == 2 { crate::screen::console_fallback(); }
+        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_READ));
         s.queue.insert(thread(
             s.image,
             6,
             userspace::program(b"/bin/init"),
-            b"/bin/init\0console=direct",
+            if crate::platform::try_mode() { b"/bin/init\0console=direct\0try=1" } else { b"/bin/init\0console=direct" },
             handles,
         ));
     }
@@ -572,7 +577,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         crate::platform::abort()
     }
 }
-global_asm!(include_str!("traps.S"),nop=const vibe_abi::sys::NOP,clock=const vibe_abi::sys::CLOCK_GET,exit=const vibe_abi::sys::PROCESS_EXIT);
+global_asm!(include_str!("traps.S"),nop=const yarixos_abi::sys::NOP,clock=const yarixos_abi::sys::CLOCK_GET,exit=const yarixos_abi::sys::PROCESS_EXIT);
 
 pub fn nested_ticks() -> u64 {
     NESTED_TICKS.load(Ordering::Relaxed)

@@ -1,6 +1,6 @@
 //! Offline full-text search over the same installed HTML files displayed by Help.
 use alloc::{format, string::String, vec::Vec};
-use vibe_webclient::Document;
+use yarixos_webclient::Document;
 
 pub const HOME: &str = "file:///help/index.html";
 pub const SEARCH: &str = "help-search:";
@@ -15,7 +15,7 @@ fn escape(text: &str) -> String {
 pub fn results(query: &str) -> Result<Document, String> {
     let terms = query.to_lowercase();
     let mut html = format!("<h1>Search results</h1><p>{}</p>", escape(query));
-    let entries = vibe_rt::fs::read_dir("/help").map_err(|e| format!("Opening manuals: {e:?}"))?;
+    let entries = yarixos_rt::fs::read_dir("/help").map_err(|e| format!("Opening manuals: {e:?}"))?;
     let mut matches = Vec::new();
     for item in entries {
         let entry = item.map_err(|e| format!("Reading manuals: {e:?}"))?;
@@ -23,9 +23,9 @@ pub fn results(query: &str) -> Result<Document, String> {
             continue;
         }
         let url = format!("file:///help/{}", entry.name);
-        let doc = vibe_webclient::document(&url)?;
-        let page = vibe_html::extract(
-            vibe_html::Kind::Html,
+        let doc = yarixos_webclient::document(&url)?;
+        let page = yarixos_html::extract(
+            yarixos_html::Kind::Html,
             &doc.body,
             Default::default(),
             Some("utf-8"),

@@ -9,6 +9,6 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt = { workspace = true }
-vibe-ssh = { workspace = true }
-vibe-crypto = { workspace = true }
+yarixos-rt = { workspace = true }
+yarixos-ssh = { workspace = true }
+yarixos-crypto = { workspace = true }

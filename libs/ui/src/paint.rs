@@ -1,6 +1,6 @@
 //! Painting helpers shared by all widgets: text roles, vertical centring, icons, focus rings.
 
-use vibe_gfx::{
+use yarixos_gfx::{
     draw_text, draw_text_elided, measure, Canvas, Color, Font, GlyphCache, Point, Radii, Rect, ShadowCache, TextStyle,
 };
 
@@ -39,7 +39,7 @@ impl TextRole {
     /// A text style of this role with colour `c`.
     pub fn style(self, t: &Theme, c: Color) -> TextStyle<'static> {
         let (f, s) = self.font(t);
-        TextStyle::new(f, s, c)
+        TextStyle::new(f, s, c).with_fallback(t.fonts.mono)
     }
 
     /// Height of one line in pixels (ascent + descent + gap, rounded up).

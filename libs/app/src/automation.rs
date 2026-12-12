@@ -1,13 +1,13 @@
 //! Per-instance scripting endpoint. Only clients with AUTOMATE may connect.
 use alloc::{format, string::String, vec::Vec};
-use vibe_rt::{
+use yarixos_rt::{
     Error,
     abi::{WaitItem, signals},
     channel::Channel,
     handle::wait_item,
     service,
 };
-use vibe_ui::{App, Ui};
+use yarixos_ui::{App, Ui};
 
 pub(crate) const MAX_CLIENTS: usize = 8;
 struct Client {
@@ -23,12 +23,12 @@ pub(crate) struct Server {
 
 impl Server {
     pub fn open(o: &crate::WindowOptions) -> Option<Self> {
-        let bundle_mode = vibe_rt::env::var("YARIX_FUNCTIONS");
-        vibe_rt::env::remove_var("YARIX_FUNCTIONS");
+        let bundle_mode = yarixos_rt::env::var("YARIX_FUNCTIONS");
+        yarixos_rt::env::remove_var("YARIX_FUNCTIONS");
         if !o.open_functions || bundle_mode.as_deref() == Some("closed") {
             return None;
         }
-        let listener = service::register(&format!("ys.{}", vibe_rt::process::pid())).ok()?;
+        let listener = service::register(&format!("ys.{}", yarixos_rt::process::pid())).ok()?;
         Some(Self {
             listener,
             clients: Vec::new(),
@@ -81,7 +81,7 @@ impl Client {
         title: &str,
         app_name: &str,
         focused: bool,
-    ) -> vibe_rt::Result<bool> {
+    ) -> yarixos_rt::Result<bool> {
         let mut bytes = Vec::new();
         let mut handles = Vec::new();
         match self.ch.read(&mut bytes, &mut handles) {

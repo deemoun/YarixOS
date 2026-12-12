@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-crypto.workspace = true
+yarixos-crypto.workspace = true

@@ -24,7 +24,7 @@ struct Calendar {
 }
 
 fn today(zone: i32) -> Option<i64> {
-    vibe_rt::time::wall_clock_ns()
+    yarixos_rt::time::wall_clock_ns()
         .ok()
         .map(|ns| ((ns / 1_000_000_000) as i64 + i64::from(zone) * 60).div_euclid(86400))
 }

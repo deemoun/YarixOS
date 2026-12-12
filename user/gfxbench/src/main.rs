@@ -3,10 +3,10 @@
 #![no_main]
 
 use core::{fmt::Write, hint::black_box};
-use vibe_gfx::{Canvas, Color, PointF, Rect, Surface};
-use vibe_rt::{cli::Io, time::Instant};
+use yarixos_gfx::{Canvas, Color, PointF, Rect, Surface};
+use yarixos_rt::{cli::Io, time::Instant};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn fills(c: &mut Canvas<'_>) {
     c.clear(Color::hex(0x183044));

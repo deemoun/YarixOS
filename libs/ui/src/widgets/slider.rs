@@ -1,6 +1,6 @@
 //! Horizontal slider.
 
-use vibe_gfx::{Color, Rect};
+use yarixos_gfx::{Color, Rect};
 
 use super::{Action, State, WCx, WEvent};
 use crate::event::{Key, MouseButton};

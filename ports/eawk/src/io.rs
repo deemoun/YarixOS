@@ -5,9 +5,9 @@ use alloc::{boxed::Box, borrow::ToOwned, string::{String, ToString}, vec::Vec};
 use crate::error::Error;
 use crate::regex::Regex;
 use alloc::collections::BTreeMap;
-use vibe_rt::fs::File;
+use yarixos_rt::fs::File;
 use crate::platform::{BufRead, BufReader};
-use vibe_rt::io::Write;
+use yarixos_rt::io::Write;
 use alloc::rc::Rc;
 
 /// How the input is cut into records.

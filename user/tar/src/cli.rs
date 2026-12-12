@@ -1,5 +1,5 @@
 //! tar: creates (`-c`), lists (`-t`) and extracts (`-x`) tar archives (formats:
-//! `vibe_archive::tar`), gzip-compressed with `-z` (detected by itself when reading).
+//! `yarixos_archive::tar`), gzip-compressed with `-z` (detected by itself when reading).
 //!
 //! **Extracting** streams: one 64 KiB buffer whatever the archive's size, each file written
 //! under a temporary name next to its target and renamed into place once complete (an existing
@@ -26,10 +26,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use gzip::tool::{BUF, Fail, Src, Temp, Ui, describe};
-use vibe_archive::path::{self, Refusal};
-use vibe_archive::tar::{self, BLOCK, Entry, Event, Kind, WriteKind};
-use vibe_flate::{Level, gzip as gz};
-use vibe_rt::fs::{self, File};
+use yarixos_archive::path::{self, Refusal};
+use yarixos_archive::tar::{self, BLOCK, Entry, Event, Kind, WriteKind};
+use yarixos_flate::{Level, gzip as gz};
+use yarixos_rt::fs::{self, File};
 
 use crate::args::{self, ArgError, Op, Opts};
 
@@ -40,7 +40,7 @@ const SHOW: usize = 512;
 
 pub fn main() -> i32 {
     let (mut ui, input) = Ui::take("tar");
-    let argv: Vec<&str> = vibe_rt::process::args().skip(1).collect();
+    let argv: Vec<&str> = yarixos_rt::process::args().skip(1).collect();
     let o = match args::parse(&argv) {
         Ok(o) => o,
         Err(ArgError::Help) => {
@@ -136,7 +136,7 @@ impl Feed {
             if self.eof {
                 return match dec.finish() {
                     Ok(()) => Ok(0),
-                    Err(vibe_flate::Error::TrailingData) => {
+                    Err(yarixos_flate::Error::TrailingData) => {
                         self.trailing = true;
                         Ok(0)
                     }
@@ -153,7 +153,7 @@ impl Feed {
                         return Err(Fail::Msg(String::from("gzip decoder stalled")));
                     }
                 }
-                Err(vibe_flate::Error::TrailingData) => {
+                Err(yarixos_flate::Error::TrailingData) => {
                     // Everything before was decoded and checked; the rest is not read.
                     self.trailing = true;
                     self.eof = true;
@@ -192,7 +192,7 @@ impl Tar {
 
     // ---- reading -------------------------------------------------------------------------
 
-    fn read(&mut self, input: Option<vibe_rt::io::Stream>) -> Result<(), Fail> {
+    fn read(&mut self, input: Option<yarixos_rt::io::Stream>) -> Result<(), Fail> {
         let src = match self.o.file.clone() {
             Some(f) => {
                 let file =
@@ -300,7 +300,7 @@ impl Tar {
             if let Err(e) = tmp.file().write_all(d) {
                 let show = path::printable(path.as_bytes(), SHOW);
                 *target = Target::Skip;
-                if e == vibe_rt::Error::NO_SPACE {
+                if e == yarixos_rt::Error::NO_SPACE {
                     return Err(Fail::Msg(format!("{show}: {}: stopping", describe(e))));
                 }
                 self.refuse(format_args!("{show}: {}", describe(e)));
@@ -410,7 +410,7 @@ impl Tar {
         let tmp = match Temp::beside(&dest) {
             Ok(t) => t,
             Err(err) => {
-                if err == vibe_rt::Error::NO_SPACE {
+                if err == yarixos_rt::Error::NO_SPACE {
                     return Err(Fail::Msg(format!("{show}: {}: stopping", describe(err))));
                 }
                 self.refuse(format_args!("{show}: {}", describe(err)));

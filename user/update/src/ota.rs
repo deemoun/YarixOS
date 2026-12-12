@@ -1,10 +1,10 @@
 use alloc::vec::Vec;
 use core::fmt::Write;
-use vibe_http::{
+use yarixos_http::{
     http::{self, Options, Request},
     url::Url,
 };
-use vibe_rt::{cli::Io, time::Duration, tls::HttpsConnector};
+use yarixos_rt::{cli::Io, time::Duration, tls::HttpsConnector};
 
 fn fetch(source: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
     if !source.starts_with("https://") {

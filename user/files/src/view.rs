@@ -1,7 +1,7 @@
 //! The window's widget tree (built once) and the handles the app keeps to it.
 
 use files_core::listing::Listing;
-use vibe_ui::*;
+use yarixos_ui::*;
 
 use crate::app::{Cmd, Msg};
 use crate::places::Places;

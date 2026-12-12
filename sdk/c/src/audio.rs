@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-use vibe_rt::audio::Playback;
+use yarixos_rt::audio::Playback;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn yarix_audio_open() -> *mut Playback {
@@ -29,7 +29,7 @@ pub unsafe extern "C" fn yarix_audio_close(stream: *mut Playback) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn yarix_audio_available() -> i32 {
-    i32::from(vibe_rt::sys::audio_volume().is_ok())
+    i32::from(yarixos_rt::sys::audio_volume().is_ok())
 }
 
 /// Submit interleaved stereo PCM synchronously. The caller can use completion
@@ -41,5 +41,5 @@ pub unsafe extern "C" fn yarix_audio_play_block(data: *const i16, frames: usize)
     }
     // SAFETY: the caller supplies two initialized samples for every frame.
     let samples = unsafe { core::slice::from_raw_parts(data, frames * 2) };
-    vibe_rt::sys::audio_play(samples).map_or(-1, |_| 0)
+    yarixos_rt::sys::audio_play(samples).map_or(-1, |_| 0)
 }

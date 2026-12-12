@@ -1,4 +1,4 @@
-//! Filesystem syscalls (`vibe_abi::sys::FS_FIRST..=FS_LAST`): path operations, stat/statfs,
+//! Filesystem syscalls (`yarixos_abi::sys::FS_FIRST..=FS_LAST`): path operations, stat/statfs,
 //! truncate, sync, positional I/O, times, and the secret store (`SECRET_*`, behind a resource
 //! with `rights::SECRETS`). `FS_OPEN` and the stream calls live in `handlers`.
 
@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use core::mem::size_of;
 
-use vibe_abi::{Stat, StatFs, fs as vfs, limits, rights, sys};
+use yarixos_abi::{Stat, StatFs, fs as vfs, limits, rights, sys};
 
 use super::SysResult;
 use crate::fs::{self, File, ops, secrets};
@@ -15,17 +15,24 @@ use crate::proc::usercopy::{Pod, check_range, copy_from_user, copy_to_user, copy
 use crate::proc;
 
 // SAFETY: repr(C) structs of integers and byte arrays without padding (sizes asserted in
-// vibe-abi), so every byte is initialised and any bit pattern is valid.
+// yarixos-abi), so every byte is initialised and any bit pattern is valid.
 unsafe impl Pod for Stat {}
 // SAFETY: as above.
 unsafe impl Pod for StatFs {}
 
-/// Bytes moved per filesystem call by the read/write syscalls: big enough for vibe-fs to do
+/// Bytes moved per filesystem call by the read/write syscalls: big enough for yarix-fs to do
 /// direct multi-block I/O, small enough that one call holds a volume's lock only briefly.
 pub const IO_CHUNK: usize = 256 * 1024;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
+        sys::FS_CHMOD => {
+            if a[2] > 0o777 { return Err(Error::INVALID); }
+            let p = path(a[0], a[1])?;
+            ops::chmod(&p, a[2] as u16)?;
+            fs::activity::note("Chmod", &p, None, None);
+            Ok(0)
+        }
         sys::FS_MKDIR => {
             let p = path(a[0], a[1])?;
             ops::mkdir(&p)?;

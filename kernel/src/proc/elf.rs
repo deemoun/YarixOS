@@ -9,7 +9,7 @@
 
 use alloc::sync::Arc;
 
-use vibe_abi::vm as prot;
+use yarixos_abi::vm as prot;
 
 use super::vm::{MMAP_BASE, Vm};
 use crate::arch::mmu::PAGE_SIZE;

@@ -12,7 +12,7 @@ mod review;
 use std::rc::Rc;
 use std::vec::Vec;
 
-use vibe_crypto::rand::CryptoRng;
+use yarixos_crypto::rand::CryptoRng;
 
 use crate::client::{Client, ClientEvent};
 use crate::error::Error;

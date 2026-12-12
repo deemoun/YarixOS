@@ -4,9 +4,10 @@
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec};
 
+use yarixos_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
 use yarix_sdk::{
     prelude::*,
-    ui::{Column, ListItem, VecModel},
+    ui::{Column, Key, ListItem, VecModel},
 };
 yarix_sdk::entry!(main);
 
@@ -39,7 +40,7 @@ fn linux_call(line: &str) -> Option<(u64, &str, bool)> {
 fn snapshot(file: bool) -> Rows {
     let result = if file {
         (move || {
-            let f = vibe_rt::fs::File::open("/data/log/system.log")?;
+            let f = yarixos_rt::fs::File::open("/data/log/system.log")?;
             let len = f.metadata()?.size;
             let mut bytes = vec![0; len.min(65536) as usize];
             let start = len - bytes.len() as u64;
@@ -55,7 +56,7 @@ fn snapshot(file: bool) -> Rows {
             Ok((len, bytes))
         })()
     } else {
-        vibe_rt::sysinfo::event_log()
+        yarixos_rt::sysinfo::event_log()
     };
     match result {
         Ok((_, bytes)) => String::from_utf8_lossy(&bytes)
@@ -86,15 +87,26 @@ fn snapshot(file: bool) -> Rows {
 
 #[derive(Clone)]
 enum Msg {
+    SaveAs,
+    SavePath(Option<String>),
+    Saved(yarixos_rt::Result<()>),
+    Dialog(DialogMsg),
+    Dismiss,
     Changed,
     Live,
     File,
     Filter,
     Process(usize),
     Refresh,
-    Loaded(vibe_rt::Result<Rows>),
+    Loaded(yarixos_rt::Result<Rows>),
+}
+impl From<DialogMsg> for Msg {
+    fn from(message: DialogMsg) -> Self { Self::Dialog(message) }
 }
 struct LogViewer {
+    dialogs: Dialogs<Msg>,
+    visible_rows: Vec<usize>,
+    export: Option<String>,
     cx: Context<Msg>,
     table: WidgetId,
     picker: WidgetId,
@@ -107,7 +119,7 @@ struct LogViewer {
     file: bool,
     failures: bool,
     pending: bool,
-    watch: Option<vibe_rt::sysinfo::LogWatch>,
+    watch: Option<yarixos_rt::sysinfo::LogWatch>,
 }
 impl LogViewer {
     fn render(&mut self, ui: &mut Ui<Msg>) {
@@ -119,7 +131,8 @@ impl LogViewer {
         let mut processes = alloc::collections::BTreeMap::new();
         let mut items = Vec::new();
         let mut current_boot = true;
-        for (level, line) in &self.rows {
+        self.visible_rows.clear();
+        for (index, (level, line)) in self.rows.iter().enumerate() {
             if message(line) == "--- YarixOS boot ---" {
                 current_boot = false;
             }
@@ -143,6 +156,7 @@ impl LogViewer {
             }
             let body = message(line);
             let time = line.strip_suffix(body).unwrap_or("").trim().trim_matches(['[', ']']);
+            self.visible_rows.push(index);
             items.push(ListItem::new(time).cell(level).cell(body));
         }
         // Keep a selected PID stable when its last event scrolls out of the ring.
@@ -193,6 +207,9 @@ impl LogViewer {
     }
     fn build(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Self {
         let mut app = Self {
+            dialogs: Dialogs::new(),
+            visible_rows: Vec::new(),
+            export: None,
             cx: cx.clone(),
             table: WidgetId::NONE,
             picker: WidgetId::NONE,
@@ -217,6 +234,7 @@ impl LogViewer {
                         .script_id("refresh")
                         .on_click(Msg::Refresh)
                         .bind(&mut app.refresh);
+                    b.button("Save As…").script_id("save-as").on_click(Msg::SaveAs);
                     b.caption("").script_id("status").bind(&mut app.status);
                 });
                 b.row().spacing(8).children(|b| {
@@ -240,9 +258,10 @@ impl LogViewer {
                     .bind(&mut app.table);
             });
         });
-        if let Ok(w) = vibe_rt::sysinfo::LogWatch::new()
+        ui.on_key(|key, mods, _| (mods.ctrl && mods.shift && matches!(key, Key::Char('s' | 'S'))).then_some(Msg::SaveAs));
+        if let Ok(w) = yarixos_rt::sysinfo::LogWatch::new()
             && cx
-                .watch(&w, vibe_rt::abi::signals::SIGNALED, |_| Msg::Changed)
+                .watch(&w, yarixos_rt::abi::signals::SIGNALED, |_| Msg::Changed)
                 .is_ok()
         {
             app.watch = Some(w);
@@ -257,6 +276,26 @@ impl App for LogViewer {
         let file = self.file;
 
         match msg {
+            Msg::SaveAs => {
+                use core::fmt::Write;
+                let mut text = String::from("Since boot  Level  Event (newest first)\n");
+                for &i in &self.visible_rows {
+                    let (level, line) = &self.rows[i];
+                    let body = message(line);
+                    let _ = writeln!(text, "{}  {level}  {body}", line.strip_suffix(body).unwrap_or("").trim());
+                }
+                self.export = Some(text);
+                self.dialogs.file(ui, FileDialog::save("system-log.txt").dir("/data/home").title("Save log view"), Msg::SavePath);
+            }
+            Msg::SavePath(path) => {
+                if let (Some(path), Some(text)) = (path, self.export.take()) {
+                    if let Err(e) = self.cx.background(move || yarixos_rt::fs::write_atomic(&path, text), |r| Msg::Saved(r.and_then(|v| v))) {
+                        self.update(ui, Msg::Saved(Err(e)));
+                    }
+                }
+            }
+            Msg::Saved(Err(e)) => self.dialogs.message(ui, MessageBox::new("Save log view", &format!("Could not save the log ({e}).")).cancel("Close"), |_| Msg::Dismiss),
+            Msg::Dialog(m) => self.dialogs.update(ui, m),
             Msg::Process(index) if index < self.processes.len() + 2 => {
                 self.selection = index;
                 self.render(ui);

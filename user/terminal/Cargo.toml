@@ -9,8 +9,8 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt = { workspace = true }
-vibe-gfx = { workspace = true }
-vibe-ui = { workspace = true }
-vibe-app = { workspace = true }
-vibe-term = { workspace = true }
+yarixos-rt = { workspace = true }
+yarixos-gfx = { workspace = true }
+yarixos-ui = { workspace = true }
+yarixos-app = { workspace = true }
+yarixos-term = { workspace = true }

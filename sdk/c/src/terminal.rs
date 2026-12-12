@@ -1,8 +1,8 @@
 //! Event-driven polling and the native terminal's byte-at-a-time modes.
 use super::*;
 use alloc::vec;
-use vibe_abi::{WaitItem, signals};
-use vibe_rt::{
+use yarixos_abi::{WaitItem, signals};
+use yarixos_rt::{
     handle::{AsHandle, object_info, wait_many},
     time::{Duration, Instant},
     tty::{Control, Notice, WinSize},
@@ -69,7 +69,7 @@ impl Terminal {
     }
 }
 fn marked(d: &Fd) -> Result<bool> {
-    object_info::<u32>(d.raw, vibe_abi::info::IS_TERMINAL)
+    object_info::<u32>(d.raw, yarixos_abi::info::IS_TERMINAL)
         .map(|n| n != 0)
         .map_err(errno)
 }
@@ -194,7 +194,7 @@ pub(super) fn read(d: &Fd, out: &mut [u8]) -> Result<usize> {
         let ctl = t
             .control
             .as_ref()
-            .map(|c| c.as_handle().duplicate(vibe_abi::rights::SAME))
+            .map(|c| c.as_handle().duplicate(yarixos_abi::rights::SAME))
             .transpose()
             .map_err(errno)?;
         drop(t);
@@ -309,7 +309,7 @@ extern "C" fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32 {
             let ctl = if control_needed {
                 t.control
                     .as_ref()
-                    .map(|c| c.as_handle().duplicate(vibe_abi::rights::SAME))
+                    .map(|c| c.as_handle().duplicate(yarixos_abi::rights::SAME))
                     .transpose()
                     .map_err(errno)?
             } else {

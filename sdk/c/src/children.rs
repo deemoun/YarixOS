@@ -6,7 +6,7 @@ use core::{
     ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
-use vibe_rt::{
+use yarixos_rt::{
     channel::Channel,
     handle::{AsHandle, wait_item, wait_many},
     process::{Command, Process},
@@ -46,14 +46,14 @@ extern "C" fn pipe(ends: *mut i32) -> i32 {
         let (r, w) = Channel::create().map_err(errno)?;
         let r = Slot::new(description(
             r.as_handle()
-                .duplicate(vibe_abi::rights::BASIC | vibe_abi::rights::READ)
+                .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::READ)
                 .map_err(errno)?,
             true,
             false,
         )?);
         let w = Slot::new(description(
             w.as_handle()
-                .duplicate(vibe_abi::rights::BASIC | vibe_abi::rights::WRITE)
+                .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::WRITE)
                 .map_err(errno)?,
             false,
             true,
@@ -203,7 +203,7 @@ fn strings(p: *const *const c_char) -> Result<Vec<String>> {
     Ok(result)
 }
 fn dup_handle(d: &Description) -> Result<Handle> {
-    let raw = sys::handle_duplicate(d.raw, vibe_abi::rights::SAME).map_err(errno)?;
+    let raw = sys::handle_duplicate(d.raw, yarixos_abi::rights::SAME).map_err(errno)?;
     // SAFETY: handle_duplicate returns a fresh process-local handle.
     Ok(unsafe { Handle::from_raw(raw) })
 }
@@ -272,7 +272,7 @@ extern "C" fn yarix_spawn(
         if !cwd.is_null() {
             // SAFETY: an optional child directory is a live C pathname.
             let directory = env::absolute(unsafe { paths::path(cwd)? });
-            if vibe_rt::fs::raw::stat(&directory).map_err(errno)?.kind != fs::KIND_DIR { return Err(20); }
+            if yarixos_rt::fs::raw::stat(&directory).map_err(errno)?.kind != fs::KIND_DIR { return Err(20); }
             cmd = cmd.current_dir(&directory);
         }
         for pair in strings(envp)? {
@@ -357,7 +357,7 @@ extern "C" fn yarix_child_fd(pid: i32) -> i32 {
         let handle = {
             let children = CHILDREN.lock();
             let (_, child) = children.iter().find(|(id, _)| *id == pid).ok_or(10)?;
-            child.as_handle().duplicate(vibe_abi::rights::SAME).map_err(errno)?
+            child.as_handle().duplicate(yarixos_abi::rights::SAME).map_err(errno)?
         };
         let file = description(handle, false, false)?;
         let mut table = TABLE.lock();
@@ -400,7 +400,7 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
             }
             let mut waits: Vec<_> = pending
                 .iter()
-                .map(|c| wait_item(c.as_handle(), vibe_abi::signals::TERMINATED))
+                .map(|c| wait_item(c.as_handle(), yarixos_abi::signals::TERMINATED))
                 .collect();
             wait_many(&mut waits, None).map_err(errno)?;
         }
@@ -409,7 +409,7 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_process_exists(pid: i64) -> i32 {
-    finish(vibe_rt::sysinfo::processes().map_err(errno).map(|items|
-        i64::from(items.iter().any(|item| item.pid as i64 == pid && item.state != vibe_abi::state::EXITED))
+    finish(yarixos_rt::sysinfo::processes().map_err(errno).map(|items|
+        i64::from(items.iter().any(|item| item.pid as i64 == pid && item.state != yarixos_abi::state::EXITED))
     )) as i32
 }

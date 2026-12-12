@@ -49,11 +49,11 @@ mod t_web;
 
 use alloc::vec::Vec;
 
-use vibe_rt::process::{self, Command, Process};
-use vibe_rt::time::Instant;
-use vibe_rt::{Handle, println, sysinfo};
+use yarixos_rt::process::{self, Command, Process};
+use yarixos_rt::time::Instant;
+use yarixos_rt::{Handle, println, sysinfo};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 pub struct Test {
     pub name: &'static str,
@@ -118,7 +118,7 @@ pub fn fail(file: &str, line: u32, msg: core::fmt::Arguments) -> ! {
 
 /// Raw syscall result helpers for hostile tests.
 pub fn raw(nr: u64, a: [u64; 6]) -> i64 {
-    vibe_rt::sys::syscall(nr, a)
+    yarixos_rt::sys::syscall(nr, a)
 }
 
 pub fn err(code: i64) -> i64 {
@@ -154,12 +154,12 @@ pub fn free_ram() -> u64 {
 }
 
 /// `info::MEMORY` (physical memory and the kernel heap in detail).
-pub fn meminfo() -> vibe_rt::abi::MemInfo {
-    let mut m = vibe_rt::abi::MemInfo::default();
-    vibe_rt::sys::sys_info(
-        vibe_rt::abi::info::MEMORY,
-        &mut m as *mut vibe_rt::abi::MemInfo as *mut u8,
-        size_of::<vibe_rt::abi::MemInfo>(),
+pub fn meminfo() -> yarixos_rt::abi::MemInfo {
+    let mut m = yarixos_rt::abi::MemInfo::default();
+    yarixos_rt::sys::sys_info(
+        yarixos_rt::abi::info::MEMORY,
+        &mut m as *mut yarixos_rt::abi::MemInfo as *mut u8,
+        size_of::<yarixos_rt::abi::MemInfo>(),
     )
     .expect("sys_info MEMORY");
     m
@@ -252,7 +252,7 @@ static TESTS: &[&[Test]] = &[
 
 fn main() -> i32 {
     let args: Vec<&str> = process::args().collect();
-    if vibe_rt::env::var("YARIX_APP_ROOT").as_deref() == Some("/data/Applications/LaunchFixture.app") {
+    if yarixos_rt::env::var("YARIX_APP_ROOT").as_deref() == Some("/data/Applications/LaunchFixture.app") {
         return if args.get(1..) == Some(&["/data/Applications/LaunchFixture.app/document with spaces"][..]) { 42 } else { 1 };
     }
     if let Some(mode) = args.get(1).and_then(|a| a.strip_prefix("child:")) {

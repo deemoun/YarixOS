@@ -1,11 +1,11 @@
-//! A single writable data volume. Probe existing vibe-fs media; formatting is a host operation.
+//! A single writable data volume. Probe existing yarix-fs media; formatting is a host operation.
 use super::{
     memory,
     virtio::{self, Device, Queue},
 };
 use alloc::{string::String, vec::Vec};
 use core::cell::{RefCell, UnsafeCell};
-use vibe_fs::{BlockDevice, Error, Fs, MountOptions};
+use yarix_fs::{BlockDevice, Error, Fs, MountOptions};
 struct Blk {
     dev: &'static Device,
     queue: RefCell<Queue>,
@@ -35,7 +35,7 @@ impl Blk {
             failed: false.into(),
         })
     }
-    fn request(&self, op: u32, lba: u64, len: usize) -> vibe_fs::Result<()> {
+    fn request(&self, op: u32, lba: u64, len: usize) -> yarix_fs::Result<()> {
         if self.failed.get()
             || !len.is_multiple_of(512)
             || len > 4096
@@ -79,7 +79,7 @@ impl BlockDevice for Blk {
     fn read_only(&self) -> bool {
         self.ro
     }
-    fn read_blocks(&self, lba: u64, out: &mut [u8]) -> vibe_fs::Result<()> {
+    fn read_blocks(&self, lba: u64, out: &mut [u8]) -> yarix_fs::Result<()> {
         for (i, chunk) in out.chunks_mut(4096).enumerate() {
             self.request(0, lba + i as u64 * 8, chunk.len())?;
             // SAFETY: completed device read into the page, disjoint bounded destination.
@@ -93,7 +93,7 @@ impl BlockDevice for Blk {
         }
         Ok(())
     }
-    fn write_blocks(&self, lba: u64, input: &[u8]) -> vibe_fs::Result<()> {
+    fn write_blocks(&self, lba: u64, input: &[u8]) -> yarix_fs::Result<()> {
         if self.ro {
             return Err(Error::ReadOnly);
         }
@@ -109,7 +109,7 @@ impl BlockDevice for Blk {
         }
         Ok(())
     }
-    fn flush(&self) -> vibe_fs::Result<()> {
+    fn flush(&self) -> yarix_fs::Result<()> {
         if self.ro {
             Ok(())
         } else {
@@ -117,41 +117,72 @@ impl BlockDevice for Blk {
         }
     }
 }
+struct RawDisk(UnsafeCell<Option<&'static dyn BlockDevice>>);
+// SAFETY: the native x86 kernel serializes boot and disk syscalls on one CPU.
+unsafe impl Sync for RawDisk {}
+static RAW: RawDisk = RawDisk(UnsafeCell::new(None));
+pub fn backup_read(index: usize, lba: u64, buf: &mut [u8]) -> Result<(), i64> {
+    use yarixos_abi::err;
+    if index & 0x8000_0000 != 0 { return crate::removable::backup_read(index & 0x7fff_ffff, lba, buf); }
+    if index != 0 { return Err(err::UNSUPPORTED); }
+    // SAFETY: boot installs the device permanently before starting userspace.
+    let dev = unsafe { *RAW.0.get() }.ok_or(err::NOT_FOUND)?;
+    let bs = dev.block_size();
+    if !buf.len().is_multiple_of(bs) || lba.checked_add((buf.len()/bs) as u64).is_none_or(|end| end > dev.num_blocks()) {
+        return Err(err::INVALID);
+    }
+    dev.read_blocks(lba,buf).map_err(errno)
+}
 struct Volume(UnsafeCell<Option<Fs<alloc::boxed::Box<dyn BlockDevice>>>>);
 // SAFETY: this single-CPU bootstrap only accesses the volume from masked syscall
 // and boot contexts. Interrupt handlers acknowledge hardware and never enter the filesystem.
 unsafe impl Sync for Volume {}
 static VOLUME: Volume = Volume(UnsafeCell::new(None));
-static DEVICE:crate::once::Once<vibe_abi::hardware::Node>=crate::once::Once::new();
-pub fn device()->Option<vibe_abi::hardware::Node>{DEVICE.get().copied()}
+static DEVICE:crate::once::Once<yarixos_abi::hardware::Node>=crate::once::Once::new();
+pub static PARTITIONS: crate::once::Once<Vec<yarixos_abi::hardware::Node>> = crate::once::Once::new();
+pub fn device()->Option<yarixos_abi::hardware::Node>{DEVICE.get().copied()}
 pub fn mount() {
+    if super::platform::try_mode() {
+        let ram = yarix_fs::MemDevice::new(8 << 20);
+        yarix_fs::format(&ram, &Default::default()).expect("format temporary RAM volume");
+        let dev: alloc::boxed::Box<dyn BlockDevice> = alloc::boxed::Box::new(ram);
+        let fs = Fs::mount(dev, MountOptions { clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default() }).expect("mount temporary RAM volume");
+        // SAFETY: boot CPU installs the sole data volume before starting userspace.
+        unsafe { *VOLUME.0.get() = Some(fs); }
+        crate::console::output(b"Try YarixOS: temporary /data in RAM; persistent disks skipped\n");
+        return;
+    }
     let dev = Blk::new()
         .map(|d| {let parent=d.dev.bdf();(alloc::boxed::Box::new(d) as alloc::boxed::Box<dyn BlockDevice>,Some(parent),"virtio-blk")})
         .or_else(|| super::ahci::Disk::new().map(|d| (alloc::boxed::Box::new(d) as _,super::ahci::bdf(),"SATA AHCI")));
     if let Some((dev,parent,driver)) = dev {
-        use vibe_abi::hardware as hw;
+        use yarixos_abi::hardware as hw;
         let mut disk=hw::Device{category:hw::DISK,first:dev.block_size() as u32,second:dev.read_only() as u32,blocks:dev.num_blocks(),..hw::Device::EMPTY};
         disk.name[..driver.len()].copy_from_slice(driver.as_bytes());
         let mut node=hw::Node::new(disk,0,hw::BUS_PCI,hw::BOUND,driver);
         if let Some(bdf)=parent {node.parent=((hw::PCI as u64)<<32)|bdf as u64;}
         let _=DEVICE.set(node);
+        let _ = PARTITIONS.set(crate::storage_inventory::partitions(&*dev, 0));
         crate::warn!("data disk: {} sectors", dev.num_blocks());
         let options = MountOptions {clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default()};
-        match Fs::mount(dev, options) {
+        let dev: &'static dyn BlockDevice = alloc::boxed::Box::leak(dev);
+        // SAFETY: boot owns this slot until userspace starts.
+        unsafe { *RAW.0.get() = Some(dev); }
+        match Fs::mount(alloc::boxed::Box::new(dev) as alloc::boxed::Box<dyn BlockDevice>, options) {
             Ok(fs) => {
                 // SAFETY: one-time installation before init starts.
                 unsafe {
                     *VOLUME.0.get() = Some(fs);
                 }
                 crate::bootlog::append(b"Mounted /data\n");
-                crate::warn!("mounted vibe-fs at /data");
+                crate::warn!("mounted yarix-fs at /data");
             }
             Err(e) => crate::warn!("data disk: /data not mounted: {e}"),
         }
     }
 }
 fn errno(e: Error) -> i64 {
-    use vibe_abi::err::*;
+    use yarixos_abi::err::*;
     match e {
         Error::NotFound => NOT_FOUND,
         Error::Exists => ALREADY_EXISTS,
@@ -165,7 +196,7 @@ fn errno(e: Error) -> i64 {
     }
 }
 pub fn path(raw: &[u8]) -> Result<Option<String>, i64> {
-    let path = core::str::from_utf8(raw).map_err(|_| vibe_abi::err::INVALID)?;
+    let path = core::str::from_utf8(raw).map_err(|_| yarixos_abi::err::INVALID)?;
     let mut parts = Vec::new();
     for name in path.split('/') {
         match name {
@@ -180,16 +211,16 @@ pub fn path(raw: &[u8]) -> Result<Option<String>, i64> {
         return Ok(None);
     }
     if parts.get(1) == Some(&".secrets") {
-        return Err(vibe_abi::err::ACCESS);
+        return Err(yarixos_abi::err::ACCESS);
     }
     Ok(Some(alloc::format!("/{}", parts[1..].join("/"))))
 }
 fn with<T>(
-    f: impl FnOnce(&mut Fs<alloc::boxed::Box<dyn BlockDevice>>) -> vibe_fs::Result<T>,
+    f: impl FnOnce(&mut Fs<alloc::boxed::Box<dyn BlockDevice>>) -> yarix_fs::Result<T>,
 ) -> Result<T, i64> {
     // SAFETY: no reentrancy; IRQ handlers do not access the mounted FS.
     let volume = unsafe { &mut *VOLUME.0.get() };
-    f(volume.as_mut().ok_or(vibe_abi::err::NOT_FOUND)?).map_err(errno)
+    f(volume.as_mut().ok_or(yarixos_abi::err::NOT_FOUND)?).map_err(errno)
 }
 pub fn sync() -> Result<(), i64> {
     with(|fs| fs.sync())
@@ -200,15 +231,15 @@ pub fn lookup(path: &str) -> Result<u64, i64> {
 /// Reconstruct the directory path at lookup time so rename does not stale a dirfd.
 pub fn directory_path(mut ino: u64) -> Result<String, i64> {
     with(|fs| {
-        if fs.stat(ino)?.kind != vibe_fs::Kind::Dir { return Err(vibe_fs::Error::NotDir); }
+        if fs.stat(ino)?.kind != yarix_fs::Kind::Dir { return Err(yarix_fs::Error::NotDir); }
         let mut parts = Vec::new();
         let mut bytes = 0;
-        while ino != vibe_fs::ROOT_INO {
+        while ino != yarix_fs::ROOT_INO {
             let parent = fs.stat(ino)?.parent;
             let entry = fs.read_dir(parent)?.into_iter().find(|e| e.ino == ino)
-                .ok_or(vibe_fs::Error::NotFound)?;
+                .ok_or(yarix_fs::Error::NotFound)?;
             bytes += entry.name().len() + 1;
-            if bytes > 4096 { return Err(vibe_fs::Error::Invalid); }
+            if bytes > 4096 { return Err(yarix_fs::Error::Invalid); }
             parts.push(String::from(entry.name()));
             ino = parent;
         }
@@ -216,7 +247,7 @@ pub fn directory_path(mut ino: u64) -> Result<String, i64> {
         Ok(alloc::format!("/data/{}", parts.join("/")))
     })
 }
-pub struct OpenFile { pub ino: u64, writable: bool }
+pub struct OpenFile { pub ino: u64, pub path: String, writable: bool }
 
 impl Drop for OpenFile {
     fn drop(&mut self) {
@@ -233,7 +264,7 @@ pub fn open(path: &str, flags: u32) -> Result<OpenFile, i64> {
     open_mode(path, flags, 0o644)
 }
 pub fn open_mode(path: &str, flags: u32, mode: u16) -> Result<OpenFile, i64> {
-    use vibe_abi::fs as abi;
+    use yarixos_abi::fs as abi;
     with(|fs| {
         let ino = match fs.resolve(path) {
             Ok(i) => {
@@ -244,11 +275,11 @@ pub fn open_mode(path: &str, flags: u32, mode: u16) -> Result<OpenFile, i64> {
             }
             Err(Error::NotFound) if flags & abi::CREATE != 0 => {
                 let (p, n) = fs.resolve_parent(path)?;
-                fs.create_mode(p, n, vibe_fs::Kind::File, mode)?
+                fs.create_mode(p, n, yarix_fs::Kind::File, mode)?
             }
             Err(e) => return Err(e),
         };
-        if flags & abi::DIRECTORY != 0 && fs.stat(ino)?.kind != vibe_fs::Kind::Dir {
+        if flags & abi::DIRECTORY != 0 && fs.stat(ino)?.kind != yarix_fs::Kind::Dir {
             return Err(Error::NotDir);
         }
         if flags & abi::TRUNC != 0 {
@@ -258,14 +289,14 @@ pub fn open_mode(path: &str, flags: u32, mode: u16) -> Result<OpenFile, i64> {
             fs.truncate(ino, 0)?;
         }
         fs.open(ino)?;
-        Ok(OpenFile { ino, writable: flags & abi::WRITE != 0 })
+        Ok(OpenFile { ino, path: String::from(path), writable: flags & abi::WRITE != 0 })
     })
 }
-pub fn stat(ino: u64) -> Result<vibe_abi::Stat, i64> {
+pub fn stat(ino: u64) -> Result<yarixos_abi::Stat, i64> {
     with(|fs| {
         let s = fs.stat(ino)?;
-        let dir = s.kind == vibe_fs::Kind::Dir;
-        Ok(vibe_abi::Stat {
+        let dir = s.kind == yarix_fs::Kind::Dir;
+        Ok(yarixos_abi::Stat {
             ino,
             size: if dir { s.entries } else { s.size },
             alloc_bytes: s.blocks * 4096,
@@ -294,21 +325,21 @@ pub fn mkdir(path: &str) -> Result<(), i64> {
 pub fn mkdir_mode(path: &str, mode: u16) -> Result<(), i64> {
     with(|fs| {
         let (p, n) = fs.resolve_parent(path)?;
-        fs.create_mode(p, n, vibe_fs::Kind::Dir, mode)?;
+        fs.create_mode(p, n, yarix_fs::Kind::Dir, mode)?;
         fs.sync()
     })
 }
-pub fn entries(ino: u64) -> Result<Vec<vibe_abi::DirEntry>, i64> {
+pub fn entries(ino: u64) -> Result<Vec<yarixos_abi::DirEntry>, i64> {
     with(|fs| {
         let mut out = Vec::new();
         for e in fs.read_dir(ino)? {
-            if ino == vibe_fs::ROOT_INO && e.name() == ".secrets" {
+            if ino == yarix_fs::ROOT_INO && e.name() == ".secrets" {
                 continue;
             }
-            let mut d = vibe_abi::DirEntry::empty();
+            let mut d = yarixos_abi::DirEntry::empty();
             d.name[..e.name().len()].copy_from_slice(e.name().as_bytes());
             d.name_len = e.name().len() as _;
-            d.kind = if e.kind == vibe_fs::Kind::Dir { 2 } else { 1 };
+            d.kind = if e.kind == yarix_fs::Kind::Dir { 2 } else { 1 };
             d.size = fs.stat(e.ino)?.size;
             out.push(d);
         }
@@ -316,7 +347,7 @@ pub fn entries(ino: u64) -> Result<Vec<vibe_abi::DirEntry>, i64> {
     })
 }
 pub fn remove(path: &str, directory: bool) -> Result<(),i64> {
-    if path == "/" { return Err(vibe_abi::err::BUSY); }
+    if path == "/" { return Err(yarixos_abi::err::BUSY); }
     with(|fs| {
         let (parent, name) = fs.resolve_parent(path)?;
         if directory { fs.rmdir(parent, name)?; } else { fs.unlink(parent, name)?; }
@@ -327,4 +358,8 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
     with(|fs| {fs.rename_path(from,to)?; fs.sync()})
 }
 
-pub fn stats()->Result<vibe_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=vibe_abi::StatFs{fs_id:2,flags:if fs.is_read_only(){vibe_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..7].copy_from_slice(b"vibe-fs");Ok(st)})}
+pub fn stats()->Result<yarixos_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=yarixos_abi::StatFs{fs_id:2,flags:if fs.is_read_only(){yarixos_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..b"yarix-fs".len()].copy_from_slice(b"yarix-fs");Ok(st)})}
+
+pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
+    with(|fs| { fs.set_mode(ino,mode)?; fs.sync() })
+}

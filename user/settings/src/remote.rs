@@ -1,12 +1,12 @@
 //! The Remote Login page: the SSH server (`/bin/sshd`) on and off, its port, how to connect,
 //! the host key's fingerprint, and the keys allowed to log in.
 //!
-//! * **Files are the truth**: `/data/etc/sshd.conf` (rewritten by `vibe_ssh::conf::edit`:
+//! * **Files are the truth**: `/data/etc/sshd.conf` (rewritten by `yarixos_ssh::conf::edit`:
 //!   only `enabled`/`port` change, every other byte stays) and `/data/etc/ssh/authorized_keys`
-//!   (edited by `vibe_ssh::authorized`, the same line rule sshd applies). Both are written
+//!   (edited by `yarixos_ssh::authorized`, the same line rule sshd applies). Both are written
 //!   atomically (`fs::write_atomic`). The boot argument `sshd=` wins over the file and is
 //!   shown as such.
-//! * **Applied at once, through init** (`vibe_rt::initctl`): the launcher gives Settings a
+//! * **Applied at once, through init** (`yarixos_rt::initctl`): the launcher gives Settings a
 //!   write-only service-control capability (`apps.conf` flags it `services`). The page
 //!   connects at start, draws at once in a "checking" state, and treats a closed channel or
 //!   no snapshot within [`CONNECT_DEADLINE_MS`] (a timer in the event loop, never a blocking
@@ -35,16 +35,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_app::dialogs::{Dialogs, FileDialog, MessageBox};
-use vibe_app::{Context, SourceId};
-use vibe_crypto::zeroize::Zeroize;
-use vibe_rt::abi::signals;
-use vibe_rt::initctl::{self, Client, Phase, SshdState, reason};
-use vibe_rt::{Error, Handle, fs, net, println};
-use vibe_ssh::authorized::{self, AddError, Entry};
-use vibe_ssh::conf::{self, SshdConf};
-use vibe_ssh::keys::Skipped;
-use vibe_ui::*;
+use yarixos_app::dialogs::{Dialogs, FileDialog, MessageBox};
+use yarixos_app::{Context, SourceId};
+use yarixos_crypto::zeroize::Zeroize;
+use yarixos_rt::abi::signals;
+use yarixos_rt::initctl::{self, Client, Phase, SshdState, reason};
+use yarixos_rt::{Error, Handle, fs, net, println};
+use yarixos_ssh::authorized::{self, AddError, Entry};
+use yarixos_ssh::conf::{self, SshdConf};
+use yarixos_ssh::keys::Skipped;
+use yarixos_ui::*;
 
 use crate::Msg;
 use crate::pages::page;
@@ -934,7 +934,7 @@ impl RemotePage {
                         format!(
                             "{} cannot be written ({}).",
                             conf::PATH,
-                            vibe_app::dialogs::describe(e)
+                            yarixos_app::dialogs::describe(e)
                         )
                     }
                 })
@@ -1070,15 +1070,15 @@ impl RemotePage {
             .and_then(|s| s.host_key);
         self.host_live = reported.is_some();
         let fp = match reported {
-            Some(k) => Some(vibe_ssh::keys::fingerprint(&k)),
+            Some(k) => Some(yarixos_ssh::keys::fingerprint(&k)),
             None => read_capped(HOST_KEY_PUB, 4096)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
                 .and_then(|t| {
                     let l = t.lines().next().map(str::trim).unwrap_or("");
-                    vibe_ssh::keys::parse_public_line(l).ok()
+                    yarixos_ssh::keys::parse_public_line(l).ok()
                 })
-                .map(|k| vibe_ssh::keys::fingerprint(&k)),
+                .map(|k| yarixos_ssh::keys::fingerprint(&k)),
         };
         let text = match &fp {
             Some(f) => f.as_str(),
@@ -1134,7 +1134,7 @@ impl RemotePage {
         };
         let added = authorized::add(file, input).and_then(|out| {
             let (key, _) = authorized::check_new(input)?;
-            Ok((out, vibe_ssh::keys::fingerprint(&key)))
+            Ok((out, yarixos_ssh::keys::fingerprint(&key)))
         });
         let private = private_text || added == Err(AddError::PrivateKey);
         let ok = match added {
@@ -1179,7 +1179,7 @@ impl RemotePage {
                 self.result(ui, None, Some("This file is too large to be a public key."))
             }
             Err(e) => {
-                let t = format!("Cannot read it ({}).", vibe_app::dialogs::describe(e));
+                let t = format!("Cannot read it ({}).", yarixos_app::dialogs::describe(e));
                 self.result(ui, None, Some(&t));
             }
         }
@@ -1300,7 +1300,7 @@ fn read_conf() -> ConfFile {
     match read_capped(conf::PATH, conf::MAX_LEN) {
         Err(Error::NOT_FOUND) => ConfFile::Missing,
         Err(Error::TOO_BIG) => ConfFile::Bad(String::from("larger than 4 KiB")),
-        Err(e) => ConfFile::Bad(String::from(vibe_app::dialogs::describe(e))),
+        Err(e) => ConfFile::Bad(String::from(yarixos_app::dialogs::describe(e))),
         Ok(b) => match String::from_utf8(b) {
             Err(_) => ConfFile::Bad(String::from("not text (UTF-8)")),
             Ok(t) => match SshdConf::from_file(&t) {

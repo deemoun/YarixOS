@@ -1,0 +1,17 @@
+[package]
+name = "appctl"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "appctl"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+yarixos-archive = { workspace = true }
+lzma-rust2 = {version="0.25",default-features=false,features=["xz"]}
+yarixos-app.workspace=true
+yarixos-flate.workspace=true
+yarix-sdk.workspace = true

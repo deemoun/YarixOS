@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use vibe_abi::{obj, signals};
+use yarixos_abi::{obj, signals};
 
 use crate::channel::Channel;
 use crate::error::{Error, Result};
@@ -204,11 +204,16 @@ impl Stream {
 
     /// Non-blocking read: `SHOULD_WAIT` if nothing is available.
     pub fn try_read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        self.try_read_handles(buf, &mut Vec::new())
+    }
+
+    /// Deliver transferred handles only with the first bytes of a channel message.
+    pub fn try_read_handles(&mut self, buf: &mut [u8], handles: &mut Vec<Handle>) -> Result<usize> {
+        if buf.is_empty() { return Ok(0) }
         if self.kind == obj::CHANNEL {
             if self.pos >= self.pending.len() {
                 let ch = ChannelRef(&self.h);
-                let mut handles = Vec::new();
-                match ch.read(&mut self.pending, &mut handles) {
+                match ch.read(&mut self.pending, handles) {
                     Ok(()) => self.pos = 0,
                     Err(Error::PEER_CLOSED) => return Ok(0),
                     Err(e) => return Err(e),
@@ -224,7 +229,7 @@ impl Stream {
 
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
         if self.kind == obj::CHANNEL {
-            for chunk in data.chunks(vibe_abi::limits::MSG_BYTES_MAX) {
+            for chunk in data.chunks(yarixos_abi::limits::MSG_BYTES_MAX) {
                 loop {
                     match sys::channel_write(self.h.raw(), chunk, &[]) {
                         Err(Error::SHOULD_WAIT) => {

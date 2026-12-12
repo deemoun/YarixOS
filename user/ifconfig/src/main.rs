@@ -13,12 +13,12 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::abi::obj;
-use vibe_rt::cli::Io;
-use vibe_rt::net::{self, Ipv4Addr};
-use vibe_rt::process;
+use yarixos_rt::abi::obj;
+use yarixos_rt::cli::Io;
+use yarixos_rt::net::{self, Ipv4Addr};
+use yarixos_rt::process;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 struct Bytes(u64);
 
@@ -78,7 +78,7 @@ fn show(io: &mut Io) -> i32 {
             }
         }
         if i.link_up {
-            let addr = core::net::Ipv6Addr::from(vibe_rt::abi::net::link_local(i.mac));
+            let addr = core::net::Ipv6Addr::from(yarixos_rt::abi::net::link_local(i.mac));
             let _ = writeln!(o, "        inet6 {addr}%eth0/64  scope link");
         }
         if let Some(addr) = i.addr6 {
@@ -213,7 +213,7 @@ fn main() -> i32 {
                 return 2;
             };
             let deadline =
-                vibe_rt::time::Instant::after(vibe_rt::time::Duration::from_secs(seconds.into()));
+                yarixos_rt::time::Instant::after(yarixos_rt::time::Duration::from_secs(seconds.into()));
             match net::Watch::new().and_then(|w| w.wait_ipv6(Some(deadline))) {
                 Ok(_) => 0,
                 Err(e) => {

@@ -1,6 +1,6 @@
 //! Buffered byte input for eawk's record reader.
 use alloc::{vec, vec::Vec};
-use vibe_rt::{
+use yarixos_rt::{
     Error, Result,
     io::{Read, Stream},
     process,

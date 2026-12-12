@@ -4,7 +4,7 @@
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
-use vibe_abi::{STARTUP_MAGIC, StartupInfo};
+use yarixos_abi::{STARTUP_MAGIC, StartupInfo};
 
 use crate::handle::Handle;
 use crate::process;
@@ -19,7 +19,7 @@ unsafe extern "Rust" {
 }
 
 /// ELF entry point: the kernel jumps here with `x0` = startup block (see
-/// `vibe_abi::StartupInfo`) and a 16-byte aligned stack.
+/// `yarixos_abi::StartupInfo`) and a 16-byte aligned stack.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start(info: *mut StartupInfo) -> ! {
     // SAFETY: the kernel passes a valid, initialised startup block at the top of our stack;
@@ -97,7 +97,7 @@ pub fn take_startup_handle(index: usize) -> Option<Handle> {
     Some(unsafe { Handle::from_raw(raw) })
 }
 
-/// Object type (`vibe_abi::obj::*`) of startup handle `index` if it has not been taken yet,
+/// Object type (`yarixos_abi::obj::*`) of startup handle `index` if it has not been taken yet,
 /// without taking it (to find optional handles by type, e.g. [`crate::tty::Control`]).
 pub fn startup_handle_type(index: usize) -> Option<u32> {
     let s = startup()?;
@@ -108,7 +108,7 @@ pub fn startup_handle_type(index: usize) -> Option<u32> {
     }
     // SAFETY: the kernel wrote `handle_count` u32 values at `handles`.
     let raw = unsafe { (s.handles as *const u32).add(index).read() };
-    crate::handle::object_info::<vibe_abi::HandleInfo>(raw, vibe_abi::info::HANDLE)
+    crate::handle::object_info::<yarixos_abi::HandleInfo>(raw, yarixos_abi::info::HANDLE)
         .ok()
         .map(|i| i.obj_type)
 }
@@ -123,13 +123,13 @@ pub fn startup_handle_rights(index: usize) -> Option<u32> {
     }
     // SAFETY: the kernel wrote `handle_count` u32 values at `handles`.
     let raw = unsafe { (s.handles as *const u32).add(index).read() };
-    crate::handle::object_info::<vibe_abi::HandleInfo>(raw, vibe_abi::info::HANDLE)
+    crate::handle::object_info::<yarixos_abi::HandleInfo>(raw, yarixos_abi::info::HANDLE)
         .ok()
         .map(|i| i.rights)
 }
 
 /// Takes the first not-yet-taken startup handle whose object type is `obj_type`
-/// (`vibe_abi::obj::*`). Handy when a parent passes optional handles (init receives the root
+/// (`yarixos_abi::obj::*`). Handy when a parent passes optional handles (init receives the root
 /// resource, the console, and later the display and input queues).
 pub fn take_startup_handle_of_type(obj_type: u32) -> Option<Handle> {
     let s = startup()?;
@@ -139,8 +139,8 @@ pub fn take_startup_handle_of_type(obj_type: u32) -> Option<Handle> {
         }
         // SAFETY: the kernel wrote `handle_count` u32 values at `handles`.
         let raw = unsafe { (s.handles as *const u32).add(i).read() };
-        let info: Option<vibe_abi::HandleInfo> =
-            crate::handle::object_info(raw, vibe_abi::info::HANDLE).ok();
+        let info: Option<yarixos_abi::HandleInfo> =
+            crate::handle::object_info(raw, yarixos_abi::info::HANDLE).ok();
         if info.is_some_and(|i| i.obj_type == obj_type)
             && let Some(h) = take_startup_handle(i)
         {
@@ -150,7 +150,7 @@ pub fn take_startup_handle_of_type(obj_type: u32) -> Option<Handle> {
     None
 }
 
-// Only on the real target: host builds (unit tests of crates that depend on vibe-rt) use std's.
+// Only on the real target: host builds (unit tests of crates that depend on yarixos-rt) use std's.
 #[cfg(any(target_os = "none", yarix_freestanding))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
@@ -171,7 +171,7 @@ fn panic(info: &PanicInfo) -> ! {
     }
     let _ = core::fmt::write(&mut w, format_args!("{}\n", info.message()));
     w.flush();
-    process::exit(vibe_abi::EXIT_PANIC)
+    process::exit(yarixos_abi::EXIT_PANIC)
 }
 
 /// What `main` may return.
@@ -207,8 +207,8 @@ impl<E: core::fmt::Debug> Termination for Result<(), E> {
 /// ```ignore
 /// #![no_std]
 /// #![no_main]
-/// vibe_rt::entry!(main);
-/// fn main() { vibe_rt::println!("hello"); }
+/// yarixos_rt::entry!(main);
+/// fn main() { yarixos_rt::println!("hello"); }
 /// ```
 #[macro_export]
 macro_rules! entry {
@@ -224,7 +224,7 @@ macro_rules! entry {
 #[cfg(all(feature = "c-sdk", target_os = "none"))]
 pub(crate) fn install_errno(cell: *mut i32) {
     #[cfg(target_arch="x86_64")]
-    crate::sys::syscall(vibe_abi::sys::THREAD_LOCAL_PTR,[cell as u64,0,0,0,0,0]);
+    crate::sys::syscall(yarixos_abi::sys::THREAD_LOCAL_PTR,[cell as u64,0,0,0,0,0]);
     // SAFETY: TPIDR_EL0 is userspace-owned and context-switched by the kernel.
     #[cfg(target_arch = "aarch64")]
     unsafe {

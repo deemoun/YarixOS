@@ -1,9 +1,9 @@
 #![no_std]
 #![no_main]
 use core::fmt::Write;
-use vibe_rt::{cli::Io, env, process};
+use yarixos_rt::{cli::Io, env, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let mut io = Io::take();

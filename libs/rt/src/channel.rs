@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_abi::{ReadResult, limits, signals};
+use yarixos_abi::{ReadResult, limits, signals};
 
 use crate::error::{Error, Result};
 use crate::handle::{AsHandle, Handle};
@@ -30,7 +30,7 @@ impl Channel {
 
     pub(crate) fn stream_pair(terminal: bool) -> Result<(Channel, Channel)> {
         let flags = if terminal {
-            vibe_abi::CHANNEL_TERMINAL
+            yarixos_abi::CHANNEL_TERMINAL
         } else {
             0
         };

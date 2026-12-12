@@ -7,11 +7,11 @@ use alloc::{
     vec::Vec,
 };
 use core::time::Duration;
-use vibe_http::{
+use yarixos_http::{
     http::{self, Options, Request},
     url::Url,
 };
-use vibe_rt::{env, fs, time::Instant, tls::HttpsConnector};
+use yarixos_rt::{env, fs, time::Instant, tls::HttpsConnector};
 pub const LIMIT: usize = 1 << 20;
 type Result<T> = core::result::Result<T, String>;
 pub struct Document {

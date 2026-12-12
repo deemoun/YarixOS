@@ -3,8 +3,8 @@
 extern crate alloc;
 
 use alloc::{format, string::String};
-use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog};
-use vibe_rt::process::Command;
+use yarixos_app::dialogs::{DialogMsg, Dialogs, FileDialog};
+use yarixos_rt::process::Command;
 use yarix_sdk::prelude::*;
 
 yarix_sdk::entry!(main);
@@ -72,7 +72,7 @@ impl App for Player {
 }
 
 fn main() -> i32 {
-    if let Some(path) = vibe_rt::process::args().nth(1) {
+    if let Some(path) = yarixos_rt::process::args().nth(1) {
         return if Command::new("/bin/player").arg(path).spawn().is_ok() {
             0
         } else {

@@ -1,7 +1,7 @@
 [package]
-name = "vibe-html"
+name = "yarixos-html"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-http = { workspace = true }
+yarixos-http = { workspace = true }

@@ -1,9 +1,9 @@
 #![no_std]
 #![no_main]
 use core::fmt::Write;
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 fn main() -> i32 {
-    let mut io = vibe_rt::cli::Io::take();
+    let mut io = yarixos_rt::cli::Io::take();
     let _ = writeln!(
         io.out,
         "module-version {}",

@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use core::mem::{MaybeUninit, size_of};
 
-use vibe_abi::{ProcInfo, SysInfo, ThreadInfo, info};
+use yarixos_abi::{ProcInfo, SysInfo, ThreadInfo, info};
 
 use crate::error::Result;
 use crate::handle::{AsHandle, Handle};
@@ -36,10 +36,10 @@ fn list<T: Copy>(topic: u32, empty: T) -> Result<Vec<T>> {
 }
 
 /// Registered hardware at the time of the call; no device handles or raw MMIO access.
-pub fn hardware_nodes()->Result<Vec<vibe_abi::hardware::Node>> {list(info::HARDWARE_NODES,vibe_abi::hardware::Node::EMPTY)}
+pub fn hardware_nodes()->Result<Vec<yarixos_abi::hardware::Node>> {list(info::HARDWARE_NODES,yarixos_abi::hardware::Node::EMPTY)}
 
-pub fn hardware() -> Result<Vec<vibe_abi::hardware::Device>> {
-    list(info::HARDWARE, vibe_abi::hardware::Device::EMPTY)
+pub fn hardware() -> Result<Vec<yarixos_abi::hardware::Device>> {
+    list(info::HARDWARE, yarixos_abi::hardware::Device::EMPTY)
 }
 
 pub fn processes() -> Result<Vec<ProcInfo>> {
@@ -103,7 +103,7 @@ pub fn poweroff(resource: &Handle, reboot: bool) -> Result<()> {
     sys::sys_poweroff(resource.raw(), reboot as u32).map(|_| ())
 }
 
-/// A one-shot timer object: wait for `vibe_abi::signals::SIGNALED`.
+/// A one-shot timer object: wait for `yarixos_abi::signals::SIGNALED`.
 #[derive(Debug)]
 pub struct Timer(Handle);
 
@@ -115,7 +115,7 @@ impl Timer {
 
     /// Arms the timer (clears `SIGNALED`); `None` disarms.
     pub fn set(&self, deadline: Option<Instant>) -> Result<()> {
-        let d = deadline.map_or(vibe_abi::DEADLINE_INFINITE, |d| d.as_nanos());
+        let d = deadline.map_or(yarixos_abi::DEADLINE_INFINITE, |d| d.as_nanos());
         sys::timer_set(self.0.raw(), d).map(|_| ())
     }
 }

@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512, before_boot=None, backup_disk=None):
     if arch == "aarch64":
         image = root / "target/vibeos/release"
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
@@ -42,7 +42,7 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
                 "-device", "virtio-blk-pci,drive=data,disable-legacy=on"]
     with tempfile.TemporaryDirectory() as tmp:
         disk = Path(tmp) / "data.img"
-        subprocess.run([root / "target/debug/examples/vibefs", "mkfs", disk, "--size", "160M"], check=True)
+        subprocess.run([root / "target/debug/examples/yarix-fs", "mkfs", disk, "--size", "160M"], check=True)
         if seed:
             seed(disk)
         if arch == "x86_64" and not bios:
@@ -63,6 +63,13 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
             device = "virtio-sound-pci" if arch == "aarch64" else "AC97"
             args.extend(["-audiodev", f"wav,id=sound,path={audio},out.frequency=48000",
                          "-device", f"{device},audiodev=sound"])
+        if backup_disk is not None:
+            args.extend(["-drive", f"if=none,id=backupdisk,format=raw,readonly=on,file={backup_disk}"])
+            if arch == "aarch64":
+                args.extend(["-device","virtio-blk-device,drive=backupdisk"])
+            else:
+                args.extend(["-device","piix3-usb-uhci,id=backupusb","-device",
+                             "usb-storage,drive=backupdisk,bus=backupusb.0,port=1"])
         monitor, peer = socket.socketpair()
         with monitor, peer, subprocess.Popen(args + [
                 "-m", str(memory), "-display", "none", "-nic", "none", "-serial", "stdio",
@@ -70,6 +77,8 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
                 "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(),),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
             try:
+                if before_boot:
+                    before_boot(guest, monitor, Path(tmp))
                 wait_for(guest, b"$ ", b"first frame on screen")
                 yield guest, monitor, Path(tmp)
             finally:

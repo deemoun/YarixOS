@@ -5,7 +5,7 @@ use core::{
     cell::RefCell,
     sync::atomic::{AtomicU32, Ordering},
 };
-use vibe_abi::{DirEntry, Stat, err as Error, fs as abi};
+use yarixos_abi::{DirEntry, Stat, err as Error, fs as abi};
 type KResult<T> = Result<T, i64>;
 const VERSION: u8 = 100;
 const MSIZE: usize = 8192;
@@ -210,7 +210,7 @@ impl Node for Entry {
     }
     fn lookup(&self, name: &str) -> KResult<Arc<dyn Node>> {
         if name.is_empty()
-            || name.len() > vibe_abi::limits::NAME_MAX
+            || name.len() > yarixos_abi::limits::NAME_MAX
             || name.contains('/')
             || matches!(name, "." | "..")
         {
@@ -253,7 +253,7 @@ impl Node for Entry {
                 let Ok(name) = core::str::from_utf8(r.string()?) else {
                     continue;
                 };
-                if matches!(name, "." | "..") || name.len() > vibe_abi::limits::NAME_MAX {
+                if matches!(name, "." | "..") || name.len() > yarixos_abi::limits::NAME_MAX {
                     continue;
                 }
                 let st = match self.lookup(name) {

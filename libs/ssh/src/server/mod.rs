@@ -36,8 +36,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use vibe_crypto::rand::CryptoRng;
-use vibe_crypto::x25519;
+use yarixos_crypto::rand::CryptoRng;
+use yarixos_crypto::x25519;
 
 pub use channel::{LOCAL_MAX_PACKET, LOCAL_WINDOW, MAX_COMMAND, Pty, Signal, WinSize};
 

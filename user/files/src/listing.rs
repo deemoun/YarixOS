@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 
-use vibe_ui::{Column, ListModel, Row, Tone};
+use yarixos_ui::{Column, ListModel, Row, Tone};
 
 use crate::fmt::{self, Clock};
 use crate::kinds::{self, FOLDER, OTHER};
@@ -25,7 +25,7 @@ pub struct Entry {
     pub mtime: u64,
     /// Index into [`kinds::TYPES`].
     pub ty: u8,
-    pub app_icon: Option<vibe_ui::Icon>,
+    pub app_icon: Option<yarixos_ui::Icon>,
     /// Size and date texts, made on first paint.
     cells: OnceCell<(Box<str>, Box<str>)>,
 }

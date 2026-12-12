@@ -45,6 +45,7 @@ pub(crate) fn bitmap_blocks(total: u64) -> u64 {
 
 // ---- superblock ------------------------------------------------------------------------------
 
+/// Persistent format signature shared with existing volumes.
 pub(crate) const SB_MAGIC: [u8; 8] = *b"VIBEFS\0\x01";
 pub(crate) const VERSION: u32 = 1;
 /// Feature bits this implementation understands. Unknown `incompat` bits refuse the mount,

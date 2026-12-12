@@ -17,7 +17,7 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt = { workspace = true }
+yarixos-rt = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(yarix_freestanding)'] }

@@ -6,14 +6,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_html::web::{self as hweb, Content};
-use vibe_html::{Kind, Mode, Options, Page, url as hurl};
-use vibe_rt::cli::{Io, Out};
-use vibe_rt::fs::File;
-use vibe_rt::io::Read;
-use vibe_rt::net::Ipv4Addr;
-use vibe_rt::process;
-use vibe_rt::time::Duration;
+use yarixos_html::web::{self as hweb, Content};
+use yarixos_html::{Kind, Mode, Options, Page, url as hurl};
+use yarixos_rt::cli::{Io, Out};
+use yarixos_rt::fs::File;
+use yarixos_rt::io::Read;
+use yarixos_rt::net::Ipv4Addr;
+use yarixos_rt::process;
+use yarixos_rt::time::Duration;
 use web::{Fetched, Outcome, Private, Request, Show, describe, fetch, size};
 
 const USAGE: &str = "usage: web [-r [--no-escape]] [--links] [--all] [--max N] [--offset N] [-i] [--base URL] \
@@ -210,7 +210,7 @@ fn print_page(out: &mut Out, p: &Page, o: &Opts, again: &str) {
 }
 
 /// Reads at most `max` bytes; `true` if there was more.
-fn read_bounded(r: &mut dyn Read, max: usize) -> vibe_rt::Result<(Vec<u8>, bool)> {
+fn read_bounded(r: &mut dyn Read, max: usize) -> yarixos_rt::Result<(Vec<u8>, bool)> {
     let mut v = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -292,7 +292,7 @@ fn local(io: &mut Io, o: &Opts, target: &str) -> i32 {
     } else {
         Kind::Text
     };
-    let p = vibe_html::extract(kind, &data, opts, None);
+    let p = yarixos_html::extract(kind, &data, opts, None);
     print_page(&mut io.out, &p, o, target);
     if cut {
         let _ = writeln!(io.out, "[web: the input was cut at {}]", size(max as u64));
@@ -320,7 +320,7 @@ pub fn main() -> i32 {
         let _ = io.err().write_str(USAGE);
         return 2;
     };
-    if target == "-" || (!target.contains("://") && vibe_rt::fs::exists(&target)) {
+    if target == "-" || (!target.contains("://") && yarixos_rt::fs::exists(&target)) {
         return local(&mut io, &o, &target);
     }
     macro_rules! fail {

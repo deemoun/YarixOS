@@ -1,9 +1,9 @@
-//! # vibe-app — writing a vibeOS GUI app
+//! # yarixos-app — writing a vibeOS GUI app
 //!
 //! The glue between a program and the desktop: it connects to the compositor, creates the
-//! window and its shared pixel buffer, translates the compositor protocol ([`vibe_proto`])
-//! to toolkit events ([`vibe_ui`]) and back, and runs a single-threaded event loop that
-//! sleeps until something happens. An app is a `vibe_ui::App` plus one call to [`run`].
+//! window and its shared pixel buffer, translates the compositor protocol ([`yarixos_proto`])
+//! to toolkit events ([`yarixos_ui`]) and back, and runs a single-threaded event loop that
+//! sleeps until something happens. An app is a `yarixos_ui::App` plus one call to [`run`].
 //!
 //! ## Recipe
 //!
@@ -20,9 +20,9 @@
 //!    bench = false
 //!
 //!    [dependencies]
-//!    vibe-rt = { workspace = true }
-//!    vibe-ui = { workspace = true }
-//!    vibe-app = { workspace = true }
+//!    yarixos-rt = { workspace = true }
+//!    yarixos-ui = { workspace = true }
+//!    yarixos-app = { workspace = true }
 //!    ```
 //! 2. `user/hello/src/main.rs` — a complete app (a counter with a clock that ticks every
 //!    second through an extra event source):
@@ -31,10 +31,10 @@
 //!    #![no_main]
 //!    extern crate alloc;
 //!    use alloc::format;
-//!    use vibe_app::{Context, WindowOptions};
-//!    use vibe_ui::*;
+//!    use yarixos_app::{Context, WindowOptions};
+//!    use yarixos_ui::*;
 //!
-//!    vibe_rt::entry!(main);
+//!    yarixos_rt::entry!(main);
 //!
 //!    #[derive(Clone)]
 //!    enum Msg { Add, Second, Quit }
@@ -70,7 +70,7 @@
 //!                    ui.set_text(self.label, &format!("Clicked {} times", self.count));
 //!                }
 //!                Msg::Second => {
-//!                    let s = vibe_rt::time::Instant::now().as_nanos() / 1_000_000_000;
+//!                    let s = yarixos_rt::time::Instant::now().as_nanos() / 1_000_000_000;
 //!                    ui.set_text(self.clock, &format!("up {s} s"));
 //!                }
 //!                Msg::Quit => self.cx.quit(0),
@@ -79,7 +79,7 @@
 //!    }
 //!
 //!    fn main() -> i32 {
-//!        vibe_app::run(WindowOptions::new("Hello", 360, 180).app("Hello", Icon::Star), Hello::new)
+//!        yarixos_app::run(WindowOptions::new("Hello", 360, 180).app("Hello", Icon::Star), Hello::new)
 //!    }
 //!    ```
 //! 3. Add one line to `assets/etc/apps.conf` (`Hello, star, /bin/hello`) so the launcher
@@ -87,7 +87,7 @@
 //!
 //! Every crate under `user/` is built and installed as `/bin/<name>`; files under `assets/`
 //! are packed into the system image at the same path. Icon names for `apps.conf` are
-//! [`vibe_ui::Icon::name`] (`folder`, `file`, `file-text`, `image`, `terminal`, `settings`,
+//! [`yarixos_ui::Icon::name`] (`folder`, `file`, `file-text`, `image`, `terminal`, `settings`,
 //! `search`, `info`, `warning`, `cpu`, `memory`, `clock`, `power`, `wifi`, `network`, `volume`, `grid`,
 //! `edit`, `copy`, `star`, `sun`, `moon`, `download`, `upload`, `lock`, `user`, `eye`,
 //! `calculator`, `note`, `home`, `trash`, `refresh`, `play`, ...).
@@ -147,7 +147,7 @@
 //!
 //! [`run`] learns the desktop's UI scale before it creates the window and follows changes
 //! live. Window sizes in [`WindowOptions`] (initial, min, max) are **logical units**, like
-//! every size given to the `vibe_ui` builder (`width`, `padding`, `spacing`, icon sizes,
+//! every size given to the `yarixos_ui` builder (`width`, `padding`, `spacing`, icon sizes,
 //! columns): the toolkit and `run` multiply them by the scale, so an app written for 100 %
 //! needs no change. What stays physical: the window and canvas sizes the app is told
 //! (`ui.size()`, `CanvasEvent::Resized`), pointer positions and anything the app measures
@@ -200,23 +200,24 @@ mod context;
 pub mod convert;
 pub mod dialogs;
 pub mod format;
+pub mod storage;
 mod run;
 mod automation;
 
 pub use conn::{Connection, Window, WindowOptions};
 pub use context::{Context, MAX_WATCHES, SourceId};
 pub use run::{EXIT_DISCONNECTED, run};
-pub use vibe_proto::{Event, Request, Resolution, Setting, Settings, WindowKind, WindowStates};
+pub use yarixos_proto::{Event, Request, Resolution, Setting, Settings, WindowKind, WindowStates};
 
-use vibe_rt::sync::Once;
-use vibe_rt::{Error, Result};
-use vibe_ui::{Font, Fonts, Theme};
+use yarixos_rt::sync::Once;
+use yarixos_rt::{Error, Result};
+use yarixos_ui::{Font, Fonts, Theme};
 
 /// Maps and parses a font file once for the life of the process (zero-copy from the system
 /// image). For extra fonts beyond [`fonts`] (e.g. `/fonts/SourceCodePro-Bold.ttf`).
 pub fn load_font(path: &str) -> Result<&'static Font<'static>> {
-    let bytes = vibe_rt::fs::map_static(path)?;
-    vibe_ui::leak_font(bytes).ok_or(Error::DECODE)
+    let bytes = yarixos_rt::fs::map_static(path)?;
+    yarixos_ui::leak_font(bytes).ok_or(Error::DECODE)
 }
 
 static FONTS: Once<Option<Fonts>> = Once::new();
@@ -225,6 +226,9 @@ static FONTS: Once<Option<Fonts>> = Once::new();
 /// by every window of the process.
 pub fn fonts() -> Result<Fonts> {
     let f = FONTS.get_or_init(|| {
+        if let Ok(bytes) = yarixos_rt::fs::map_static("/keyboard/han16.bin") {
+            yarixos_gfx::han::install(bytes);
+        }
         Some(Fonts {
             ui: load_font("/fonts/Lato-Regular.ttf").ok()?,
             light: load_font("/fonts/Lato-Light.ttf").ok()?,
@@ -246,9 +250,9 @@ pub fn theme(fonts: Fonts, dark: bool) -> Theme {
 /// Default layout for newly opened Files windows.
 pub const FILES_LAYOUT_PATH: &str = "/data/AppSettings/com.yarixos.files/layout";
 pub fn files_dual_default() -> bool {
-    match vibe_rt::fs::read_to_string(FILES_LAYOUT_PATH) {
+    match yarixos_rt::fs::read_to_string(FILES_LAYOUT_PATH) {
         Ok(s) => s.trim() == "dual",
-        Err(vibe_rt::Error::NOT_FOUND) => vibe_rt::fs::read_to_string("/data/etc/files-layout")
+        Err(yarixos_rt::Error::NOT_FOUND) => yarixos_rt::fs::read_to_string("/data/etc/files-layout")
             .is_ok_and(|s| s.trim() == "dual"),
         Err(_) => false,
     }

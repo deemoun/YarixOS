@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use vibe_ui::*;
+use yarixos_ui::*;
 
 #[derive(Clone, Debug)]
 pub enum Msg {

@@ -17,9 +17,9 @@ test = false
 bench = false
 
 [dependencies]
-vibe-ui = { workspace = true }
-vibe-gfx = { workspace = true }
+yarixos-ui = { workspace = true }
+yarixos-gfx = { workspace = true }
 
 [target.'cfg(target_os = "none")'.dependencies]
-vibe-rt = { workspace = true }
-vibe-app = { workspace = true }
+yarixos-rt = { workspace = true }
+yarixos-app = { workspace = true }

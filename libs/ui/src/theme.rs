@@ -7,7 +7,7 @@
 
 use alloc::boxed::Box;
 
-use vibe_gfx::{Color, Font};
+use yarixos_gfx::{Color, Font};
 
 /// The fonts a theme draws with. Fonts are parsed once per process and live forever, hence
 /// `'static` (see [`leak_font`]).
@@ -360,8 +360,8 @@ impl Theme {
     }
 
     /// Draw the highlight and shadow edges of a classic control.
-    pub fn bevel(&self, canvas: &mut vibe_gfx::Canvas<'_>, r: vibe_gfx::Rect, pressed: bool) {
-        use vibe_gfx::Rect;
+    pub fn bevel(&self, canvas: &mut yarixos_gfx::Canvas<'_>, r: yarixos_gfx::Rect, pressed: bool) {
+        use yarixos_gfx::Rect;
         let n = self.line();
         let (hi, lo) = if pressed { (self.colors.border_strong, Color::WHITE) }
                        else { (Color::WHITE, self.colors.border_strong) };

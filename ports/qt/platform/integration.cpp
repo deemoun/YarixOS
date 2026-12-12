@@ -1,5 +1,9 @@
 #include <QGuiApplication>
 #include <QImage>
+#include <QMimeData>
+#include <QUrl>
+#include <qpa/qplatformclipboard.h>
+#include "../desktopmime.h"
 #include <QPainter>
 #include <QPalette>
 #include <QVariant>
@@ -91,6 +95,34 @@ Qt::KeyboardModifiers modifiers(unsigned bits) {
     return result;
 }
 
+class Clipboard final : public QPlatformClipboard {
+    std::unique_ptr<QMimeData> data;
+public:
+    YarixWindow *focused = nullptr;
+    QMimeData *mimeData(QClipboard::Mode mode) override {
+        return mode == QClipboard::Clipboard ? data.get() : nullptr;
+    }
+    void receive(const QByteArray &bytes,bool files) {
+        data = std::make_unique<QMimeData>();
+        DesktopMime::decode(*data,bytes,files);
+        emitChanged(QClipboard::Clipboard);
+    }
+    void setMimeData(QMimeData *value, QClipboard::Mode mode) override {
+        if (mode != QClipboard::Clipboard) { delete value; return; }
+        data.reset(value);
+        bool files;
+        const auto bytes = DesktopMime::encode(value,files);
+        if (focused && bytes.size() <= 4000)
+            yarix_window_copy(focused, bytes.constData(), bytes.size(),files);
+        emitChanged(mode);
+    }
+};
+
+Clipboard &desktopClipboard() {
+    static Clipboard clipboard;
+    return clipboard;
+}
+
 class Window final : public QPlatformWindow {
 public:
     explicit Window(QWindow *w) : QPlatformWindow(w) {}
@@ -168,6 +200,7 @@ private:
         notifier.reset();
         if (fd >= 0) ::close(fd);
         fd = -1;
+        if (desktopClipboard().focused == surface) desktopClipboard().focused = nullptr;
         yarix_window_close(surface);
         surface = nullptr;
         buttons = {};
@@ -206,7 +239,27 @@ private:
                 Events::handleExposeEvent(window(), QRect(QPoint(), rect.size()));
                 break;
             }
-            case YARIX_FOCUS: Events::handleFocusWindowChanged(e.a ? window() : nullptr); break;
+            case YARIX_FOCUS:
+                if (e.a) {
+                    desktopClipboard().focused = surface;
+                    yarix_window_request_clipboard(surface);
+                } else if (desktopClipboard().focused == surface) desktopClipboard().focused = nullptr;
+                Events::handleFocusWindowChanged(e.a ? window() : nullptr);
+                break;
+            case YARIX_FILES:
+            case YARIX_CLIPBOARD:
+                if (desktopClipboard().focused == surface)
+                    desktopClipboard().receive(QByteArray(yarix_window_payload(surface), e.a),e.kind == YARIX_FILES);
+                break;
+            case YARIX_DROP: {
+                QMimeData data;
+                data.setUrls({QUrl::fromLocalFile(QString::fromUtf8(yarix_window_payload(surface), e.a))});
+                QPoint point = window()->mapFromGlobal(QCursor::pos());
+                if (!QRect(QPoint(),window()->size()).contains(point)) point = QRect(QPoint(),window()->size()).center();
+                Events::handleDrag(window(), &data, point, Qt::CopyAction, Qt::LeftButton, Qt::NoModifier);
+                Events::handleDrop(window(), &data, point, Qt::CopyAction, Qt::NoButton, Qt::NoModifier);
+                break;
+            }
             case YARIX_CLOSE: Events::handleCloseEvent(window()); break;
             case YARIX_LEAVE: Events::handleLeaveEvent(window()); break;
             case YARIX_MOTION:
@@ -262,6 +315,10 @@ public:
 class Integration final : public QPlatformIntegration {
     Screen *screen = nullptr;
     mutable Fonts fonts;
+    mutable DesktopMime::FileDrag dragSource{[](const QByteArray &path) {
+        if (auto surface=desktopClipboard().focused) yarix_window_copy(surface,path.constData(),path.size(),2);
+    }};
+    QPlatformDrag *drag() const override { return &dragSource; }
 public:
     void initialize() override {
         int w, h;
@@ -271,6 +328,7 @@ public:
         Events::handleScreenAdded(screen, true);
     }
     ~Integration() override { if (screen) Events::handleScreenRemoved(screen); }
+    QPlatformClipboard *clipboard() const override { return &desktopClipboard(); }
     QPlatformFontDatabase *fontDatabase() const override { return &fonts; }
     QPlatformWindow *createPlatformWindow(QWindow *window) const override { return new Window(window); }
     QPlatformBackingStore *createPlatformBackingStore(QWindow *window) const override { return new BackingStore(window); }

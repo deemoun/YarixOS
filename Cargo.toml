@@ -9,28 +9,28 @@ edition = "2024"
 
 [workspace.dependencies]
 yarix-sdk = { path = "libs/sdk" }
-vibe-abi = { path = "libs/abi" }
-vibe-gfx = { path = "libs/gfx" }
-vibe-ui = { path = "libs/ui" }
-vibe-proto = { path = "libs/proto" }
-vibe-wm = { path = "libs/wm" }
-vibe-term = { path = "libs/term" }
-vibe-fs = { path = "libs/fs" }
-vibe-fdt = { path = "libs/fdt" }
-vibe-http = { path = "libs/http" }
-vibe-html = { path = "libs/html" }
-vibe-webclient = { path = "libs/webclient" }
-vibe-json = { path = "libs/json" }
-vibe-agent = { path = "libs/agent" }
-vibe-net = { path = "libs/net" }
-vibe-crypto = { path = "libs/crypto" }
-vibe-ssh = { path = "libs/ssh" }
-vibe-tls = { path = "libs/tls" }
-vibe-flate = { path = "libs/flate" }
-vibe-archive = { path = "libs/archive" }
-vibe-text = { path = "libs/text" }
-vibe-rt = { path = "libs/rt" }
-vibe-app = { path = "libs/app" }
+yarixos-abi = { path = "libs/abi" }
+yarixos-gfx = { path = "libs/gfx" }
+yarixos-ui = { path = "libs/ui" }
+yarixos-proto = { path = "libs/proto" }
+yarixos-wm = { path = "libs/wm" }
+yarixos-term = { path = "libs/term" }
+yarix-fs = { path = "libs/fs" }
+yarixos-fdt = { path = "libs/fdt" }
+yarixos-http = { path = "libs/http" }
+yarixos-html = { path = "libs/html" }
+yarixos-webclient = { path = "libs/webclient" }
+yarixos-json = { path = "libs/json" }
+yarixos-agent = { path = "libs/agent" }
+yarixos-net = { path = "libs/net" }
+yarixos-crypto = { path = "libs/crypto" }
+yarixos-ssh = { path = "libs/ssh" }
+yarixos-tls = { path = "libs/tls" }
+yarixos-flate = { path = "libs/flate" }
+yarixos-archive = { path = "libs/archive" }
+yarixos-text = { path = "libs/text" }
+yarixos-rt = { path = "libs/rt" }
+yarixos-app = { path = "libs/app" }
 
 [profile.dev]
 opt-level = 1
@@ -46,7 +46,7 @@ debug = "line-tables-only"
 # The web reader (HTML extraction, the fetch path) optimized for size: -76 KiB in /bin/agent,
 # -124 KiB in /bin/web, for extraction at ~130 MiB/s instead of ~165 MiB/s (a 4 MiB page in
 # 30 ms instead of 24).
-[profile.release.package.vibe-html]
+[profile.release.package.yarixos-html]
 opt-level = "s"
 
 [profile.release.package.web]

@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_abi::{CPU_ANY, ProcInfo, SpawnArgs, info, signals};
+use yarixos_abi::{CPU_ANY, ProcInfo, SpawnArgs, info, signals};
 
 use crate::error::Result;
 use crate::handle::{AsHandle, Handle, object_info};
@@ -16,7 +16,7 @@ pub use crate::start::{
 
 /// The most bytes arguments and environment may take in a [`Command`]: `limits::ARGS_MAX`
 /// less the room an error stream's declaration needs, kept whether or not there is one.
-pub const ARGS_ROOM: usize = vibe_abi::limits::ARGS_MAX - crate::env::DECL_ROOM;
+pub const ARGS_ROOM: usize = yarixos_abi::limits::ARGS_MAX - crate::env::DECL_ROOM;
 
 /// The error stream this process was started with ([`Command::stderr`]), if any: the
 /// startup handle its parent declared as such (never guessed from types or rights).
@@ -77,7 +77,7 @@ impl Process {
         sys::process_kill(self.0.raw()).map(|_| ())
     }
 
-    /// Opens the live process `pid` with `rights` (`vibe_abi::rights::SAME`: all process
+    /// Opens the live process `pid` with `rights` (`yarixos_abi::rights::SAME`: all process
     /// rights). `resource` must be a resource handle with `rights::OPEN_PROCESS`.
     pub fn open(resource: &Handle, pid: u64, rights: u32) -> Result<Process> {
         let h = sys::process_open(resource.raw(), pid, rights)?;
@@ -207,7 +207,7 @@ impl<'a> Command<'a> {
     /// Moves `h` into the child as its **error stream**: the startup handle after all the
     /// others (whenever this is called), its index declared in the startup blob
     /// ([`crate::env`]), where the child's [`take_stderr`] finds it. A child started without
-    /// one writes its messages with its output (`vibe_rt::cli`).
+    /// one writes its messages with its output (`yarixos_rt::cli`).
     pub fn stderr(mut self, h: Handle) -> Self {
         self.stderr = Some(h);
         self
@@ -261,7 +261,7 @@ impl<'a> Command<'a> {
         for (key, value) in self.declarations {
             crate::env::declare(&mut self.args, &key, value);
         }
-        if self.args.len() > vibe_abi::limits::ARGS_MAX {
+        if self.args.len() > yarixos_abi::limits::ARGS_MAX {
             return Err(crate::Error::TOO_BIG);
         }
         let raw: Vec<u32> = self.handles.iter().map(|h| h.raw()).collect();
@@ -275,7 +275,7 @@ impl<'a> Command<'a> {
             name: self.name.as_ptr() as u64,
             name_len: self.name.len() as u64,
             cpu: self.cpu,
-            flags: if self.linux { vibe_abi::SPAWN_LINUX } else { 0 },
+            flags: if self.linux { yarixos_abi::SPAWN_LINUX } else { 0 },
         };
         let r = sys::process_spawn(&a);
         if r.is_ok() {

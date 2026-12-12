@@ -1,9 +1,9 @@
 //! Fetching a web page to read it: the code path shared by `/bin/web` and the agent's `fetch`
 //! tool. The rules themselves (URLs, refused addresses, content types, the extraction, the
-//! frame) are the pure `vibe_html`; this is the I/O around them.
+//! frame) are the pure `yarixos_html`; this is the I/O around them.
 //!
 //! * **One GET, nothing personal.** `Accept-Encoding: gzip`, a fixed generic `User-Agent`
-//!   ([`vibe_html::web::USER_AGENT`]), no cookies, no authentication, no `Referer`.
+//!   ([`yarixos_html::web::USER_AGENT`]), no cookies, no authentication, no `Referer`.
 //! * **Addresses checked where they are used.** The host is resolved and each address is
 //!   checked ([`Request::check`]) before it is connected to; a name that resolves to a refused
 //!   address is refused ([`Error::Refused`]), whatever the name. Every redirect hop is a new
@@ -11,7 +11,7 @@
 //!   refused the same way). The machine's own addresses count as refused ones.
 //!   [`Request::deny`] lists address and port pairs refused even when private addresses are
 //!   allowed (the agent's relay).
-//! * **HTTPS** through `vibe_rt::tls` with the system trust store (image roots plus the
+//! * **HTTPS** through `yarixos_rt::tls` with the system trust store (image roots plus the
 //!   user's `/data/etc/ssl/certs`), ALPN `http/1.1`, the certificate checked against the
 //!   URL's host. This path never carries a credential and never touches the secret store.
 //! * **Bounded**: the whole exchange ([`Limits::total`]: name resolution, connections and
@@ -22,7 +22,7 @@
 //!   with fixed buffers). [`Request::cancel`] stops it between steps (resolution, each
 //!   connection, each hop, each read).
 //! * **Compression**: `Content-Encoding: gzip` (or `x-gzip`) is decoded as it streams
-//!   (`vibe_flate`, fixed memory); a damaged, truncated or not-gzip body is
+//!   (`yarixos_flate`, fixed memory); a damaged, truncated or not-gzip body is
 //!   [`Error::Gzip`] (in [`Fetched::partial`] when some text came first), never a silently
 //!   short page. Any other encoding is [`Error::Compressed`].
 //! * **Content**: HTML is rendered, text types are shown as they are, anything else is not
@@ -43,18 +43,18 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use vibe_flate::gzip;
-use vibe_html::encoding;
-use vibe_html::url::{self as hurl, Refusal, Scheme, Url};
-use vibe_html::web::{self, Content};
-use vibe_html::{Extractor, Kind, Options, Page};
-use vibe_http::http::{self, Error as HErr, Request as HRequest};
-use vibe_rt::Error as RtError;
-use vibe_rt::net::{HttpNetError, Ipv4Addr, Resolver, SocketAddr, TcpStream};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tls::{self, HttpsConn, Problem, TlsStream};
+use yarixos_flate::gzip;
+use yarixos_html::encoding;
+use yarixos_html::url::{self as hurl, Refusal, Scheme, Url};
+use yarixos_html::web::{self, Content};
+use yarixos_html::{Extractor, Kind, Options, Page};
+use yarixos_http::http::{self, Error as HErr, Request as HRequest};
+use yarixos_rt::Error as RtError;
+use yarixos_rt::net::{HttpNetError, Ipv4Addr, Resolver, SocketAddr, TcpStream};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tls::{self, HttpsConn, Problem, TlsStream};
 
-pub use vibe_html;
+pub use yarixos_html;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -220,7 +220,7 @@ pub enum Error {
     /// characters).
     Compressed(String),
     /// A gzip body that is damaged, truncated, or not gzip at all.
-    Gzip(vibe_flate::Error),
+    Gzip(yarixos_flate::Error),
     /// [`Request::cancel`] was set.
     Cancelled,
 }
@@ -245,14 +245,14 @@ pub trait Net {
     fn is_own(&self, a: Ipv4Addr) -> bool;
 }
 
-/// The OS network: the system resolver, TCP and `vibe_rt::tls`.
+/// The OS network: the system resolver, TCP and `yarixos_rt::tls`.
 pub struct System {
     own: Vec<Ipv4Addr>,
 }
 
 impl System {
     pub fn new() -> System {
-        let own = vibe_rt::net::interface()
+        let own = yarixos_rt::net::interface()
             .ok()
             .and_then(|i| i.addr)
             .map(|(a, _)| vec![a])
@@ -288,7 +288,7 @@ impl http::Conn for Conn {
 /// server waited for in every round (the wait doubling), for the name and each CNAME hop —
 /// ends within `left`. `None`: not enough time left for one short try.
 pub fn dns_budget(left: Duration, servers: usize) -> Option<(Duration, u32)> {
-    let per_query = left / (vibe_http::dns::MAX_CNAME_HOPS as u32 + 1);
+    let per_query = left / (yarixos_http::dns::MAX_CNAME_HOPS as u32 + 1);
     let servers = servers.max(1) as u32;
     for rounds in (1..=3u32).rev() {
         let t = per_query / (servers * ((1 << rounds) - 1));
@@ -326,10 +326,10 @@ impl Net for System {
         deadline: Instant,
     ) -> Result<Conn, NetError> {
         let https = url.scheme == Scheme::Https;
-        if https && !vibe_rt::random::available() {
+        if https && !yarixos_rt::random::available() {
             return Err(NetError::Http(HttpNetError::NoEntropy));
         }
-        if https && vibe_rt::time::wall_clock_ns().is_err() {
+        if https && yarixos_rt::time::wall_clock_ns().is_err() {
             return Err(NetError::Http(HttpNetError::NoTime));
         }
         let sa = SocketAddr::v4(addr, url.port);
@@ -788,11 +788,11 @@ pub fn describe_fixed(e: &Error) -> (i32, String) {
             | HErr::Io(HttpNetError::Io(RtError::TIMED_OUT)) => (28, String::from("timed out")),
             HErr::Io(HttpNetError::Connect(e)) => (
                 7,
-                format!("failed to connect: {}", vibe_rt::net::error_text(*e)),
+                format!("failed to connect: {}", yarixos_rt::net::error_text(*e)),
             ),
             HErr::Io(HttpNetError::Io(e)) => (
                 56,
-                format!("receive failure: {}", vibe_rt::net::error_text(*e)),
+                format!("receive failure: {}", yarixos_rt::net::error_text(*e)),
             ),
             HErr::Truncated => (
                 18,

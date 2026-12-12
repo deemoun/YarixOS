@@ -3,9 +3,9 @@
 mod common;
 
 use common::*;
-use vibe_net::dhcp::{self, kind};
-use vibe_net::wire::{eth, ipv4, udp};
-use vibe_net::*;
+use yarixos_net::dhcp::{self, kind};
+use yarixos_net::wire::{eth, ipv4, udp};
+use yarixos_net::*;
 
 const SERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 const OFFERED: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);

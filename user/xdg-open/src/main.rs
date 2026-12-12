@@ -2,8 +2,8 @@
 #![no_main]
 
 use core::fmt::Write;
-use vibe_rt::{cli::Io, opener, process};
-vibe_rt::entry!(main);
+use yarixos_rt::{cli::Io, opener, process};
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let mut io = Io::take();
@@ -21,7 +21,7 @@ fn main() -> i32 {
     };
     let result = opener::recognize(path).and_then(|d| {
         if explain {
-            writeln!(io.out, "{}", d.explain()).map_err(|_| vibe_rt::Error::IO)
+            writeln!(io.out, "{}", d.explain()).map_err(|_| yarixos_rt::Error::IO)
         } else {
             d.open().map(drop)
         }

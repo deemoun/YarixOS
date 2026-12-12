@@ -1,8 +1,8 @@
-//! # vibe-term — the terminal emulator core of vibeOS
+//! # yarixos-term — the terminal emulator core of vibeOS
 //!
 //! A complete terminal as a pure library (`no_std` + `alloc`, no syscalls, no globals, no
 //! clock): an xterm-compatible escape-sequence parser and screen model with scrollback,
-//! selection, input encoding, and a damage-driven renderer onto a [`vibe_gfx::Canvas`].
+//! selection, input encoding, and a damage-driven renderer onto a [`yarixos_gfx::Canvas`].
 //! The terminal *app* is a thin host around one [`Terminal`]: it moves bytes between the
 //! shell and the terminal, forwards input, and paints when asked.
 //!
@@ -30,13 +30,13 @@
 //!   [`Terminal::resize`] (or [`Terminal::resize_to_fit`]) and tell the program (`TIOCSWINSZ`
 //!   / `SIGWINCH`) when it changed.
 //!
-//! Time is a `u64` in milliseconds from any fixed origin (the same clock as `vibe-ui`).
+//! Time is a `u64` in milliseconds from any fixed origin (the same clock as `yarixos-ui`).
 //!
 //! ## Example: a host loop
 //!
 //! ```
-//! use vibe_gfx::{GlyphCache, Surface};
-//! use vibe_term::{Config, Key, Mods, Scheme, SelectionKind, Terminal};
+//! use yarixos_gfx::{GlyphCache, Surface};
+//! use yarixos_term::{Config, Key, Mods, Scheme, SelectionKind, Terminal};
 //!
 //! let mut term = Terminal::new(80, 24, Config { scheme: Scheme::light(), ..Config::default() });
 //! let size = term.pixel_size_for(80, 24); // window content size for 80×24
@@ -71,7 +71,7 @@
 //! assert_eq!(term.selection_text().as_deref(), Some("user@vibe:~"));
 //!
 //! // Window resized by the user.
-//! if term.resize_to_fit(vibe_gfx::Size::new(500, 300)) {
+//! if term.resize_to_fit(yarixos_gfx::Size::new(500, 300)) {
 //!     let (cols, rows) = term.size(); // tell the pty
 //!     assert!(cols < 80 && rows < 24);
 //! }
@@ -111,7 +111,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_gfx::{Canvas, Font, GlyphCache, Point, Region, Size};
+use yarixos_gfx::{Canvas, Font, GlyphCache, Point, Region, Size};
 
 pub use input::{Key, Mods, MouseAction, MouseButton, MouseEvent};
 pub use scheme::Scheme;

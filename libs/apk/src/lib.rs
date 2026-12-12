@@ -12,9 +12,9 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt::Write;
-use vibe_archive::zip;
-use vibe_crypto::hash::{Hash, Sha256};
-use vibe_flate::{crc32::Crc32, inflate::Inflater};
+use yarixos_archive::zip;
+use yarixos_crypto::hash::{Hash, Sha256};
+use yarixos_flate::{crc32::Crc32, inflate::Inflater};
 mod manifest;
 mod opcodes;
 pub mod pack;
@@ -30,7 +30,7 @@ pub type Result<T> = core::result::Result<T, String>;
 pub type Fields = BTreeMap<String, String>;
 pub struct Package {
     pub smali: Smali,
-    pub findings: Vec<vibe_json::Value>,
+    pub findings: Vec<yarixos_json::Value>,
     pub scan_notes: Vec<String>,
     pub sha256: String,
     pub manifest: Fields,

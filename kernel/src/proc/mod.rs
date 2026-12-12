@@ -28,7 +28,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
-use vibe_abi::{EXIT_FAULT, limits, obj, rights, signals, state};
+use yarixos_abi::{EXIT_FAULT, limits, obj, rights, signals, state};
 
 use crate::arch::TrapFrame;
 use crate::arch::exceptions::{FaultInfo, TRAP_FRAME_SIZE};
@@ -417,7 +417,7 @@ impl Process {
         if let Some(linux) = &self.linux { linux.exec_or_exit.update(0, 1); }
     }
 
-    pub fn info(&self) -> vibe_abi::ProcInfo {
+    pub fn info(&self) -> yarixos_abi::ProcInfo {
         let threads = self.threads();
         let mut cpu = self.dead_cpu_ns.load(Ordering::Relaxed);
         let mut st = state::BLOCKED;
@@ -441,7 +441,7 @@ impl Process {
         let mem = self.vm.mem_stats();
         let mut name = [0u8; 32];
         name[..self.name_len].copy_from_slice(&self.name[..self.name_len]);
-        vibe_abi::ProcInfo {
+        yarixos_abi::ProcInfo {
             pid: self.pid,
             parent: self.parent,
             name,
@@ -523,7 +523,7 @@ impl UserThread {
         self.exit_requested.store(true, Ordering::Release);
     }
 
-    pub fn info(&self) -> vibe_abi::ThreadInfo {
+    pub fn info(&self) -> yarixos_abi::ThreadInfo {
         let t = self.thread.lock().upgrade();
         let mut name = [0u8; 32];
         let (st, cpu, cpu_ns) = match &t {
@@ -545,7 +545,7 @@ impl UserThread {
             ),
         };
         let exited = self.has_exited();
-        vibe_abi::ThreadInfo {
+        yarixos_abi::ThreadInfo {
             tid: self.koid,
             pid: self.process.pid,
             name,
@@ -840,6 +840,7 @@ pub fn start_init() {
             | rights::NET_ADMIN
             | rights::SECRETS
             | rights::POWER
+            | rights::DISK_READ
             | rights::FILE_INSPECT
             | rights::PACKET_INSPECT
             | rights::AUTOMATE
@@ -886,7 +887,7 @@ impl From<Error> for i64 {
 /// Kills every process (used before power off so nothing runs during shutdown messages).
 pub fn kill_all() {
     for p in all_processes() {
-        p.kill(vibe_abi::EXIT_KILLED);
+        p.kill(yarixos_abi::EXIT_KILLED);
     }
 }
 

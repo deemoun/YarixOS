@@ -1,12 +1,12 @@
-//! Desktop preferences glue: loads [`vibe_wm::prefs::PATH`] at startup and writes changed
+//! Desktop preferences glue: loads [`yarixos_wm::prefs::PATH`] at startup and writes changed
 //! settings back, debounced, from a small writer thread so the frame loop never waits for the
 //! disk.
 //!
 //! * **Load** (before the engine exists, so the first frame already has the right theme): one
 //!   `open` + `read` of a file of a few hundred bytes. A missing `/data` or file means
 //!   defaults; any problem with the contents is reported as **one** warning line and the
-//!   affected settings keep their defaults ([`vibe_wm::prefs`] is total).
-//! * **Save**: every [`vibe_wm::HostAction::SettingChanged`] updates the in-memory document
+//!   affected settings keep their defaults ([`yarixos_wm::prefs`] is total).
+//! * **Save**: every [`yarixos_wm::HostAction::SettingChanged`] updates the in-memory document
 //!   (unknown keys and comments of the file are kept) and (re)arms a [`DEBOUNCE_MS`] deadline;
 //!   when it passes, the text is handed to the writer thread, which replaces the file
 //!   atomically (`desktop.conf.tmp` + `rename`) and commits the volume (`sync`). Settings given on the kernel command line are never written:
@@ -18,12 +18,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vibe_proto::{Setting, Settings};
-use vibe_rt::fs;
-use vibe_rt::sync::{Condvar, Mutex};
-use vibe_rt::time::Instant;
-use vibe_rt::{Error, println};
-use vibe_wm::prefs::{self, Overrides, Prefs};
+use yarixos_proto::{Setting, Settings};
+use yarixos_rt::fs;
+use yarixos_rt::sync::{Condvar, Mutex};
+use yarixos_rt::time::Instant;
+use yarixos_rt::{Error, println};
+use yarixos_wm::prefs::{self, Overrides, Prefs};
 
 /// Quiet time after the last change before the file is written (a slider being dragged
 /// writes once, when it stops).
@@ -108,7 +108,7 @@ impl Store {
         let mut changed = from_legacy_file;
         for command in &mut pins {
             if command == "/bin/calendar" {
-                *command = vibe_wm::apps::CALENDAR.into();
+                *command = yarixos_wm::apps::CALENDAR.into();
                 changed = true;
             }
         }
@@ -142,7 +142,7 @@ impl Store {
         if self.writer.is_none() {
             let sh = Arc::new(Shared::default());
             let t = sh.clone();
-            match vibe_rt::thread::Builder::new()
+            match yarixos_rt::thread::Builder::new()
                 .stack_size(64 * 1024)
                 .spawn(move || writer(&t))
             {

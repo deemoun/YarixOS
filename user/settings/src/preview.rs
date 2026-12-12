@@ -1,8 +1,8 @@
 //! The miniature desktops of the Appearance page: wallpaper, two windows and the panel,
 //! drawn with the palette of the theme they preview.
 
-use vibe_gfx::{Canvas, Color, Rect};
-use vibe_ui::{Palette, Scale};
+use yarixos_gfx::{Canvas, Color, Rect};
+use yarixos_ui::{Palette, Scale};
 
 /// How a tile is shown.
 #[derive(Clone, Copy, Default)]
@@ -34,7 +34,7 @@ pub fn draw(
     }
     let radius = pxf(10.0);
     c.intersect_clip(r);
-    if classic { c.fill_rect(r, Color::hex(0x3a6ea5)); } else { vibe_ui::wallpaper::draw(c, r, dark); }
+    if classic { c.fill_rect(r, Color::hex(0x3a6ea5)); } else { yarixos_ui::wallpaper::draw(c, r, dark); }
     let (w, h) = (r.w, r.h);
     // A window behind, then the front window.
     let back = Rect::new(

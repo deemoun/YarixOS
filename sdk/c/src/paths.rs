@@ -5,7 +5,7 @@ use core::{
     ffi::{CStr, c_char},
     ptr,
 };
-use vibe_rt::{env, fs};
+use yarixos_rt::{env, fs};
 
 pub(super) unsafe fn path<'a>(p: *const c_char) -> Result<&'a str> {
     if p.is_null() {
@@ -16,7 +16,7 @@ pub(super) unsafe fn path<'a>(p: *const c_char) -> Result<&'a str> {
     if s.is_empty() { Err(2) } else { Ok(s) }
 }
 
-fn on_path(p: *const c_char, op: fn(&str) -> vibe_rt::Result<()>) -> i32 {
+fn on_path(p: *const c_char, op: fn(&str) -> yarixos_rt::Result<()>) -> i32 {
     // SAFETY: each exported caller takes a C pathname.
     finish(
         unsafe { path(p) }
@@ -35,7 +35,7 @@ extern "C" fn unlink(p: *const c_char) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn remove(p: *const c_char) -> i32 {
     on_path(p, |name| match fs::remove_file(name) {
-        Err(vibe_rt::Error::IS_DIR) => fs::remove_dir(name),
+        Err(yarixos_rt::Error::IS_DIR) => fs::remove_dir(name),
         result => result,
     })
 }
@@ -84,7 +84,7 @@ struct Stat {
     mode: u32,
     nlink: u32,
 }
-fn store_stat(out: *mut Stat, s: vibe_abi::Stat) -> Result<i64> {
+fn store_stat(out: *mut Stat, s: yarixos_abi::Stat) -> Result<i64> {
     if out.is_null() {
         return Err(14);
     }
@@ -206,7 +206,7 @@ extern "C" fn ftruncate(fd: i32, length: i64) -> i32 {
 extern "C" fn fsync(fd: i32) -> i32 {
     finish((|| {
         let file = get(fd)?;
-        if file.kind != vibe_abi::obj::FILE { return Err(22); }
+        if file.kind != yarixos_abi::obj::FILE { return Err(22); }
         fs::raw::file_sync(file.raw).map_err(errno)?;
         Ok(0)
     })()) as i32
@@ -216,7 +216,7 @@ extern "C" fn fsync(fd: i32) -> i32 {
 extern "C" fn fdatasync(fd: i32) -> i32 { fsync(fd) }
 
 #[unsafe(no_mangle)]
-extern "C" fn getpid() -> i32 { vibe_rt::process::pid() as i32 }
+extern "C" fn getpid() -> i32 { yarixos_rt::process::pid() as i32 }
 
 #[unsafe(no_mangle)]
 extern "C" fn access(p: *const c_char, mode: i32) -> i32 {
@@ -225,7 +225,7 @@ extern "C" fn access(p: *const c_char, mode: i32) -> i32 {
         // SAFETY: access accepts a NUL-terminated pathname.
         let name = unsafe { path(p)? };
         let s = fs::raw::stat(name).map_err(errno)?;
-        if mode & 2 != 0 && s.flags & vibe_abi::fs::FLAG_READ_ONLY != 0 {
+        if mode & 2 != 0 && s.flags & yarixos_abi::fs::FLAG_READ_ONLY != 0 {
             return Err(30);
         }
         if mode & 1 != 0 && s.kind != fs::KIND_DIR && s.mode & 0o111 == 0 {

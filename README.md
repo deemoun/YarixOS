@@ -93,7 +93,7 @@ PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
 DOSBox Pure sends its mixer output through the same guest audio device and volume
 control. Run `dosbox /examples/dos/TONE.COM` for a 440 Hz PC speaker tone and
 press a key to stop it. Native Rust apps can submit 48 kHz signed 16-bit stereo
-frames through `vibe_rt::audio::Playback`. C and C++ apps can include
+frames through `yarixos_rt::audio::Playback`. C and C++ apps can include
 `<yarix/audio.h>` and use `yarix_audio_open`, `yarix_audio_write` and
 `yarix_audio_close`. Writes report how many frames fit in the playback queue.
 
@@ -246,7 +246,7 @@ protected secret store that no path-taking system call can reach.
 cargo xtask test      # run the system tests in a headless guest
 cargo xtask e2e       # boot headless: check screen pixels and injected input end to end
 cargo xtask fstest    # persistence across reboots and power cuts
-cargo test -p vibe-gfx    # host unit tests of a pure library (same for the others)
+cargo test -p yarixos-gfx    # host unit tests of a pure library (same for the others)
 ```
 
 The test suite includes host unit tests, guest tests and desktop tests that inject mouse and keyboard input and compare rendered pixels. All of it is hermetic: the network tests talk to small servers that the
@@ -342,7 +342,7 @@ expect page.url().ends_with("/post.html")
 
 Use **Ctrl+T** to open the current folder in a new tab, **Ctrl+W** to close a tab, and **Ctrl+Tab** or **Ctrl+Shift+Tab** to cycle through tabs. Each pane has its own tabs. Each tab remembers its folder, navigation history, filter, sorting and selection.
 
-Apps can use `vibe_ui::TabSet<T>` for per-tab state, `Builder::tabs` for the tab strip and `TabAction::shortcut` for the same keyboard controls.
+Apps can use `yarixos_ui::TabSet<T>` for per-tab state, `Builder::tabs` for the tab strip and `TabAction::shortcut` for the same keyboard controls.
 
 Files starts with one pane. Use **More → Dual pane** or **F3** to split the current window. Drag the center divider to adjust the pane widths. Click a pane to direct the address bar, sidebar, and keyboard commands to that folder. Drag a file, folder, or group of selected rows to the opposite pane to copy into its displayed folder. For a move, use Cut and Paste. **Settings → Files → Open in dual-pane mode** sets the default for new windows.
 

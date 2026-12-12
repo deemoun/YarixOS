@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>zip</title>
+<h1>Create a ZIP archive</h1>
+<p>Select one or more files or folders in Files, then right-click and choose <b>Create ZIP archive</b>. Or run:</p>
+<pre>zip /data/notes.zip /data/home/notes
+unzip -l /data/notes.zip
+unzip -d /data/restored /data/notes.zip</pre>
+<p>Folders are included recursively, including empty ones. The output must be a new file outside the selected folders. This writer creates standard DEFLATE ZIP files within ZIP32 limits.</p>

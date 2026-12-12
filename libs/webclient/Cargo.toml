@@ -1,8 +1,8 @@
 [package]
-name = "vibe-webclient"
+name = "yarixos-webclient"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-rt.workspace = true
-vibe-http.workspace = true
+yarixos-rt.workspace = true
+yarixos-http.workspace = true

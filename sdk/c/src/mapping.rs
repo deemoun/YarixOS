@@ -1,8 +1,8 @@
 //! POSIX mappings supported by the native static runtime.
 use super::{errno, finish, get};
 use core::ffi::c_void;
-use vibe_abi::vm::PAGE_SIZE;
-use vibe_rt::{fs, sys, vmo::{READ, WRITE, Vmo}};
+use yarixos_abi::vm::PAGE_SIZE;
+use yarixos_rt::{fs, sys, vmo::{READ, WRITE, Vmo}};
 
 #[unsafe(no_mangle)]
 extern "C" fn mmap(_hint: *mut c_void, length: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void {
@@ -24,7 +24,7 @@ extern "C" fn mmap(_hint: *mut c_void, length: usize, prot: i32, flags: i32, fd:
             if !file.readable { return Err(13); }
             let stat = fs::raw::file_stat(file.raw).map_err(errno)?;
             if stat.kind != fs::KIND_FILE { return Err(19); }
-            if sharing == SHARED && (prot & 2 != 0 || stat.flags & vibe_abi::fs::FLAG_READ_ONLY == 0) {
+            if sharing == SHARED && (prot & 2 != 0 || stat.flags & yarixos_abi::fs::FLAG_READ_ONLY == 0) {
                 return Err(95);
             }
             // SAFETY: this anonymous mapping is exclusively owned until it is returned.

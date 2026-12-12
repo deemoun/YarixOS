@@ -6,7 +6,7 @@ use super::channel::Endpoint;
 use super::*;
 use alloc::{rc::Rc, vec};
 use core::cell::Cell;
-use vibe_abi::{self as abi, err, info, obj, rights, signals, sys};
+use yarixos_abi::{self as abi, err, info, obj, rights, signals, sys};
 const HEAP: usize = 0x20_0000_0000;
 const MAX_HEAP: usize = 64 << 20;
 
@@ -18,6 +18,7 @@ pub(super) fn program(path: &[u8]) -> Option<&'static [u8]> {
 
 #[derive(Clone)]
 pub(super) enum Object {
+    Resource(u32),
     Media(alloc::sync::Arc<dyn crate::removable::Node>,Rc<Cell<usize>>),
     Disk(Rc<crate::disk::OpenFile>, u32, Rc<Cell<usize>>),
     Display(Rc<core::cell::RefCell<Rc<Vec<memory::FramePage>>>>, Rc<Cell<u64>>),
@@ -79,7 +80,7 @@ impl ProcessState {
     }
 }
 // SAFETY: the following kernel-to-user ABI records consist entirely of integer
-// fields without padding (as defined by vibe_abi).
+// fields without padding (as defined by yarixos_abi).
 fn put<T: Copy>(root: &Root, p: usize, v: &T) -> Result<(), i64> {
     // SAFETY: used only with initialized, padding-free ABI records and integers.
     let bytes = unsafe { core::slice::from_raw_parts((v as *const T).cast(), size_of::<T>()) };
@@ -286,6 +287,36 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
         .filter(|(t,_)|t.pid>=6);
     let n = match f.rax {
+        sys::DISK_READ => {
+            if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::DISK_READ != 0) { return Err(err::ACCESS); }
+            let count = f.r8 as usize;
+            if count == 0 || count > 65536 { return Err(err::INVALID); }
+            let mut data = vec![0; count];
+            crate::disk::backup_read(b,c as u64,&mut data)?;
+            root.copy_out(d,&data)?;
+            0
+        }
+        sys::SYS_POWEROFF => {
+            if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::POWER != 0) { return Err(err::ACCESS); }
+            if b != 0 { return Err(err::UNSUPPORTED); }
+            let sleep = crate::platform::SLEEP.get().ok_or(err::UNSUPPORTED)?;
+            match crate::disk::sync() {
+                Ok(()) | Err(err::NOT_FOUND) => {}
+                Err(e) => return Err(e),
+            }
+            sleep.off();
+            return Err(err::UNSUPPORTED);
+        }
+        sys::RANDOM => {
+            if b > 1 << 20 { return Err(err::LIMIT); }
+            let mut buf = [0u8; 256];
+            for off in (0..b).step_by(buf.len()) {
+                let n = (b-off).min(buf.len());
+                if !linux::hw_random(&mut buf[..n]) { return Err(err::UNSUPPORTED); }
+                root.copy_out(a.checked_add(off).ok_or(err::FAULT)?, &buf[..n])?;
+            }
+            b as i64
+        }
         sys::AUDIO_VOLUME => crate::ac97::volume()? as i64,
         sys::CLOCK_TIMEZONE => 720 + i64::from(crate::linux_timezone::offset_minutes()),
         sys::CLOCK_SET_TIMEZONE => {
@@ -294,7 +325,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             0
         }
         sys::AUDIO_SET_VOLUME => {
-            if !matches!(p.get(a)?,Object::Display(..)){return Err(err::ACCESS)}
+            let authority = p.get(a)?;
+            if !matches!(authority,Object::Display(..)) && !matches!(authority,Object::Resource(mask) if mask & rights::MANAGE != 0) {return Err(err::ACCESS)}
             if b>100{return Err(err::INVALID)}
             crate::ac97::set_volume(b as u8)?;
             0
@@ -357,6 +389,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             if let Some(disk) = disk {
                 emit(disk)?;
+                if let Some(parts) = crate::disk::PARTITIONS.get() { for part in parts { emit(*part)?; } }
             }
             for node in crate::removable::inventory(){emit(node)?;}
             let mut device = |category, first, second, name: &str| {
@@ -633,6 +666,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 }
             }
         }
+        sys::FS_CHMOD => {
+            if c > 0o777 { return Err(err::INVALID); }
+            let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
+            crate::disk::chmod(crate::disk::lookup(&path)?, c as u16)?;
+            0
+        }
         sys::FS_UNLINK | sys::FS_RMDIR => {
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
             crate::disk::remove(&path, f.rax == sys::FS_RMDIR)?;
@@ -661,7 +700,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::HANDLE_DUPLICATE => {
             let mut obj = p.get(a)?.clone();
-            if let Object::Channel(ch) = &mut obj {
+            if let Object::Resource(mask) = &mut obj {
+                if *mask & rights::DUPLICATE == 0 { return Err(err::ACCESS); }
+                if b != rights::SAME as usize {
+                    if b & !(*mask as usize) != 0 { return Err(err::ACCESS); }
+                    *mask = b as u32;
+                }
+            } else if let Object::Channel(ch) = &mut obj {
                 if ch.rights & rights::DUPLICATE == 0 {
                     return Err(err::ACCESS);
                 }
@@ -685,6 +730,21 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             p.add(obj)?
         }
         sys::OBJECT_INFO => match b as u32 {
+            info::FILE_PATH => {
+                let path = match p.get(a)? {
+                    Object::File(node, _) if node.data.is_some() => alloc::format!("/{}",node.path),
+                    Object::Disk(file, flags, _) if flags & abi::fs::READ != 0 => {
+                        if crate::disk::lookup(&file.path)? != file.ino || crate::disk::stat(file.ino)?.kind != abi::fs::KIND_FILE {
+                            return Err(err::NOT_FOUND);
+                        }
+                        alloc::format!("/data{}", file.path)
+                    }
+                    _ => return Err(err::WRONG_TYPE),
+                };
+                if d < path.len() { return Err(err::BUFFER_TOO_SMALL); }
+                root.copy_out(c,path.as_bytes())?;
+                path.len() as i64
+            }
             info::HANDLE => {
                 let (kind, access) = match p.get(a)? {
                     Object::Disk(_, flags, _) => (
@@ -703,6 +763,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     ),
                     Object::File(..) | Object::Media(..) => (obj::FILE, rights::BASIC | rights::READ),
                     Object::Channel(ch) => (obj::CHANNEL, ch.rights),
+                    Object::Resource(mask) => (obj::RESOURCE, *mask),
                     Object::Input => (obj::INPUT_QUEUE, rights::BASIC | rights::READ),
                     Object::Console => (obj::CONSOLE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Child(..) => (obj::PROCESS, rights::BASIC | rights::MANAGE),

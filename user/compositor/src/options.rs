@@ -3,15 +3,15 @@
 
 use alloc::vec::Vec;
 
-use vibe_rt::println;
-use vibe_wm::AppEntry;
+use yarixos_rt::println;
+use yarixos_wm::AppEntry;
 
 /// Where the launcher's app list lives in the system image.
 pub const APPS_CONF: &str = "/etc/apps.conf";
 
 /// Desktop options. Unknown tokens are ignored (init forwards the whole kernel command line).
 /// The desktop *settings* tokens (`kbd=`, `theme=`, `tz=`, `hosttz=`, `reducemotion`,
-/// `clock=`, `scale=`, `res=`) are read by [`vibe_wm::prefs::Overrides`]: they override the preferences file
+/// `clock=`, `scale=`, `res=`) are read by [`yarixos_wm::prefs::Overrides`]: they override the preferences file
 /// for this boot (see `prefs.rs`).
 ///
 /// | token | effect |
@@ -50,27 +50,27 @@ impl Options {
     }
 }
 
-pub use vibe_wm::apps::{Grant, caps};
+pub use yarixos_wm::apps::{Grant, caps};
 
 /// Reads the launcher's app list (empty, with a log line, if the file is missing); problems
 /// are logged one line each.
 pub fn load_apps() -> (Vec<AppEntry>, Vec<Grant>) {
-    match vibe_rt::fs::map_static(APPS_CONF) {
+    match yarixos_rt::fs::map_static(APPS_CONF) {
         Ok(b) => {
-            let a = vibe_wm::apps::parse(core::str::from_utf8(b).unwrap_or(""));
+            let a = yarixos_wm::apps::parse(core::str::from_utf8(b).unwrap_or(""));
             for p in &a.problems {
                 println!("compositor: {}:{}", APPS_CONF, p);
             }
             let mut entries = a.entries;
-            for dir in [vibe_rt::bundle::SYSTEM, vibe_rt::bundle::INSTALLED] {
-                let Ok(items) = vibe_rt::fs::read_dir(dir) else { continue };
+            for dir in [yarixos_rt::bundle::SYSTEM, yarixos_rt::bundle::INSTALLED] {
+                let Ok(items) = yarixos_rt::fs::read_dir(dir) else { continue };
                 for item in items.flatten().filter(|item| item.is_dir() && item.name.ends_with(".app")) {
-                    let path = vibe_rt::fs::path::join(dir, &item.name);
+                    let path = yarixos_rt::fs::path::join(dir, &item.name);
                     if entries.iter().any(|e| e.command == path) { continue; }
-                    if let Ok(bundle) = vibe_rt::bundle::Bundle::load(&path) {
+                    if let Ok(bundle) = yarixos_rt::bundle::Bundle::load(&path) {
                         if entries.iter().any(|e| e.command.strip_prefix("app:") == Some(bundle.id.as_str())) { continue; }
-                        if dir == vibe_rt::bundle::SYSTEM && entries.iter().any(|e| e.name == bundle.name) { continue; }
-                        let icon = vibe_ui::Icon::from_name(&bundle.icon).unwrap_or(vibe_ui::Icon::Grid);
+                        if dir == yarixos_rt::bundle::SYSTEM && entries.iter().any(|e| e.name == bundle.name) { continue; }
+                        let icon = yarixos_ui::Icon::from_name(&bundle.icon).unwrap_or(yarixos_ui::Icon::Grid);
                         entries.push(AppEntry::new(&bundle.name, icon, &path));
                     }
                 }

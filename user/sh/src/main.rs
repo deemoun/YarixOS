@@ -11,7 +11,7 @@
 //! (startup handle 0 = input, 1 = output: a console object, a channel or a file), so the same
 //! binary runs on the serial console, inside the GUI terminal, or under a program capturing
 //! its output. Optional startup handles, found by type: the root resource (enables
-//! `poweroff`, `kill` of any pid) and a `vibe_rt::tty` control channel (a terminal: window
+//! `poweroff`, `kill` of any pid) and a `yarixos_rt::tty` control channel (a terminal: window
 //! size, Ctrl-C).
 //!
 //! **Modes.** Interactive on channels with a control channel (the GUI terminal): colours,
@@ -38,7 +38,7 @@
 //! `set`...), the file commands of [`files`], the shell commands of [`builtins`] and
 //! [`shell`] (`ps`, `threads`, `mem`, `jobs`, `kill`, `poweroff`, `reboot`, `run`), the
 //! small tools of [`tools`] (`sleep`, `seq`, `command -v`...). Anything else runs `/bin/<name>` (or a path) with the shell's
-//! environment (working directory and exported variables, see `vibe_rt::env`); a file the
+//! environment (working directory and exported variables, see `yarixos_rt::env`); a file the
 //! kernel refuses as not a program runs as a script when it is one (`#!` line, or text:
 //! [`sh::script`]), so `./hello.sh` works like `sh hello.sh`. In a
 //! pipeline or in the background a builtin runs as `sh --builtin <name> <args>`, a process
@@ -104,7 +104,7 @@ mod vars;
 use shell::Shell;
 
 #[cfg(any(target_os = "none", yarix_freestanding))]
-vibe_rt::entry!(shell::main);
+yarixos_rt::entry!(shell::main);
 
 #[cfg(any(target_os = "none", yarix_freestanding))]
 const DEFAULT_USER: &str = "yarix";

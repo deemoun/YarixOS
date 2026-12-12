@@ -71,9 +71,9 @@ impl Function {
         }
     }
 }
-static INVENTORY: crate::once::Once<alloc::vec::Vec<vibe_abi::hardware::Device>> =
+static INVENTORY: crate::once::Once<alloc::vec::Vec<yarixos_abi::hardware::Device>> =
     crate::once::Once::new();
-pub fn devices() -> &'static [vibe_abi::hardware::Device] {
+pub fn devices() -> &'static [yarixos_abi::hardware::Device] {
     INVENTORY.get().map_or(&[], |list| list.as_slice())
 }
 pub fn discover() {
@@ -121,12 +121,12 @@ pub fn discover() {
                 if kind.starts_with("virtio-") {
                     super::virtio::Device::probe(Function(bus, slot, f), kind);
                 }
-                let mut record = vibe_abi::hardware::Device {
-                    category: vibe_abi::hardware::PCI,
+                let mut record = yarixos_abi::hardware::Device {
+                    category: yarixos_abi::hardware::PCI,
                     first: (bus as u32) << 8 | (slot as u32) << 3 | f as u32,
                     second: class,
                     ids: id.rotate_left(16),
-                    ..vibe_abi::hardware::Device::EMPTY
+                    ..yarixos_abi::hardware::Device::EMPTY
                 };
                 record.name[..kind.len()].copy_from_slice(kind.as_bytes());
                 devices.push(record);

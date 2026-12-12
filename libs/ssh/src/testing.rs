@@ -16,9 +16,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use vibe_crypto::rand::CryptoRng;
-use vibe_crypto::x25519;
-use vibe_crypto::zeroize::Zeroize;
+use yarixos_crypto::rand::CryptoRng;
+use yarixos_crypto::x25519;
+use yarixos_crypto::zeroize::Zeroize;
 
 use crate::client::{Client, ClientEvent};
 use crate::error::{Error, Result};

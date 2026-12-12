@@ -6,13 +6,15 @@ from guest_serial import wait_for
 from linux_qt import guest_session
 
 def run(arch):
-    with guest_session(arch) as (guest, monitor, _):
+    with guest_session(arch, memory=768) as (guest, monitor, _):
         def command(line):
             guest.stdin.write((line + "\r").encode())
             guest.stdin.flush()
 
         command("/examples/dbus/qt-dbus-echo &")
         wait_for(guest, b"Qt D-Bus echo ready")
+        command("/examples/dbus/qt-dbus-echo --check-fd")
+        wait_for(guest, b"session descriptor received")
         token = secrets.token_hex(12)
         command("linuxrun /linux/bin/dbus-send --session --print-reply --reply-timeout=4000 "
                 "--dest=org.yarixos.Echo /echo org.yarixos.Echo.Echo string:" + token)
@@ -46,6 +48,8 @@ def run(arch):
         wait_for(guest, b"portal response 0")
         command("ps")
         wait_for(guest, b" files", b" browser")
+        command("echo hello > /data/portal-document.txt; /examples/dbus/qt-dbus-echo --check-open-file")
+        wait_for(guest, b"portal response 0")
         command("/examples/dbus/qt-dbus-echo --check-picker && echo picker-test-passed")
         wait_for(guest, b"file picker requested")
         time.sleep(.8)

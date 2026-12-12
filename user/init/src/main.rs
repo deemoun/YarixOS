@@ -24,7 +24,7 @@
 //! reported in one line and DHCP stays. It is one small read and, for a static
 //! configuration, one syscall: the desktop's start does not wait for the network.
 //!
-//! The SSH server (`/bin/sshd`) is run by `vibe_rt::initctl::manager`, inside init's one
+//! The SSH server (`/bin/sshd`) is run by `yarixos_rt::initctl::manager`, inside init's one
 //! wait set. It is started at boot when the kernel command line says `sshd=...` or
 //! `/data/etc/sshd.conf` exists; it decides from those whether to run (off by default,
 //! defaults < the file < the command line) and exits at once when disabled. If it dies
@@ -34,7 +34,7 @@
 //! tell a kill from a crash): to stop it for good, set `enabled = no` in sshd.conf (or boot
 //! with `sshd=off`) first; the restarted sshd then reads that and exits.
 //!
-//! **Service control** (`vibe_rt::initctl`): init owns a capability channel. The session gets
+//! **Service control** (`yarixos_rt::initctl`): init owns a capability channel. The session gets
 //! a write-only duplicate it may duplicate again (the compositor hands one to apps flagged
 //! `services` in `apps.conf`: Settings and Terminal). Init also grants reduced handles to
 //! the local console shell and the test suite. Through
@@ -55,14 +55,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use vibe_rt::abi::{obj, rights, signals};
-use vibe_rt::handle::{self, wait_item};
-use vibe_rt::initctl::manager::{Manager, Program};
-use vibe_rt::process::{self, Command, Process};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::{AsHandle, Handle, println, sysinfo};
+use yarixos_rt::abi::{obj, rights, signals};
+use yarixos_rt::handle::{self, wait_item};
+use yarixos_rt::initctl::manager::{Manager, Program};
+use yarixos_rt::process::{self, Command, Process};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::{AsHandle, Handle, println, sysinfo};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 /// A program that owns the display, started when `flag` is on the kernel command line.
 struct Session {
@@ -84,7 +84,7 @@ static SESSIONS: &[Session] = &[
 
 /// The serial console shell's resource: the root's rights except the secret store.
 const CONSOLE_ROOT_RIGHTS: u32 =
-    rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN | rights::AUTOMATE;
+    rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN | rights::AUTOMATE | rights::POWER;
 const _: () = assert!(CONSOLE_ROOT_RIGHTS & rights::SECRETS == 0);
 
 /// Session started when no flag of [`SESSIONS`] is given (`nogui` and the kernel's own
@@ -131,15 +131,15 @@ fn poweroff(root: &Option<Handle>) -> ! {
     }
     println!("init: cannot power off, idling");
     loop {
-        vibe_rt::time::sleep(Duration::from_secs(3600));
+        yarixos_rt::time::sleep(Duration::from_secs(3600));
     }
 }
 
 /// Applies `/data/etc/net.conf` (see the module docs).
 fn apply_net_conf(args: &[&str], root: &Option<Handle>) {
-    use vibe_rt::net;
+    use yarixos_rt::net;
     if value(args, "ip").is_some() || value(args, "net") == Some("off") {
-        if vibe_rt::fs::exists(net::conf::PATH) {
+        if yarixos_rt::fs::exists(net::conf::PATH) {
             println!(
                 "init: {} not applied: the kernel command line configures the network",
                 net::conf::PATH
@@ -166,7 +166,7 @@ fn apply_net_conf(args: &[&str], root: &Option<Handle>) {
             net::conf::PATH,
             t0.elapsed().as_micros()
         ),
-        Err(vibe_rt::Error::NET_DOWN) => {
+        Err(yarixos_rt::Error::NET_DOWN) => {
             println!("init: {} not applied: no network adapter", net::conf::PATH)
         }
         Err(e) => println!(
@@ -236,7 +236,7 @@ fn run_tests(root: &Option<Handle>, dev: &Devices, filter: &str, mut mgr: Option
 }
 
 /// Waits for `p` to exit while serving service control.
-fn wait_serving(p: &Process, mgr: &mut Option<Manager>) -> vibe_rt::Result<i64> {
+fn wait_serving(p: &Process, mgr: &mut Option<Manager>) -> yarixos_rt::Result<i64> {
     let Some(m) = mgr.as_mut() else {
         return p.wait();
     };
@@ -246,11 +246,11 @@ fn wait_serving(p: &Process, mgr: &mut Option<Manager>) -> vibe_rt::Result<i64> 
         items.push(wait_item(p, signals::TERMINATED));
         m.wait_items(&mut items);
         match handle::wait_many(&mut items, m.deadline()) {
-            Ok(_) | Err(vibe_rt::Error::TIMED_OUT) => {}
+            Ok(_) | Err(yarixos_rt::Error::TIMED_OUT) => {}
             Err(e) => {
                 println!("init: wait failed ({:?})", e);
                 m.repair();
-                vibe_rt::time::sleep(Duration::from_millis(100));
+                yarixos_rt::time::sleep(Duration::from_millis(100));
             }
         }
         if let Some(code) = p.try_wait()? {
@@ -316,12 +316,12 @@ impl Running {
                     // before starting any desktop clients or the serial shell.
                     let until = Instant::now() + Duration::from_secs(5);
                     loop {
-                        if vibe_rt::channel::Channel::connect_local(b"yarix-session").is_ok() { break; }
+                        if yarixos_rt::channel::Channel::connect_local(b"yarix-session").is_ok() { break; }
                         if Instant::now() >= until || p.try_wait().ok().flatten().is_some() {
                             println!("init: session bus did not become ready");
                             break;
                         }
-                        vibe_rt::time::sleep(Duration::from_millis(10));
+                        yarixos_rt::time::sleep(Duration::from_millis(10));
                     }
                 }
                 self.proc = Some(p)
@@ -384,12 +384,23 @@ fn main() {
     if let Some(filter) = value(&args, "utest") {
         run_tests(root, &dev, filter, sshd_manager(&args));
     }
-    if vibe_rt::fs::metadata("/data").is_ok_and(|m| !m.read_only())
-        && let Err(e) = vibe_rt::fs::create_dir_all(vibe_rt::bundle::INSTALLED)
+    if yarixos_rt::fs::metadata("/data").is_ok_and(|m| !m.read_only())
+        && let Err(e) = yarixos_rt::fs::create_dir_all(yarixos_rt::bundle::INSTALLED)
     {
         println!("init: cannot create Applications folder: {:?}", e);
     }
-    let _journal=vibe_rt::thread::spawn(journal);
+    if value(&args, "try") == Some("1") {
+        let path = "/data/home/Desktop/Try YarixOS.txt";
+        let note = "Try YarixOS - temporary RAM session\n\nDouble-click this file to test the pointer. Edit it, save, and reopen it.\nOpen Terminal and type: echo hello > /data/check.txt\nThen type: cat /data/check.txt\nChanges disappear on reboot.\n";
+        let check = yarixos_rt::fs::create_dir_all("/data/home/Desktop")
+            .and_then(|()| yarixos_rt::fs::write(path, note))
+            .and_then(|()| yarixos_rt::fs::read_to_string(path));
+        match check {
+            Ok(text) if text == note => println!("Try YarixOS: RAM file write and reopen passed"),
+            other => println!("Try YarixOS: RAM file self-test failed: {:?}", other),
+        }
+    }
+    let _journal=yarixos_rt::thread::spawn(journal);
     apply_net_conf(&args, root);
     if let Some(prog) = value(&args, "run").filter(|p| !p.is_empty()) {
         match dev.lend(Command::new(prog)).spawn().and_then(|p| p.wait()) {
@@ -435,13 +446,13 @@ fn main() {
     if let Some(service) = &mut desktop_services { service.start(&dev, &sshd); }
     // After the desktop: sshd if it may have something to do (see the module docs).
     if let Some(m) = sshd.as_mut()
-        && (value(&args, "sshd").is_some() || vibe_rt::fs::exists("/data/etc/sshd.conf"))
+        && (value(&args, "sshd").is_some() || yarixos_rt::fs::exists("/data/etc/sshd.conf"))
     {
         m.start();
     }
 
     let shell = match console {
-        Some(c) if vibe_rt::fs::stat("/bin/sh").is_ok() => {
+        Some(c) if yarixos_rt::fs::stat("/bin/sh").is_ok() => {
             let out = c.duplicate(rights::SAME);
             let mut cmd = Command::new("/bin/sh").handle(c);
             if value(&args, "console") == Some("direct") {
@@ -454,7 +465,7 @@ fn main() {
             // could otherwise reach it).
             if let Some(r) = root
                 .as_ref()
-                .and_then(|r| r.duplicate(CONSOLE_ROOT_RIGHTS).ok())
+                .and_then(|r| r.duplicate(CONSOLE_ROOT_RIGHTS & r.info().ok()?.rights).ok())
             {
                 cmd = cmd.handle(r);
             }
@@ -482,12 +493,12 @@ fn main() {
             m.wait_items(&mut items);
         }
         if items.is_empty() {
-            vibe_rt::time::sleep(Duration::from_secs(3600));
+            yarixos_rt::time::sleep(Duration::from_secs(3600));
             continue;
         }
         let deadline = sshd.as_ref().and_then(|m| m.deadline());
         match handle::wait_many(&mut items, deadline) {
-            Ok(_) | Err(vibe_rt::Error::TIMED_OUT) => {}
+            Ok(_) | Err(yarixos_rt::Error::TIMED_OUT) => {}
             Err(e) => {
                 // A handle that cannot be waited on would make this loop spin: find it and
                 // stop watching it (each is checked alone, without blocking).
@@ -496,7 +507,7 @@ fn main() {
                     let mut it = [wait_item(p, signals::TERMINATED)];
                     !matches!(
                         handle::wait_many(&mut it, now),
-                        Ok(_) | Err(vibe_rt::Error::TIMED_OUT)
+                        Ok(_) | Err(yarixos_rt::Error::TIMED_OUT)
                     )
                 };
                 println!("init: wait failed ({:?})", e);
@@ -511,7 +522,7 @@ fn main() {
                     poweroff(root);
                 }
                 // Whatever it was, never retry faster than this.
-                vibe_rt::time::sleep(Duration::from_millis(100));
+                yarixos_rt::time::sleep(Duration::from_millis(100));
                 continue;
             }
         }
@@ -539,7 +550,7 @@ fn yes(b: bool) -> &'static str {
 }
 
 fn journal(){
-    use vibe_rt::{fs,handle::AsHandle,sysinfo::{LogWatch,event_log}};
+    use yarixos_rt::{fs,handle::AsHandle,sysinfo::{LogWatch,event_log}};
     let Ok(w)=LogWatch::new() else{return};
     let mut cursor=0u64;
     loop{
@@ -547,7 +558,7 @@ fn journal(){
         if let Ok((end,bytes))=event_log() && end!=cursor {
             let start=end.saturating_sub(bytes.len() as u64);
             let mut chunk=alloc::vec::Vec::new();
-            let ms = vibe_rt::time::Instant::now().as_nanos() / 1_000_000;
+            let ms = yarixos_rt::time::Instant::now().as_nanos() / 1_000_000;
             if cursor==0{chunk.extend_from_slice(alloc::format!("\n[+{ms}ms] --- YarixOS boot ---\n").as_bytes())}
             if cursor<start{chunk.extend_from_slice(alloc::format!("[+{ms}ms] [warning] Earlier events dropped ({} bytes)\n", start-cursor).as_bytes())}
             chunk.extend_from_slice(&bytes[cursor.saturating_sub(start).min(bytes.len() as u64) as usize..]);
@@ -558,6 +569,6 @@ fn journal(){
                 if result.is_ok(){cursor=end}
             }
         }
-        if w.as_handle().wait(vibe_rt::abi::signals::SIGNALED,None).is_err(){return}
+        if w.as_handle().wait(yarixos_rt::abi::signals::SIGNALED,None).is_err(){return}
     }
 }

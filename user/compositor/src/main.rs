@@ -1,4 +1,4 @@
-//! compositor: the vibeOS desktop. A thin, single-threaded glue around [`vibe_wm::Engine`]
+//! compositor: the vibeOS desktop. A thin, single-threaded glue around [`yarixos_wm::Engine`]
 //! (window management, decorations, shell, compositing — all pure library code): it owns the
 //! display, the input queue and the client connections, and feeds the engine events and time.
 //!
@@ -39,26 +39,26 @@ mod prefs;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
-use vibe_rt::thread::JoinHandle;
+use yarixos_rt::thread::JoinHandle;
 use alloc::vec::Vec;
 
-use vibe_gfx::{Canvas, Font, Size};
-use vibe_proto::Request;
-use vibe_rt::abi::{WaitItem, limits, obj, signals};
-use vibe_rt::display::{self, Display, Framebuffer};
-use vibe_rt::handle::{AsHandle, wait_item, wait_many};
-use vibe_rt::input::{InputEvent, InputQueue};
-use vibe_rt::process::{self, Command};
-use vibe_rt::service::{self, Listener};
-use vibe_rt::sysinfo::{self, Timer};
-use vibe_rt::time::Instant;
-use vibe_rt::{Error, Handle, println};
-use vibe_wm::{Config, Engine, HostAction, Status};
+use yarixos_gfx::{Canvas, Font, Size};
+use yarixos_proto::Request;
+use yarixos_rt::abi::{WaitItem, limits, obj, signals};
+use yarixos_rt::display::{self, Display, Framebuffer};
+use yarixos_rt::handle::{AsHandle, wait_item, wait_many};
+use yarixos_rt::input::{InputEvent, InputQueue};
+use yarixos_rt::process::{self, Command};
+use yarixos_rt::service::{self, Listener};
+use yarixos_rt::sysinfo::{self, Timer};
+use yarixos_rt::time::Instant;
+use yarixos_rt::{Error, Handle, println};
+use yarixos_wm::{Config, Engine, HostAction, Status};
 
 use clients::{Buffer, Client, Memory};
 use options::Options;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 /// Status (CPU, memory) sampling period while the panel is visible.
 const STATUS_PERIOD_MS: u64 = 2000;
@@ -72,8 +72,8 @@ fn ms(ns: u64) -> u64 {
 }
 
 fn load_font(path: &str) -> Option<&'static Font<'static>> {
-    let bytes = vibe_rt::fs::map_static(path).ok()?;
-    vibe_ui::leak_font(bytes)
+    let bytes = yarixos_rt::fs::map_static(path).ok()?;
+    yarixos_ui::leak_font(bytes)
 }
 
 /// CPU load from the kernel's per-CPU idle counters.
@@ -128,7 +128,7 @@ struct ThemeProbe {
     t0: u64,
     windows: usize,
     /// Clients with a window that have not committed since the switch.
-    waiting: Vec<vibe_wm::ClientId>,
+    waiting: Vec<yarixos_wm::ClientId>,
     /// The frame showing the last repaint is being presented.
     presenting: bool,
 }
@@ -149,9 +149,9 @@ struct Compositor {
     /// Capabilities `apps.conf` grants to launched commands.
     launcher_was_open: bool,
     grants: Vec<options::Grant>,
-    launch_queue: VecDeque<(Option<String>, Box<dyn FnOnce() -> vibe_rt::Result<process::Process> + Send>)>,
-    launch_worker: Option<(Option<String>, JoinHandle<vibe_rt::Result<process::Process>>)>,
-    desktop_scan: Option<JoinHandle<Vec<vibe_wm::AppEntry>>>,
+    launch_queue: VecDeque<(Option<String>, Box<dyn FnOnce() -> yarixos_rt::Result<process::Process> + Send>)>,
+    launch_worker: Option<(Option<String>, JoinHandle<yarixos_rt::Result<process::Process>>)>,
+    desktop_scan: Option<JoinHandle<Vec<yarixos_wm::AppEntry>>>,
     pending_apps: Vec<(process::Process, alloc::string::String)>,
     clients: Vec<Client>,
     decoder: input::Decoder,
@@ -176,11 +176,11 @@ struct Compositor {
     first_frame: bool,
     start_ns: u64,
     /// Last logged window list and launcher / switcher state (`wmlog`).
-    wm_seen: (Vec<vibe_wm::WindowInfo>, bool, bool),
+    wm_seen: (Vec<yarixos_wm::WindowInfo>, bool, bool),
 }
 
 fn publish_timezone(display: &Display, minutes: i32) {
-    if let Err(e) = vibe_rt::sys::clock_set_timezone(display.as_handle().raw(), minutes) {
+    if let Err(e) = yarixos_rt::sys::clock_set_timezone(display.as_handle().raw(), minutes) {
         println!("compositor: could not publish timezone: {e:?}");
     }
 }
@@ -193,8 +193,8 @@ fn main() -> i32 {
         return 1;
     };
     let root = process::take_startup_handle_of_type(obj::RESOURCE);
-    // init's service control (`vibe_rt::initctl`), handed on to `services` apps only.
-    let services = vibe_rt::initctl::take_startup_for_launcher();
+    // init's service control (`yarixos_rt::initctl`), handed on to `services` apps only.
+    let services = yarixos_rt::initctl::take_startup_for_launcher();
     let info = match display.info() {
         Ok(i) => i,
         Err(e) => {
@@ -203,14 +203,17 @@ fn main() -> i32 {
         }
     };
     // A plain framebuffer has no hardware cursor (draw it) and may have a fixed mode.
-    opts.sw_cursor |= info.flags & vibe_rt::abi::display::FLAG_NO_HW_CURSOR != 0;
-    let fixed = info.flags & vibe_rt::abi::display::FLAG_FIXED_MODE != 0;
+    opts.sw_cursor |= info.flags & yarixos_rt::abi::display::FLAG_NO_HW_CURSOR != 0;
+    let fixed = info.flags & yarixos_rt::abi::display::FLAG_FIXED_MODE != 0;
+    if let Ok(bytes) = yarixos_rt::fs::map_static("/keyboard/han16.bin") {
+        yarixos_gfx::han::install(bytes);
+    }
     let fonts = match (
         load_font("/fonts/Lato-Regular.ttf"),
         load_font("/fonts/Lato-Light.ttf"),
         load_font("/fonts/SourceCodePro-Regular.ttf"),
     ) {
-        (Some(ui), Some(light), Some(mono)) => vibe_ui::Fonts { ui, light, mono },
+        (Some(ui), Some(light), Some(mono)) => yarixos_ui::Fonts { ui, light, mono },
         _ => {
             println!("compositor: cannot load the fonts in /fonts");
             return 1;
@@ -220,7 +223,7 @@ fn main() -> i32 {
     let (apps, grants) = options::load_apps();
     let (settings, mut store) = prefs::load(process::args().skip(1));
     // A persisted (or `res=`) mode other than the boot mode: switch before the first frame.
-    let boot = vibe_proto::Resolution::new(info.width as u16, info.height as u16);
+    let boot = yarixos_proto::Resolution::new(info.width as u16, info.height as u16);
     let mut screen = Size::new(info.width as i32, info.height as i32);
     let want = settings.resolution;
     if want.width > 0 && want != boot {
@@ -229,7 +232,7 @@ fn main() -> i32 {
                 "compositor: resolution {} not offered (fixed mode), keeping {}",
                 want, boot
             );
-        } else if vibe_proto::resolution_allowed(want, boot, boot) {
+        } else if yarixos_proto::resolution_allowed(want, boot, boot) {
             match display.set_mode(want.width as u32, want.height as u32) {
                 Ok(()) => screen = Size::new(want.width as i32, want.height as i32),
                 Err(e) => println!(
@@ -269,7 +272,8 @@ fn main() -> i32 {
         fixed_resolution: fixed,
         dark: settings.dark,
         classic: settings.classic,
-        layout: vibe_wm::Layout::from_code(&settings.layout).unwrap_or_default(),
+        layouts: settings.layouts, shortcut: settings.shortcut,
+        layout: yarixos_wm::Layout::from_code(&settings.layout).unwrap_or_default(),
         reduce_motion: settings.reduce_motion,
         software_cursor: opts.sw_cursor,
         tz_minutes: settings.tz_minutes,
@@ -281,13 +285,13 @@ fn main() -> i32 {
     let napps = cfg.apps.len();
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
-    let _ = vibe_rt::fs::create_dir_all(vibe_rt::desktop::DIRECTORY);
+    let _ = yarixos_rt::fs::create_dir_all(yarixos_rt::desktop::DIRECTORY);
 
     if let Some(volume) = store.volume() {
         let resource=root.as_ref().unwrap_or(display.as_handle());
-        let _ = vibe_rt::sys::audio_set_volume(resource.raw(), volume);
+        let _ = yarixos_rt::sys::audio_set_volume(resource.raw(), volume);
     }
-    eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
+    eng.set_audio_volume(yarixos_rt::sys::audio_volume().ok());
     let t_engine = Instant::now().as_nanos();
     println!(
         "compositor: {}x{}, {} apps, layout {}, {} theme, tz {:+} min, scale {} %{}{}{} (setup {} us, engine {} us)",
@@ -412,7 +416,7 @@ impl Compositor {
         if now >= self.next_desktop_refresh {
             if self.desktop_scan.is_none() {
                 let apps = self.eng.apps().to_vec();
-                match vibe_rt::thread::spawn(move || desktop::links(&apps)) {
+                match yarixos_rt::thread::spawn(move || desktop::links(&apps)) {
                     Ok(worker) => self.desktop_scan = Some(worker),
                     Err(e) => println!("compositor: desktop scan: {e:?}"),
                 }
@@ -420,18 +424,18 @@ impl Compositor {
             self.next_desktop_refresh = now + 2000;
         }
         if now >= self.next_clock_sync {
-            let local = vibe_rt::time::wall_clock_ns()
+            let local = yarixos_rt::time::wall_clock_ns()
                 .ok()
                 .map(|ns| (ns / 1_000_000) as i64 + self.eng.timezone() as i64 * 60_000);
             self.eng.set_wall_clock(now, local);
             self.next_clock_sync = now + 60_000;
         }
         if now >= self.next_status && self.eng.panel_visible() {
-            let packets = vibe_rt::net::interface().ok().filter(|i| i.present)
+            let packets = yarixos_rt::net::interface().ok().filter(|i| i.present)
                 .map(|i| (i.raw.tx_packets, i.raw.rx_packets));
             let activity = self.sampler.packets.zip(packets)
                 .map_or((false, false), |(old, new)| (new.0 > old.0, new.1 > old.1));
-            let capturing = self.root.as_ref().is_some_and(|h| vibe_rt::sys::http_capture_active(h.raw()).unwrap_or(false));
+            let capturing = self.root.as_ref().is_some_and(|h| yarixos_rt::sys::http_capture_active(h.raw()).unwrap_or(false));
             self.eng.set_capture_active(capturing);
             self.sampler.packets = packets;
             self.eng.set_network_activity(activity.0, activity.1);
@@ -475,7 +479,7 @@ impl Compositor {
         }
         self.rects.clear();
         for r in damage.iter() {
-            let r = r.intersect(&vibe_gfx::Rect::new(0, 0, w, h));
+            let r = r.intersect(&yarixos_gfx::Rect::new(0, 0, w, h));
             if !r.is_empty() {
                 self.rects.push(display::Rect::new(
                     r.x as u32, r.y as u32, r.w as u32, r.h as u32,
@@ -702,7 +706,7 @@ impl Compositor {
                     }
                     if self.opts.perf
                         && let Request::SetSetting {
-                            setting: vibe_proto::Setting::Dark(_),
+                            setting: yarixos_proto::Setting::Dark(_),
                         } = req
                     {
                         let mut waiting = Vec::new();
@@ -725,7 +729,7 @@ impl Compositor {
                     // Malformed: our handles close here; the engine reports and counts it.
                     self.hs.clear();
                     self.eng
-                        .client_message(now, id, &[], &[], &vibe_wm::NoMemory);
+                        .client_message(now, id, &[], &[], &yarixos_wm::NoMemory);
                 }
             }
             self.hs.clear();
@@ -805,7 +809,7 @@ impl Compositor {
                     Command::new("/bin/files").args(["--desktop-delete", &path]).spawn()
                 }),
                 HostAction::PasteDesktop(folder) => self.queue_launch(None, move || {
-                    Command::new("/bin/files").args(["--desktop-paste", folder.as_deref().unwrap_or(vibe_rt::desktop::DIRECTORY)]).spawn()
+                    Command::new("/bin/files").args(["--desktop-paste", folder.as_deref().unwrap_or(yarixos_rt::desktop::DIRECTORY)]).spawn()
                 }),
                 HostAction::OpenDesktop(link) => self.queue_launch(None, move || match link {
                     Some(path) => desktop::open(&path),
@@ -815,16 +819,16 @@ impl Compositor {
                 HostAction::SetVolume(value) => {
                     {
                         let root=self.root.as_ref().unwrap_or(self.display.as_handle());
-                        if let Err(e) = vibe_rt::sys::audio_set_volume(root.raw(), value) {
+                        if let Err(e) = yarixos_rt::sys::audio_set_volume(root.raw(), value) {
                             println!("compositor: volume: {:?}", e);
-                            self.eng.set_audio_volume(vibe_rt::sys::audio_volume().ok());
+                            self.eng.set_audio_volume(yarixos_rt::sys::audio_volume().ok());
                         } else {
-                            self.store.changed(&vibe_proto::Setting::Volume(value), now);
+                            self.store.changed(&yarixos_proto::Setting::Volume(value), now);
                         }
                     }
                 }
                 HostAction::LaunchPinned(ref command) | HostAction::Launch { ref command } => {
-                    let grant = if command == vibe_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { command.as_str() };
+                    let grant = if command == yarixos_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { command.as_str() };
                     self.pending_apps.retain(|(p, _)| matches!(p.try_wait(), Ok(None)));
                     if matches!(a, HostAction::LaunchPinned(_)) && (
                         self.pending_apps.iter().any(|(_, cmd)| cmd == grant)
@@ -839,10 +843,10 @@ impl Compositor {
                     self.queue_launch(key, move || launch(&command, caps));
                 }
                 HostAction::SettingChanged { setting } => {
-                    if let vibe_proto::Setting::TzMinutes(minutes) = &setting {
+                    if let yarixos_proto::Setting::TzMinutes(minutes) = &setting {
                         publish_timezone(&self.display, *minutes);
                     }
-                    if matches!(setting, vibe_proto::Setting::Scale(_)) {
+                    if matches!(setting, yarixos_proto::Setting::Scale(_)) {
                         self.log_display();
                     }
                     self.store.changed(&setting, now)
@@ -857,11 +861,9 @@ impl Compositor {
                         "compositor: {}",
                         if reboot { "reboot" } else { "power off" }
                     );
-                    match &self.root {
-                        Some(r) => {
-                            let _ = sysinfo::poweroff(r, reboot);
-                        }
-                        None => println!("compositor: no root resource, cannot power off"),
+                    if let Some(authority) = &self.root
+                        && let Err(error) = sysinfo::poweroff(authority, reboot) {
+                        println!("compositor: power request failed: {:?}", error);
                     }
                 }
             }
@@ -873,7 +875,7 @@ impl Compositor {
         if reload_desktop { self.next_desktop_refresh = 0; }
         while self.launch_worker.is_none() {
             let Some((key, job)) = self.launch_queue.pop_front() else { break };
-            match vibe_rt::thread::spawn(job) {
+            match yarixos_rt::thread::spawn(job) {
                 Ok(worker) => self.launch_worker = Some((key, worker)),
                 Err(e) => println!("compositor: cannot start launch worker: {e:?}"),
             }
@@ -906,7 +908,7 @@ impl Compositor {
         if self.in_flight.take().is_some() {
             // The host may still be reading the old framebuffer.
             let _ = self.display.wait_present_done(Some(Instant::after(
-                vibe_rt::time::Duration::from_millis(500),
+                yarixos_rt::time::Duration::from_millis(500),
             )));
         }
         let t0 = Instant::now().as_nanos();
@@ -988,7 +990,7 @@ impl Compositor {
         self.wm_seen = (wins, l, s);
     }
 
-    fn upload_cursor(&mut self, kind: Option<vibe_wm::CursorKind>) {
+    fn upload_cursor(&mut self, kind: Option<yarixos_wm::CursorKind>) {
         if self.opts.sw_cursor {
             return;
         }
@@ -1056,7 +1058,7 @@ impl Compositor {
 
 // The `process`/`network` grants (BASIC plus these rights) never carry the secret store's.
 const _: () = {
-    use vibe_rt::abi::rights;
+    use yarixos_rt::abi::rights;
     assert!((rights::BASIC | rights::OPEN_PROCESS | rights::NET_ADMIN) & rights::SECRETS == 0);
 };
 
@@ -1067,12 +1069,13 @@ impl Compositor {
     /// terminal and the program it runs), and for `services` a write-only duplicate of
     /// init's service-control channel. None for other commands.
     fn grant(&self, command: &str) -> Vec<Handle> {
-        use vibe_rt::abi::rights;
+        use yarixos_rt::abi::rights;
         let mut out = Vec::new();
         let Some(g) = self.grants.iter().find(|g| g.command == command) else {
             return out;
         };
         let mut r = if matches!(command, "/bin/monitor" | "/bin/settings") { rights::PACKET_INSPECT } else { 0 };
+        if g.caps & options::caps::DISK_READ != 0 { r |= rights::DISK_READ; }
         if g.caps & options::caps::FILE_INSPECT != 0 { r |= rights::FILE_INSPECT; }
         if g.caps & options::caps::PROCESS != 0 {
             r |= rights::OPEN_PROCESS;
@@ -1090,7 +1093,10 @@ impl Compositor {
             && let Some(h) = self
                 .root
                 .as_ref()
-                .and_then(|root| root.duplicate(rights::BASIC | r).ok())
+                .and_then(|root| {
+                    let available = root.info().ok()?.rights & r;
+                    (available != 0).then(|| root.duplicate(rights::BASIC | available).ok()).flatten()
+                })
         {
             out.push(h);
         }
@@ -1098,7 +1104,7 @@ impl Compositor {
             && let Some(h) = self
                 .root
                 .as_ref()
-                .and_then(|root| root.duplicate(vibe_rt::secret::LAUNCH_RIGHTS).ok())
+                .and_then(|root| root.duplicate(yarixos_rt::secret::LAUNCH_RIGHTS).ok())
         {
             out.push(h);
         }
@@ -1106,7 +1112,7 @@ impl Compositor {
             && let Some(h) = self
                 .services
                 .as_ref()
-                .and_then(|s| vibe_rt::initctl::duplicate_for_app(s).ok())
+                .and_then(|s| yarixos_rt::initctl::duplicate_for_app(s).ok())
         {
             out.push(h);
         }
@@ -1115,7 +1121,7 @@ impl Compositor {
 }
 
 impl Compositor {
-    fn queue_launch(&mut self, key: Option<String>, job: impl FnOnce() -> vibe_rt::Result<process::Process> + Send + 'static) {
+    fn queue_launch(&mut self, key: Option<String>, job: impl FnOnce() -> yarixos_rt::Result<process::Process> + Send + 'static) {
         if self.launch_queue.len() >= 32 {
             println!("compositor: launch queue full");
             return;
@@ -1126,11 +1132,11 @@ impl Compositor {
 
 /// Starts an app: `command` is a path followed by whitespace-separated arguments; `caps` are
 /// passed as startup handles.
-fn launch(command: &str, caps: Vec<Handle>) -> vibe_rt::Result<process::Process> {
+fn launch(command: &str, caps: Vec<Handle>) -> yarixos_rt::Result<process::Process> {
     let result = if let Some(id) = command.strip_prefix("app:") {
-        vibe_rt::launch::app(id)
+        yarixos_rt::launch::app(id)
     } else if command.ends_with(".app") {
-        vibe_rt::bundle::Bundle::load(command).and_then(|b| b.launch())
+        yarixos_rt::bundle::Bundle::load(command).and_then(|b| b.launch())
     } else {
         let mut words = command.split_whitespace();
         let mut cmd = Command::new(words.next().ok_or(Error::INVALID)?).args(words);

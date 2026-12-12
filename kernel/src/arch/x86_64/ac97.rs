@@ -5,7 +5,7 @@ use core::{
     arch::asm,
     sync::atomic::{AtomicU8, AtomicUsize, Ordering, fence},
 };
-use vibe_abi::err;
+use yarixos_abi::err;
 const CHUNK: usize = 8192;
 const LIMIT: usize = 48000 * 4;
 struct Device {

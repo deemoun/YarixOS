@@ -22,54 +22,54 @@ fix one of them in the same change.
 ## Layout
 
 ```
-kernel/        vibe-kernel   the kernel (target aarch64-unknown-none-softfloat, no FP in kernel)
-boot/efi/      vibe-efi      UEFI loader BOOTAA64.EFI (target aarch64-unknown-uefi) + its pure, host-tested
+kernel/        yarixos-kernel   the kernel (target aarch64-unknown-none-softfloat, no FP in kernel)
+boot/efi/      yarixos-efi      UEFI loader BOOTAA64.EFI (target aarch64-unknown-uefi) + its pure, host-tested
                              half (device-tree patching, memory map -> reservations, placement)
-libs/abi/      vibe-abi      kernel<->user ABI: syscall numbers, error codes, shared structs (no_std)
-libs/gfx/      vibe-gfx      2D graphics: surfaces, blitting, shapes, TrueType text (no_std + alloc, host-testable)
-libs/ui/       vibe-ui       widget toolkit on top of vibe-gfx (retained tree, typed messages, "Lagoon" theme)
-libs/proto/    vibe-proto    client <-> compositor wire protocol (no deps)
-libs/wm/       vibe-wm       compositor engine + desktop shell as a pure library (host-testable)
-libs/term/     vibe-term     terminal emulator core: VT parser, screen model, renderer (host-testable)
-libs/fs/       vibe-fs       persistent copy-on-write filesystem (pure library, linked into the kernel and xtask)
-libs/fdt/      vibe-fdt      device tree reader (the kernel's) + editable tree/writer (the loader's), host-tested
-libs/net/      vibe-net      Dual-stack network library: Ethernet, ARP, NDP, SLAAC, ICMP, UDP, TCP, DHCPv4, loopback (pure library,
+libs/abi/      yarixos-abi      kernel<->user ABI: syscall numbers, error codes, shared structs (no_std)
+libs/gfx/      yarixos-gfx      2D graphics: surfaces, blitting, shapes, TrueType text (no_std + alloc, host-testable)
+libs/ui/       yarixos-ui       widget toolkit on top of yarixos-gfx (retained tree, typed messages, "Lagoon" theme)
+libs/proto/    yarixos-proto    client <-> compositor wire protocol (no deps)
+libs/wm/       yarixos-wm       compositor engine + desktop shell as a pure library (host-testable)
+libs/term/     yarixos-term     terminal emulator core: VT parser, screen model, renderer (host-testable)
+libs/fs/       yarix-fs       persistent copy-on-write filesystem (pure library, linked into the kernel and xtask)
+libs/fdt/      yarixos-fdt      device tree reader (the kernel's) + editable tree/writer (the loader's), host-tested
+libs/net/      yarixos-net      Dual-stack network library: Ethernet, ARP, NDP, SLAAC, ICMP, UDP, TCP, DHCPv4, loopback (pure library,
                              linked into the kernel; time, frames and randomness fed in)
-libs/http/     vibe-http     network wire formats for userspace: URLs, DNS messages, HTTP/1.1 client (pull and
+libs/http/     yarixos-http     network wire formats for userspace: URLs, DNS messages, HTTP/1.1 client (pull and
                              push), server-sent events (pure library)
-libs/json/     vibe-json     strict JSON (RFC 8259) parser and serializer (pure library)
-libs/html/     vibe-html     reading web pages (pure library): a tolerant HTML tokenizer, text extraction (title,
+libs/json/     yarixos-json     strict JSON (RFC 8259) parser and serializer (pure library)
+libs/html/     yarixos-html     reading web pages (pure library): a tolerant HTML tokenizer, text extraction (title,
                              headings, lists, tables, `text [n]` links, main content), encodings (UTF-8,
                              windows-1252, UTF-16), strict request URLs and links (IDN as punycode), the address
                              rules and the untrusted-data frame of the agent's `fetch`
-libs/agent/    vibe-agent    the agent's core: provider wire formats (Anthropic Messages, DeepSeek Chat Completions),
+libs/agent/    yarixos-agent    the agent's core: provider wire formats (Anthropic Messages, DeepSeek Chat Completions),
                              the loop as a state machine, tools, sessions, agent.conf (pure library; also the
                              scripted fake model the tests use)
-libs/crypto/   vibe-crypto   cryptography (pure, no_std, no alloc): SHA-2, HMAC, HKDF, ChaCha20, Poly1305,
+libs/crypto/   yarixos-crypto   cryptography (pure, no_std, no alloc): SHA-2, HMAC, HKDF, ChaCha20, Poly1305,
                              ChaCha20-Poly1305, AES-128/256-GCM (bitsliced, constant time), X25519, Ed25519,
                              verify-only ECDSA P-256/P-384 and RSA PKCS#1 v1.5/PSS, constant-time helpers,
                              zeroization, and the ChaCha20 fast-key-erasure `Csprng` the kernel uses; vectors in
                              libs/crypto/tests/vectors
-libs/tls/      vibe-tls      TLS 1.3 client (pure library): the RFC 8446 state machine, record layer, key schedule,
+libs/tls/      yarixos-tls      TLS 1.3 client (pure library): the RFC 8446 state machine, record layer, key schedule,
                              X.509 path validation and host names, the root store format
-libs/ssh/      vibe-ssh      SSH-2 server protocol (pure library): version exchange, binary packets, curve25519
+libs/ssh/      yarixos-ssh      SSH-2 server protocol (pure library): version exchange, binary packets, curve25519
                              key exchange and re-keys (strict KEX), public-key authentication, session channels,
                              `authorized_keys` (and its editing, `authorized`), host key file, sshd.conf (and its
                              rewrite, `conf::edit`); feature `client`: a client half for tests
-libs/flate/    vibe-flate    DEFLATE (RFC 1951) inflate/deflate, gzip (RFC 1952), zlib (RFC 1950), CRC-32, Adler-32:
+libs/flate/    yarixos-flate    DEFLATE (RFC 1951) inflate/deflate, gzip (RFC 1952), zlib (RFC 1950), CRC-32, Adler-32:
                              streaming with fixed memory, levels 0..9 (pure library; for HTTP Content-Encoding, PNG)
-libs/archive/  vibe-archive  tar (ustar, pax, GNU long names) read/write, zip read (zip64), safe member paths
+libs/archive/  yarixos-archive  tar (ustar, pax, GNU long names) read/write, zip read (zip64), safe member paths
                              (pure library; the I/O and extraction rules are /bin/tar's and /bin/unzip's)
-libs/text/     vibe-text     text processing (pure library): linear-time regular expressions (Pike VM; POSIX ERE/BRE
+libs/text/     yarixos-text     text processing (pure library): linear-time regular expressions (Pike VM; POSIX ERE/BRE
                              plus `\d \w \s \b`), diff (Myers, bounded work), unified-patch parsing and applying (path
                              checks), sed's parser and executor, tr, sort keys and field lists, a line reader
-libs/rt/       vibe-rt       userspace runtime: entry point, syscalls, RAII handles, allocator, threads,
+libs/rt/       yarixos-rt       userspace runtime: entry point, syscalls, RAII handles, allocator, threads,
                              std-like sockets and the DNS resolver (`net`), TLS streams and the trust store
                              (`tls`), command-line plumbing (`cli`),
                              working directory and variables (`env`), terminal sessions and `capture`
                              (`session`), the line editor (`lineedit`), service control with init
                              (`initctl`: client, sshd's reporter, and the manager init runs)
-libs/app/      vibe-app      GUI app glue: compositor connection, window buffers, event loop (`run`),
+libs/app/      yarixos-app      GUI app glue: compositor connection, window buffers, event loop (`run`),
                              shared dialogs (file chooser, message box), desktop settings
 user/*/                      userspace programs: init, sh, compositor, the apps (about, widgets, terminal,
                              files, editor, calc, monitor, settings), network tools (ping, curl, wget, nc,
@@ -93,10 +93,10 @@ assets/                      fonts (OFL-licensed) and other data baked into the 
                              the network — Settings -> Network (each a resource handle reduced to
                              that one right); `services` asks init to apply service settings now —
                              Settings -> Remote Login (a write-only duplicate of init's
-                             service-control channel, `vibe_rt::initctl`); `secrets` uses the
+                             service-control channel, `yarixos_rt::initctl`); `secrets` uses the
                              protected secret store — the Agent entry only (a separate resource
                              with exactly `BASIC | SECRETS`, which `/bin/terminal` moves into the
-                             program it starts, `vibe_rt::secret::take_for_launch`))
+                             program it starts, `yarixos_rt::secret::take_for_launch`))
 ```
 
 Userspace is built for `aarch64-unknown-none` (hard float, NEON allowed). The kernel is built for
@@ -129,7 +129,7 @@ only on context switch between user threads.
   simplefb or a VideoCore mailbox framebuffer. The BCM2836 peripheral IRQ
   path handles the ARM basic mailbox, VC4 frame completion, DWC2 hub hotplug, read-only USB disk images, FAT16/32 and boot HID (`nousb` disables it) and SDHOST
   (`pi-sdhost`) or SDHCI (`pi-sd`). The `--image --firmware DIR` build uses
-  the exact tagged MBR in `vibe_abi::card` and selects SDHOST for storage.
+  the exact tagged MBR in `yarixos_abi::card` and selects SDHOST for storage.
   Preserve the GPT data partition path. The opt-in `--gadget` profile
   switches DWC2 to CDC ACM for a privileged shell, 320×240 preview and
   remote input (boards/pi-zero-2w/Connect.html). Keep it disabled by
@@ -188,7 +188,7 @@ With an i8042 keyboard and a firmware framebuffer, init receives the display and
 handles to start the desktop. Base-system mode preserves the framebuffer console.
 Use bootlog for recent startup diagnostics. The native firmware surface uses a supervisor-only
 mapping and a separate userspace shadow VMO. Keep the standalone live desktop independent.
-Native x86 accepts a boot-protocol USB keyboard alongside a USB boot mouse or QEMU tablet on the two root ports of a UHCI controller. The controller uses PCI INTx for reports. Both ARM and x86 use the FAT16/32 and ISO 9660 readers in libs/fs, the read-only logical block interface, the kernel filesystem adapter, shared bulk-only SCSI commands and HID boot-report decoding. Device transitions notify inventory and log watchers. Native Settings uses standard VGA modes when available and scaled firmware scanout otherwise. Boot-attached UHCI bulk-only storage mounts read-only under /media/usbN. Flash media use FAT16/32 on a whole device or MBR primary partition. Data CDs use primary ISO 9660 directories and 2048-byte sectors. Native x86 also accepts i8042 input and mounts an existing whole-disk vibe-fs volume
+Native x86 accepts a boot-protocol USB keyboard alongside a USB boot mouse or QEMU tablet on the two root ports of a UHCI controller. The controller uses PCI INTx for reports. Both ARM and x86 use the FAT16/32 and ISO 9660 readers in libs/fs, the read-only logical block interface, the kernel filesystem adapter, shared bulk-only SCSI commands and HID boot-report decoding. Device transitions notify inventory and log watchers. Native Settings uses standard VGA modes when available and scaled firmware scanout otherwise. Boot-attached UHCI bulk-only storage mounts read-only under /media/usbN. Flash media use FAT16/32 on a whole device or MBR primary partition. Data CDs use primary ISO 9660 directories and 2048-byte sectors. Native x86 also accepts i8042 input and mounts an existing whole-disk yarix-fs volume
 at /data through VirtIO PCI block or SATA AHCI. Writable-handle close, mkdir and rename sync the data volume. The interactive native launcher reuses a personal disk outside the build directory. Keep automated tests isolated from it.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
@@ -241,11 +241,11 @@ userspace).
 - **Syscalls**: `svc #0`, number in `x8`, arguments in `x0..x5`, result in `x0` (negative = `-errno`).
   Numbers and structs live in `libs/abi` and nowhere else.
 - **Filesystem**: read-only system image at `/` (loaded by QEMU `-initrd`, files mapped zero-copy) and the
-  persistent `vibe-fs` volume on virtio-blk at `/data` (`kernel/src/fs/disk.rs`; copy-on-write, committed in
+  persistent `yarix-fs` volume on virtio-blk at `/data` (`kernel/src/fs/disk.rs`; copy-on-write, committed in
   the background, on sync and at power off). A small VFS with a mount table in the kernel. Userspace uses
   the std-like API in `libs/rt/src/fs.rs`.
-- **Secret store** (`kernel/src/fs/secrets.rs`, `vibe_rt::secret`): records in `/data/.secrets`
-  (`vibe_abi::fs::SECRETS_DIR` at the root of the data volume). No path-taking call reaches it: every path from
+- **Secret store** (`kernel/src/fs/secrets.rs`, `yarixos_rt::secret`): records in `/data/.secrets`
+  (`yarixos_abi::fs::SECRETS_DIR` at the root of the data volume). No path-taking call reaches it: every path from
   userspace becomes a `fs::UserPath` (normalised lexically: `.`, `..`, repeated slashes; then the mount that serves
   it), which refuses the store and anything below it with `ACCESS`, whether or not it exists (open, create, mkdir,
   unlink, rmdir, rename from or to, stat, statfs, spawn); listings of the volume's root leave it out. Record names
@@ -259,16 +259,16 @@ userspace).
   at rest), old blocks of a replaced or removed record (copy-on-write, no secure delete), and a kernel without
   this guard booted on the same disk.
 - **Network** (`kernel/src/net/`, `drivers/virtio/net.rs`): one virtio-net interface plus loopback, IPv4 and IPv6 (TLS is
-  userspace: see TLS below). The `vibe-net` stack runs behind one mutex; a `net` kernel thread does the device- and
+  userspace: see TLS below). The `yarixos-net` stack runs behind one mutex; a `net` kernel thread does the device- and
   time-driven work (woken by the NIC interrupt and the stack's one-shot deadline: an idle network takes no wakeups).
-  Sockets are `Socket` objects (`READABLE`/`WRITABLE`/`PEER_CLOSED`), syscalls 140..=159 (`vibe_abi::net` documents
+  Sockets are `Socket` objects (`READABLE`/`WRITABLE`/`PEER_CLOSED`), syscalls 140..=159 (`yarixos_abi::net` documents
   the model). DHCP in the background by default; kernel command line `ip=ADDR/PREFIX,GATEWAY[,DNS]` or `net=off`. Name
-  resolution is userspace (`vibe_rt::net::Resolver`, `/etc/hosts`). Userspace uses `libs/rt/src/net.rs`. Whoever shows
+  resolution is userspace (`yarixos_rt::net::Resolver`, `/etc/hosts`). Userspace uses `libs/rt/src/net.rs`. Whoever shows
   the interface waits on a net watch (`NET_WATCH`, signalled on link and configuration changes, never for traffic)
-  instead of polling. The saved configuration is `/data/etc/net.conf` (format and checks in `vibe_http::netconf`;
+  instead of polling. The saved configuration is `/data/etc/net.conf` (format and checks in `yarixos_http::netconf`;
   written by Settings, applied by init): defaults (DHCP) < the file < the command line. Memory: no network
   allocation needs a block above one page except a datagram's own bytes (fallible: refused or dropped, counted).
-  TCP buffers (`vibe_net::ring`) have a fixed capacity charged to the buffer budget at setup but hold 4 KiB pages
+  TCP buffers (`yarixos_net::ring`) have a fixed capacity charged to the buffer budget at setup but hold 4 KiB pages
   only while data sits in them (an idle connection: none); a page that cannot be had refuses a send
   (`NO_MEMORY`) or drops a segment (resent). Syscalls move stream data a page at a time; the socket table,
   readiness batches and `NET_SOCKETS` work in page-sized pieces; loopback segments shrink to a page when no
@@ -282,16 +282,16 @@ userspace).
   The single-interface configuration tracks one autonomous /64, one default router and
   one advertised IPv6 DNS server. IPv6 extension headers, fragmentation and DHCPv6
   are outside this implementation.
-- **Randomness** (`kernel/src/random.rs`): one kernel CSPRNG (`vibe_crypto::rand::Csprng`, ChaCha20 with
+- **Randomness** (`kernel/src/random.rs`): one kernel CSPRNG (`yarixos_crypto::rand::Csprng`, ChaCha20 with
   fast key erasure) seeded from virtio-rng (`drivers/entropy.rs`) on first use and reseeded at most once a
   minute; each request expands a one-use key outside the lock. `RANDOM` (160) fills a user buffer
-  (`vibe_rt::random::fill`). It **fails closed**: no entropy source, `UNSUPPORTED`, never weak bytes. Kernel
+  (`yarixos_rt::random::fill`). It **fails closed**: no entropy source, `UNSUPPORTED`, never weak bytes. Kernel
   code takes randomness from `random::fill`, not from the entropy driver. The network stack gets two separate
-  draws: its ISN/port SipHash key and the seed of the generator for values sent in the clear (`vibe_net::rng`).
+  draws: its ISN/port SipHash key and the seed of the generator for values sent in the clear (`yarixos_net::rng`).
 - **Data-independent timing**: on CPUs with FEAT_DIT (Apple Silicon under HVF; not TCG's cortex-a72) every CPU
   sets PSTATE.DIT at bring-up and every user thread starts with it in its SPSR (`arch::cpu::enable_dit`,
   `TrapFrame::new_user`); the `nodit` boot argument turns it off for measurements.
-- **TLS** (`libs/tls`, glue `vibe_rt::tls`): a TLS 1.3 client only (RFC 8446). Suites `TLS_CHACHA20_POLY1305_SHA256`
+- **TLS** (`libs/tls`, glue `yarixos_rt::tls`): a TLS 1.3 client only (RFC 8446). Suites `TLS_CHACHA20_POLY1305_SHA256`
   (preferred), `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`; x25519 only (a HelloRetryRequest for another group
   is a clear error: no constant-time P-256 yet); server certificates ECDSA P-256/P-384, RSA 2048..8192 (PSS in
   CertificateVerify, PKCS#1 v1.5 in certificates), Ed25519; SHA-1/MD5 refused. X.509 validation: strict DER
@@ -324,16 +324,16 @@ userspace).
 - The kernel exposes the display as a `Display` object (mode info, framebuffer `Vmo`, `present(rects)`).
 - The **compositor is a userspace process**. Clients render into shared `Vmo` surfaces and talk to the
   compositor over a `Channel`. Damage-tracked: only changed rectangles are composited and flushed.
-- `vibe-gfx` is pure computation (no syscalls, no globals) so it is unit-tested and benchmarked on the host.
+- `yarixos-gfx` is pure computation (no syscalls, no globals) so it is unit-tested and benchmarked on the host.
 - **UI scale** (100/125/150/175/200 %, a desktop setting like the resolution): sizes given to the toolkit
-  (builder widths, paddings, icon sizes, `WindowOptions`) are *logical* units; `vibe_ui::Scale::px` turns
+  (builder widths, paddings, icon sizes, `WindowOptions`) are *logical* units; `yarixos_ui::Scale::px` turns
   them into physical pixels (the rounding and hairline rule lives there), so layout, damage and drawing stay in
   integer pixels and text/icons are rasterized at the scaled size. The wire protocol and the compositor are
   physical; custom canvases scale their own lengths with `CanvasDraw::px`. At 100 % output is unchanged.
 
 Keep blocking launches, filesystem scans and long-running app work off UI threads. Toolkit apps can use `Context::background` to deliver results as UI messages.
 
-Desktop callers use `vibe_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
+Desktop callers use `yarixos_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
 
 File Activity (`/bin/fileactivity`) receives a reduced `FILE_INSPECT` resource from the desktop launcher. Its single live channel reports successful userspace file operations, process identity, uptime, transferred bytes for reads/writes, and paths. File handles report their path at open. Rename includes both paths. Capture excludes the observer's own operations and secret-store calls. The monitor keeps the newest 256 rows and reports channel overflow on the next delivered event.
 
@@ -383,7 +383,7 @@ passes its service capability to arbitrary commands or SSH sessions.
 ## Command line
 
 - **Streams**: a command-line program gets startup handles 0 = input and 1 = output (byte streams: a
-  channel, the console or a file) and, in a terminal, a `vibe_rt::tty` control channel (window size,
+  channel, the console or a file) and, in a terminal, a `yarixos_rt::tty` control channel (window size,
   Ctrl-C). The **error stream** is optional and declared, never guessed: `Command::stderr(h)` appends `h`
   last and records its index in the startup blob after the environment (`"\x1d"`, `stderr=N`; never
   inherited), where `process::take_stderr` finds it (the control channel and init's lookups skip it).
@@ -400,12 +400,12 @@ passes its service capability to arbitrary commands or SSH sessions.
   and the queued input; a Ctrl-C that ends the foreground job discards the input queued behind it (one
   a program caught leaves the queue to it). Nothing typed before a Ctrl-C runs after it (input and
   notices are two queues: a paste holding a Ctrl-C may lose what follows it too).
-- **Terminal applications** can take standard descriptors through `vibe_rt::posix::Stdio`.
+- **Terminal applications** can take standard descriptors through `yarixos_rt::posix::Stdio`.
   `isatty` queries the actual descriptor. A sized session marks its byte-stream channels at
   creation, so duplicates keep their terminal identity through shell redirections. The mark
   conveys no authority. `next_event` waits for input, resize, interrupt, hang-up or a monotonic
   deadline using the existing terminal control channel.
-- **Sessions** (`vibe_rt::session`): the terminal side of that convention, shared by the GUI terminal, the
+- **Sessions** (`yarixos_rt::session`): the terminal side of that convention, shared by the GUI terminal, the
   serial console and any remote shell: `Session::spawn(cmd, Some(winsize))`, `read_output(budget, f)`
   (back-pressure, bounded work per call), `send`/`flush`/`close_input`, `set_size`, `interrupt` (applies the
   rule), `try_status`, `kill`; never blocks, its handles go into any wait set. `Child` is the same rule for a
@@ -423,18 +423,18 @@ passes its service capability to arbitrary commands or SSH sessions.
   32 bytes. The worker signals readiness and awaits a start message on a dedicated
   channel. The caller publishes stdout only on success (64 KiB maximum, 10 s deadline).
   Errors go to stderr and return status 1. Invalid invocation returns 2.
-- **Browser** (`user/browser`) is an open toolkit app. It defaults to https://yarygintech.com/. A worker loads pages through `vibe_webclient::document`, tokenizes HTML and lays out proportional text. The same worker processes simple CSS, PNG, JPEG, static WebP and SVG with bounded same-origin or local resource loads. Grid uses 16-bit occupancy masks and measures spanning items before positioning rows. Grid and flex containers share vertical alignment and retain box geometry for layout, rounded backgrounds, solid borders and padded links. The canvas uses a sorted run list with prefix bottom edges to find visible text and images across rows. Keep grid templates in the page table, capped at 16 tracks per axis. Resolve percentages against physical parent dimensions once. Test rendering with `cargo test -p browser --lib` and `cargo test -p yarix-webp`, and navigation with `python3 xtask/tests/yarixscript.py`.
+- **Browser** (`user/browser`) is an open toolkit app. It defaults to https://yarygintech.com/. A worker loads pages through `yarixos_webclient::document`, tokenizes HTML and lays out proportional text. The same worker processes simple CSS, PNG, JPEG, static WebP and SVG with bounded same-origin or local resource loads. Grid uses 16-bit occupancy masks and measures spanning items before positioning rows. Grid and flex containers share vertical alignment and retain box geometry for layout, rounded backgrounds, solid borders and padded links. The canvas uses a sorted run list with prefix bottom edges to find visible text and images across rows. Keep grid templates in the page table, capped at 16 tracks per axis. Resolve percentages against physical parent dimensions once. Test rendering with `cargo test -p browser --lib` and `cargo test -p yarix-webp`, and navigation with `python3 xtask/tests/yarixscript.py`.
   HTML files and desktop HTML shortcuts open directly in /bin/browser.
 - **Web loading** (`libs/webclient`) is shared by Browser and YarixScript. Only
   YarixScript uses the isolated Links 2.25 formatter (`ports/links`, /bin/links-render)
   for headless text, links and form controls. No terminal browser is installed.
 - **awk** (`user/awk`, `ports/eawk`) installs the eawk interpreter as `/bin/awk`.
   CLI and shebang coverage runs in the guest as `tests shell::awk_port`.
-- **Environment** (`vibe_rt::env`): the working directory and variables travel in the startup argument blob
+- **Environment** (`yarixos_rt::env`): the working directory and variables travel in the startup argument blob
   after the arguments (behind the marker element `"\x1e"`; all of it within `process::ARGS_ROOM`, 4081
   bytes: `limits::ARGS_MAX` less the room an error stream's declaration needs, kept always; else
   `TOO_BIG`), are parsed on first use and inherited by children
-  (`Command::current_dir`/`env`/`env_remove`/`env_clear`). Relative paths in `vibe_rt::fs` resolve against
+  (`Command::current_dir`/`env`/`env_remove`/`env_clear`). Relative paths in `yarixos_rt::fs` resolve against
   the working directory (default `/data`, else `/`); the kernel and `Command::new` take absolute paths only.
 - **Shell** (`/bin/sh`; its pure half — parser into a tree, expansion, arithmetic, `test`/`[[`, `printf`,
   `read` splitting, patterns — is the host-tested library in `user/sh/src/`, the binary runs the tree):
@@ -552,7 +552,7 @@ passes its service capability to arbitrary commands or SSH sessions.
   exit 0 same / 1 different / 2 trouble), `patch` (`-p N -R --dry-run -i FILE [FILE]`; unified diffs, several
   files, exact context then offset search, no fuzz; refuses absolute and `..` names after `-p`, no `-p`: the base
   name; each file written whole and atomically or not at all, no `.rej`; exit 1 a file failed, 2 trouble); files as
-  arguments, or the input stream. Regex syntax (`vibe_text::regex`): leftmost-longest, linear time, no
+  arguments, or the input stream. Regex syntax (`yarixos_text::regex`): leftmost-longest, linear time, no
   back-references, counted repeats up to 1000.
 - **Archives**: `gzip [-d -c -k -f -t -n -v -q -1..-9] [FILE...]` (`FILE` <-> `FILE.gz`, input removed unless
   `-k`/`-c`, an existing output kept unless `-f`; no file: the streams), `gunzip` (= `gzip -d`), `zcat`
@@ -571,7 +571,7 @@ passes its service capability to arbitrary commands or SSH sessions.
   central directory 16 MiB (read whole; entry count checked against it), zip entries inflated to at most
   their declared size + 1 byte; overlapping zip entries refuse the archive. No compression output to a
   terminal check (a pipe and a terminal are both channels).
-- **Remote shell** (`/bin/sshd` on the pure `vibe-ssh`, whose docs hold the threat model): off by default;
+- **Remote shell** (`/bin/sshd` on the pure `yarixos-ssh`, whose docs hold the threat model): off by default;
   enabled by `/data/etc/sshd.conf` (`enabled = yes`, `port = 22`) or the boot argument `sshd=on|off|PORT`
   (defaults < file < command line; init starts it). One suite only: `curve25519-sha256`, `ssh-ed25519`,
   `chacha20-poly1305@openssh.com`, strict KEX required (OpenSSH >= 9.6). Public-key login only, `ssh-ed25519`
@@ -581,11 +581,11 @@ passes its service capability to arbitrary commands or SSH sessions.
   `ssh host CMD` runs `sh -c CMD` on plain streams (`TERM=dumb`; its error stream is the client's stderr,
   SSH extended data; a pty has one stream) with its exit status; `env` passes `LANG`, `LC_*` and (without a
   pty) `TERM`. In a pty, Ctrl-C follows the type-ahead rule above
-  (`vibe_ssh::typed`). Refused: forwarding of any kind, agent/X11, subsystems (no sftp/scp). The shell
+  (`yarixos_ssh::typed`). Refused: forwarding of any kind, agent/X11, subsystems (no sftp/scp). The shell
   gets no root resource (no `poweroff`); ending a session kills `sh`, not what it started. Limits: 6
   connections, 3 authenticating (when full, a newcomer pushes out a random connection of the lowest class
   present: no identification yet, else key exchange not finished; refused if all have keys in place:
-  `vibe_ssh::admit`; identification 5 s, key exchange 10 s, login
+  `yarixos_ssh::admit`; identification 5 s, key exchange 10 s, login
   30 s from the connection's start), 2 sessions each, 4 accepts per loop turn, `authorized_keys` read at
   the first key offered, lines about unauthenticated connections rate-limited; an idle client is probed every
   `alive_interval` s (sshd.conf, 60) and dropped after `alive_count` (3) unanswered probes. init restarts
@@ -604,9 +604,9 @@ passes its service capability to arbitrary commands or SSH sessions.
   server (sshd reports its public key to init before Ready; carried in `SshdState`), never from a file; when the
   server is not running the `.pub` file is shown, labelled "from the server's last start" (sshd rewrites a missing
   or stale `.pub` at every start). The files stay the truth: the page rewrites
-  `sshd.conf` with `vibe_ssh::conf::edit` (only `enabled`/`port` change, every other byte kept) and
-  `authorized_keys` with `vibe_ssh::authorized` (sshd's own line rule), atomically, then asks init to reload.
-  **Service control** (`vibe_rt::initctl`, init's side `initctl::manager`): init runs sshd inside its one wait
+  `sshd.conf` with `yarixos_ssh::conf::edit` (only `enabled`/`port` change, every other byte kept) and
+  `authorized_keys` with `yarixos_ssh::authorized` (sshd's own line rule), atomically, then asks init to reload.
+  **Service control** (`yarixos_rt::initctl`, init's side `initctl::manager`): init runs sshd inside its one wait
   set and owns a capability channel; holding a write-only duplicate (rights exactly `TRANSFER|WRITE|WAIT`) is
   the authority. The session gets one it may duplicate (the compositor hands it to `services` apps only), test
   boots give one to `/bin/tests`. The local console shell and the default desktop Terminal
@@ -648,16 +648,16 @@ cargo xtask screenshot F.png # boot headless, optionally inject input (--script 
 cargo xtask run --ssh [PORT] --ssh-key FILE.pub   # + sshd, 127.0.0.1:PORT (2222) forwarded; authorizes FILE.pub
                              # in the data disk (target/vibeos/disk.img unless --disk)
 cargo xtask e2e --only ssh   # the host's OpenSSH client against the guest's sshd (two boots; skipped without ssh)
-cargo test -p vibe-gfx       # host unit tests for pure libraries (same for vibe-ui, vibe-wm, vibe-term, vibe-proto,
-                             # vibe-fs, vibe-net, vibe-http, vibe-json, vibe-html, vibe-agent, vibe-crypto, vibe-ssh,
-                             # vibe-tls, vibe-flate, vibe-archive, vibe-text; `-p sh` the shell's parser and patterns,
-                             # `-p vibe-rt` the runtime's pure parts: paths, environment encoding, line editor;
+cargo test -p yarixos-gfx       # host unit tests for pure libraries (same for yarixos-ui, yarixos-wm, yarixos-term, yarixos-proto,
+                             # yarix-fs, yarixos-net, yarixos-http, yarixos-json, yarixos-html, yarixos-agent, yarixos-crypto, yarixos-ssh,
+                             # yarixos-tls, yarixos-flate, yarixos-archive, yarixos-text; `-p sh` the shell's parser and patterns,
+                             # `-p yarixos-rt` the runtime's pure parts: paths, environment encoding, line editor;
                              # `-p gzip`, `-p tar`, `-p unzip` the tools' options and names)
-cargo test -p vibe-flate --release -- --ignored      # + 2M mutations, host gzip and python3 zlib both ways, ratio and speed
-cargo test -p vibe-archive --release -- --ignored    # + 1M mutations, host bsdtar/GNU tar both ways, zip, python3 zip64
-cargo test -p vibe-crypto --release -- --ignored     # + RFC 7748's 10^6 iterations, python3/ssh-keygen/sshd interop
-cargo test -p vibe-ssh --release -- --ignored        # + the host's OpenSSH client against the library (MiBs, re-keys)
-cargo test -p vibe-tls --release -- --ignored --test-threads 1   # + openssl s_server on 127.0.0.1 (each suite and
+cargo test -p yarixos-flate --release -- --ignored      # + 2M mutations, host gzip and python3 zlib both ways, ratio and speed
+cargo test -p yarixos-archive --release -- --ignored    # + 1M mutations, host bsdtar/GNU tar both ways, zip, python3 zip64
+cargo test -p yarixos-crypto --release -- --ignored     # + RFC 7748's 10^6 iterations, python3/ssh-keygen/sshd interop
+cargo test -p yarixos-ssh --release -- --ignored        # + the host's OpenSSH client against the library (MiBs, re-keys)
+cargo test -p yarixos-tls --release -- --ignored --test-threads 1   # + openssl s_server on 127.0.0.1 (each suite and
                              # key type, HRR, KeyUpdate both ways, large transfers, TLS 1.2-only, bad chains) and the
                              # X.509 corpus regenerated live (OpenSSL 3+, python3; throw-away keys under target/)
 ```
@@ -686,9 +686,9 @@ their records; a second front (`agenttls2=`) is certified by a CA the image does
 user certificate: no key may reach it), and no request to any fake server may carry the `LEAKMARK` input the tests type
 after a key prompt. No test uses a real API key.
 
-The agent (`/bin/agent`, launcher entry "Agent") reaches the model in one of two ways (`vibe_agent::config::choose_route`):
+The agent (`/bin/agent`, launcher entry "Agent") reaches the model in one of two ways (`yarixos_agent::config::choose_route`):
 **directly** over HTTPS with an API key kept in the protected secret store (`/data/.secrets/anthropic|deepseek`,
-format `vibe_agent::keystore`: version, provider, origin, key), or through the **relay** on the host, which holds the
+format `yarixos_agent::keystore`: version, provider, origin, key), or through the **relay** on the host, which holds the
 keys and forwards over HTTPS with the host's curl. An `endpoint` (agent.conf or `--endpoint`; always `http://`) means
 the relay, even with a stored key (the agent then says the key is not used). Otherwise, when the agent holds the
 store's capability (only the launcher's Agent entry gives it: compositor -> `/bin/terminal` -> `/bin/agent`, which
@@ -779,7 +779,7 @@ window's layout. Settings → Files chooses the default for new windows (`/data/
 single when absent; older installations may use `/data/etc/files-layout`).
 
 The compositor draws Home and desktop shortcuts below windows. Files creates individual
-`.ylink` records in `/data/home/Desktop` through `vibe_rt::desktop` and notifies the compositor
+`.ylink` records in `/data/home/Desktop` through `yarixos_rt::desktop` and notifies the compositor
 with `RefreshDesktop` (request 20). The host reads the records, and the pure window manager
 caches visible icon tiles. Shortcut targets are passed as paths, with no shell expansion or
 launcher capability grants. Home uses Files' normal startup behavior, including its diskless fallback.

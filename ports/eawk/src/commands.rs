@@ -6,7 +6,7 @@ use crate::{
     platform::BufReader,
 };
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use vibe_rt::{
+use yarixos_rt::{
     Handle, Result,
     abi::rights,
     channel::Channel,
@@ -39,7 +39,7 @@ impl Commands {
     }
 
     fn spawn(&self, cmd: &str, input: Option<Handle>, output: Option<Handle>) -> Result<Process> {
-        let [stdin, stdout, stderr] = self.streams.as_ref().ok_or(vibe_rt::Error::BAD_HANDLE)?;
+        let [stdin, stdout, stderr] = self.streams.as_ref().ok_or(yarixos_rt::Error::BAD_HANDLE)?;
         let input = match input {
             Some(h) => h,
             None => stdin.duplicate(rights::SAME)?,

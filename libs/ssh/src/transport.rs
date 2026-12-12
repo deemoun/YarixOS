@@ -24,7 +24,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use vibe_crypto::aead::ChaCha20Poly1305OpenSsh;
+use yarixos_crypto::aead::ChaCha20Poly1305OpenSsh;
 
 use crate::error::{Error, Result};
 

@@ -80,7 +80,7 @@ pub(super) fn startup_args(args: &[u8]) -> (&[u8], String) {
     }
 }
 // Hardware entropy for glibc's AT_RANDOM stack and pointer guards.
-fn hw_random(bytes: &mut [u8]) -> bool {
+pub(super) fn hw_random(bytes: &mut [u8]) -> bool {
     use core::arch::x86_64::{__cpuid, _rdrand64_step};
     if __cpuid(1).ecx & (1 << 30) == 0 { return false; }
     for chunk in bytes.chunks_mut(8) {
@@ -146,6 +146,7 @@ pub(super) fn stack(root: &Root, args: &[u8], env: &[u8], data: &[u8], bias: usi
 }
 fn errno(e: i64) -> i64 {
     match e {
+        err::BAD_ELF => -8,
         err::NOT_FOUND => -2,
         err::BAD_HANDLE => -9,
         err::SHOULD_WAIT => -11,
@@ -585,11 +586,9 @@ pub(in super::super) fn call(
             } else {
                 (a as isize, b, c)
             };
-            let raw = string(r, ptr)?;
-            if at != -100 && !raw.starts_with(b"/") {
-                return Err(-9);
-            }
-            let name = path(&p.lx.cwd, raw)?;
+            // Let QSaveFile fall back to a named temporary file.
+            if flags & 0x400000 != 0 { return Err(-95); }
+            let name = at_path(p, at as usize, string(r, ptr)?)?;
             let obj = if let Some(zone) = crate::linux_timezone::ZoneFile::open(&name) {
                 if flags & 3 != 0 { return Err(-30); }
                 if flags & 0x10000 != 0 { return Err(-20); }
@@ -695,6 +694,44 @@ pub(in super::super) fn call(
             0
         }
         95 => core::mem::replace(&mut p.lx.umask, a as u16 & 0o777) as i64,
+        90 | 268 => {
+            let (dir, ptr, mode) = if f.rax == 90 { (-100isize as usize, a, b) } else { (a, b, c) };
+            let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
+            let ino = crate::disk::lookup(&local).map_err(errno)?;
+            crate::disk::chmod(ino, mode as u16 & 0o777).map_err(errno)?;
+            0
+        }
+        91 => {
+            let Object::Disk(file, ..) = p.get(fd(a)?).map_err(errno)? else { return Err(-30) };
+            crate::disk::chmod(file.ino, b as u16 & 0o777).map_err(errno)?;
+            0
+        }
+        74 | 75 => {
+            match p.get(fd(a)?).map_err(errno)? {
+                Object::Disk(..) => crate::disk::sync().map_err(errno)?,
+                Object::File(..) => (),
+                _ => return Err(-22),
+            }
+            0
+        }
+        82 | 264 | 316 => {
+            if f.rax == 316 && f.r8 != 0 { return Err(-22); }
+            let cwd = -100isize as usize;
+            let (src, old, dst, new) = if f.rax == 82 { (cwd, a, cwd, b) } else { (a, b, c, d) };
+            let from = disk(&at_path(p, src, string(r, old)?)?)?.ok_or(-30)?;
+            let to = disk(&at_path(p, dst, string(r, new)?)?)?.ok_or(-30)?;
+            crate::disk::rename(&from, &to).map_err(errno)?;
+            0
+        }
+        84 | 87 | 263 => {
+            let (dir, ptr, flags) = if f.rax == 263 { (a, b, c) } else {
+                (-100isize as usize, a, if f.rax == 84 { 0x200 } else { 0 })
+            };
+            if flags & !0x200 != 0 { return Err(-22); }
+            let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
+            crate::disk::remove(&local, flags != 0).map_err(errno)?;
+            0
+        }
         83 | 258 => {
             let (dirfd, ptr, mode) = if f.rax == 258 { (a, b, c) } else { (-100isize as usize, a, b) };
             let name = at_path(p, dirfd, string(r, ptr)?)?;
@@ -708,11 +745,53 @@ pub(in super::super) fn call(
         }
         46|47=>{
             if c & !(0x40000000|0x4000|0x40)!=0{return Err(-95)}
-            if !matches!(p.get(fd(a)?).map_err(errno)?,Object::Channel(_)){return Err(-88)}
+            let Object::Channel(ep)=p.get(fd(a)?).map_err(errno)?.clone() else { return Err(-88) };
             let send=f.rax==46;
+            let access=if send {rights::WRITE} else {rights::READ};
+            if ep.rights & access == 0 {return Err(-13)}
+            let control=super::super::local_names::Control::parse(b,send,|ptr,buf|r.copy_in(ptr,buf).map_err(errno))?;
+            // Preserve msg_controllen when the scheduler retries a blocked call.
+            let ready=if send {signals::WRITABLE} else {signals::READABLE};
+            if c & 0x40 == 0 && !ep.nonblocking.get() && ep.signals() & (ready|signals::PEER_CLOSED)==0 {
+                park(s,fd(a)?,ready|signals::PEER_CLOSED);
+                return Ok(None)
+            }
             let (ptr,len)=super::super::local_names::message_span(b,send,|p,buf|r.copy_in(p,buf).map_err(errno),|p,buf|r.copy_out(p,buf).map_err(errno))?;
             if len==0{return Ok(Some(0))}
+            if control.file.is_some() || (!send && ep.has_file()) {
+                if !matches!(*ep.local.borrow(),Some(super::super::channel::Local::Connected(_))) {return Err(-107)}
+                if let Some(source)=control.file {
+                    let obj=p.get(fd(source as usize)?).map_err(errno)?.clone();
+                    if !matches!(obj,Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null) {return Err(-95)}
+                    let byte=get::<u8>(r,ptr).map_err(errno)?;
+                    ep.send(alloc::vec![byte],alloc::vec![obj]).map_err(errno)?;
+                } else {
+                    ep.front(|bytes,objects|{
+                        if bytes.len()!=1 || objects.len()!=1 {return Err(-22)}
+                        if !matches!(objects[0],Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null) {return Err(-95)}
+                        r.copy_out(ptr,bytes).map_err(errno)?;
+                        let received=if control.fits(){p.add(objects[0].clone()).ok().map(|h|(h-1) as u32)}else{None};
+                        if let Err(e)=control.deliver(received,|addr,data|r.copy_out(addr,data).map_err(errno)){
+                            if let Some(n)=received {p.handles[n as usize]=None;}
+                            return Err(e)
+                        }
+                        if let Some(n)=received {
+                            if c&0x40000000!=0 {p.lx.cloexec.insert(n as usize);}
+                        }
+                        Ok(())
+                    })?;
+                }
+                return Ok(Some(1))
+            }
             return transfer(s,a,ptr,len,send,c&0x40!=0)
+        }
+        51 => {
+            let Object::Channel(ep)=p.get(fd(a)?).map_err(errno)? else {return Err(-88)};
+            if !matches!(*ep.local.borrow(),Some(super::super::channel::Local::Connected(_))) {return Err(-95)}
+            let len=get::<u32>(r,c).map_err(errno)?.min(2);
+            r.copy_out(b,&1u16.to_ne_bytes()[..len as usize]).map_err(errno)?;
+            put(r,c,&2u32).map_err(errno)?;
+            0
         }
         41|42|43|49|50|55|288 => {
             let blocking_accept = matches!(f.rax,43|288) &&

@@ -1,4 +1,4 @@
-"""Provision the writable whole-disk vibe-fs volume for a native x86 session."""
+"""Provision the writable whole-disk yarix-fs volume for a native x86 session."""
 import argparse
 import os
 from pathlib import Path
@@ -30,7 +30,7 @@ def existing(path):
             image.seek(offset)
             if image.read(8) == b"VIBEFS\x00\x01":
                 return True
-    raise ValueError(f"{path} has no vibe-fs signature. Choose a different --data path.")
+    raise ValueError(f"{path} has no yarix-fs signature. Choose a different --data path.")
 
 
 def provision(path):
@@ -40,8 +40,8 @@ def provision(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as staging:
         image = Path(staging) / "data.img"
-        subprocess.run(["cargo", "run", "--quiet", "--locked", "-p", "vibe-fs",
-                        "--features", "std", "--example", "vibefs", "--",
+        subprocess.run(["cargo", "run", "--quiet", "--locked", "-p", "yarix-fs",
+                        "--features", "std", "--example", "yarix-fs", "--",
                         "mkfs", str(image), "--size", "512M"], cwd=ROOT, check=True)
         image.chmod(0o600)
         # Publish a complete image only if another launcher hasn't created it first.

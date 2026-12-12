@@ -1,7 +1,7 @@
 //! Read-only files from the same system-image format used by the ARM kernel.
 use crate::once::Once;
 use alloc::{collections::BTreeMap, string::String};
-use vibe_abi::{DirEntry, Stat, fs, image as format};
+use yarixos_abi::{DirEntry, Stat, fs, image as format};
 
 #[derive(Clone, Copy)]
 pub struct Node {
@@ -121,7 +121,7 @@ impl Node {
     }
 }
 
-pub fn stats()->vibe_abi::StatFs{
+pub fn stats()->yarixos_abi::StatFs{
     let bytes=include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"),"/system.img")).len();
-    let mut st=vibe_abi::StatFs{fs_id:1,block_size:4096,total_blocks:bytes.div_ceil(4096) as u64,flags:fs::FLAG_READ_ONLY,..Default::default()};st.name[..12].copy_from_slice(b"system image");st
+    let mut st=yarixos_abi::StatFs{fs_id:1,block_size:4096,total_blocks:bytes.div_ceil(4096) as u64,flags:fs::FLAG_READ_ONLY,..Default::default()};st.name[..12].copy_from_slice(b"system image");st
 }

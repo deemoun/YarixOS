@@ -1,9 +1,9 @@
 //! The stored key's record format, origins, selection of the route, and the helpers that keep
 //! the key out of text.
 
-use vibe_agent::ProviderId;
-use vibe_agent::config::{Config, Route, StoredKeys, choose_route};
-use vibe_agent::keystore::{self, Origin, Record};
+use yarixos_agent::ProviderId;
+use yarixos_agent::config::{Config, Route, StoredKeys, choose_route};
+use yarixos_agent::keystore::{self, Origin, Record};
 
 const KEY: &[u8] = b"sk-ant-api03-FAKE_fake-0123456789abcdefABCDEF";
 

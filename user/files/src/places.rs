@@ -5,8 +5,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use files_core::path::join;
-use vibe_rt::fs;
-use vibe_ui::{Icon, ListModel, Row, Tone};
+use yarixos_rt::fs;
+use yarixos_ui::{Icon, ListModel, Row, Tone};
 
 /// Where the user's files live (on the persistent disk).
 pub const HOME: &str = "/data/home";
@@ -34,7 +34,7 @@ pub fn ensure_home() -> bool {
     for (name, _) in STANDARD {
         let _ = fs::create_dir(&join(HOME, name));
     }
-    vibe_rt::println!("files: created the home folder {}", HOME);
+    yarixos_rt::println!("files: created the home folder {}", HOME);
     true
 }
 
@@ -68,11 +68,11 @@ impl Places {
         v.push(Place {
             name: "Applications",
             icon: Icon::Grid,
-            path: String::from(vibe_rt::bundle::SYSTEM),
+            path: String::from(yarixos_rt::bundle::SYSTEM),
             available: true,
         });
-        if fs::exists(vibe_rt::bundle::INSTALLED) {
-            v.push(Place { name: "Installed Apps", icon: Icon::Grid, path: String::from(vibe_rt::bundle::INSTALLED), available: true });
+        if fs::exists(yarixos_rt::bundle::INSTALLED) {
+            v.push(Place { name: "Installed Apps", icon: Icon::Grid, path: String::from(yarixos_rt::bundle::INSTALLED), available: true });
         }
         Places(v)
     }

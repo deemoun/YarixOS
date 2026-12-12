@@ -1,11 +1,11 @@
-//! Syscall implementations (one function per call, in `vibe_abi::sys` order).
+//! Syscall implementations (one function per call, in `yarixos_abi::sys` order).
 
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use vibe_abi::{
+use yarixos_abi::{
     CPU_ANY, DEADLINE_INFINITE, DirEntry, EXIT_KILLED, FileInfo, HandleInfo, ReadResult, SpawnArgs,
     SysInfo, VmoInfo, WaitItem, info, limits, rights, sys, vm as prot,
 };
@@ -99,6 +99,17 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::FUTEX_WAKE => futex_wake(a[0], a[1]),
         sys::TIMER_CREATE => timer_create(),
         sys::TIMER_SET => timer_set(hv(a[0])?, a[1]),
+        sys::DISK_READ => {
+            proc::current().get::<Resource>(hv(a[0])?, rights::DISK_READ)?;
+            let len = a[4] as usize;
+            if len == 0 || len > 65536 { return Err(Error::INVALID); }
+            let dev = crate::drivers::block::devices().get(a[1] as usize).cloned().ok_or(Error::NOT_FOUND)?;
+            crate::drivers::block::check_range(&*dev,a[2],len).map_err(|_|Error::INVALID)?;
+            let mut data = vec![0; len];
+            dev.read_blocks(a[2],&mut data).map_err(|_|Error::IO)?;
+            copy_to_user(a[3] as usize,&data)?;
+            Ok(0)
+        }
         sys::FS_ACTIVITY => {
             let p = proc::current();
             p.get::<Resource>(hv(a[0])?, rights::FILE_INSPECT)?;
@@ -187,7 +198,7 @@ fn object_info(h: u32, topic: u64, buf: u64, len: u64) -> SysResult {
     let topic = u32::try_from(topic).map_err(|_| Error::INVALID)?;
     match topic {
         info::IS_TERMINAL => {
-            let tty = e.obj.obj_type() == vibe_abi::obj::CONSOLE
+            let tty = e.obj.obj_type() == yarixos_abi::obj::CONSOLE
                 || downcast_ref::<Channel>(&e.obj).is_some_and(Channel::is_terminal);
             put_info(buf, len, &u32::from(tty))
         }
@@ -220,6 +231,20 @@ fn object_info(h: u32, topic: u64, buf: u64, len: u64) -> SysResult {
                     _reserved: 0,
                 },
             )
+        }
+        info::FILE_PATH => {
+            e.require(rights::READ)?;
+            let file = downcast_ref::<File>(&e.obj).ok_or(Error::WRONG_TYPE)?;
+            let path = &file.opened_path;
+            if !path.starts_with('/') { return Err(Error::NOT_FOUND); }
+            let opened = file.stat()?;
+            let now = fs::ops::stat(path)?;
+            if opened.kind != yarixos_abi::fs::KIND_FILE || (opened.fs_id,opened.ino) != (now.fs_id,now.ino) {
+                return Err(Error::NOT_FOUND);
+            }
+            if path.len() > len as usize { return Err(Error::BUFFER_TOO_SMALL); }
+            copy_to_user(usize_arg(buf),path.as_bytes())?;
+            Ok(path.len() as u64)
         }
         info::FILE => {
             let f = downcast_ref::<File>(&e.obj).ok_or(Error::WRONG_TYPE)?;
@@ -345,7 +370,7 @@ fn read_u32s(addr: u64, n: usize) -> KResult<Vec<u32>> {
 
 fn process_spawn(args_ptr: u64) -> SysResult {
     let a: SpawnArgs = read_user(usize_arg(args_ptr))?;
-    if a.flags & !vibe_abi::SPAWN_LINUX != 0 {
+    if a.flags & !yarixos_abi::SPAWN_LINUX != 0 {
         return Err(Error::INVALID);
     }
     let path_len = usize_arg(a.path_len);
@@ -373,7 +398,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
     let child = proc::spawn::spawn(proc::spawn::Request {
         path,
         args: &args,
-        linux: a.flags == vibe_abi::SPAWN_LINUX,
+        linux: a.flags == yarixos_abi::SPAWN_LINUX,
         handles,
         name: Some(&name),
         parent: p.pid(),
@@ -491,7 +516,7 @@ fn vm_protect(addr: u64, len: u64, flags: u64) -> SysResult {
 // ---- channels and services --------------------------------------------------------------
 
 fn channel_create(out: u64, flags: u64) -> SysResult {
-    if flags & !vibe_abi::CHANNEL_TERMINAL != 0 {
+    if flags & !yarixos_abi::CHANNEL_TERMINAL != 0 {
         return Err(Error::INVALID);
     }
     let p = proc::current();
@@ -710,8 +735,8 @@ fn fs_open(ptr: u64, len: u64, flags: u64) -> SysResult {
     }
     let (f, r) = fs::ops::open(&path, flags)?;
     let h = add(&p, f.clone(), r)?;
-    let op = if flags & vibe_abi::fs::TRUNC != 0 { "Open/trunc" }
-        else if flags & vibe_abi::fs::CREATE != 0 { "Open/create" } else { "Open" };
+    let op = if flags & yarixos_abi::fs::TRUNC != 0 { "Open/trunc" }
+        else if flags & yarixos_abi::fs::CREATE != 0 { "Open/create" } else { "Open" };
     fs::activity::note(op, &f.opened_path, None, None);
     Ok(h)
 }
@@ -878,7 +903,7 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
             let u = |x: mm::kpage::Use| k.by_use[x as usize] as u32;
             let mut free_blocks = [0u32; 16];
             free_blocks[..hist.len()].copy_from_slice(&hist);
-            let mi = vibe_abi::MemInfo {
+            let mi = yarixos_abi::MemInfo {
                 total_ram: (mm::frame::stats().managed_pages * mm::PAGE_SIZE) as u64,
                 free_ram: (buddy_free * mm::PAGE_SIZE) as u64,
                 arena_free: (arena_free * mm::PAGE_SIZE) as u64,
@@ -903,9 +928,9 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
         }
         info::PROCESSES => {
             let all = proc::all_processes();
-            let cap = len / size_of::<vibe_abi::ProcInfo>();
-            check_range(buf, cap.min(all.len()) * size_of::<vibe_abi::ProcInfo>())?;
-            let infos: Vec<vibe_abi::ProcInfo> = all.iter().take(cap).map(|p| p.info()).collect();
+            let cap = len / size_of::<yarixos_abi::ProcInfo>();
+            check_range(buf, cap.min(all.len()) * size_of::<yarixos_abi::ProcInfo>())?;
+            let infos: Vec<yarixos_abi::ProcInfo> = all.iter().take(cap).map(|p| p.info()).collect();
             copy_to_user(buf, slice_bytes(&infos))?;
             Ok(all.len() as u64)
         }
@@ -914,15 +939,15 @@ fn sys_info(topic: u64, buf: u64, len: u64) -> SysResult {
                 .iter()
                 .flat_map(|p| p.threads())
                 .collect();
-            let cap = len / size_of::<vibe_abi::ThreadInfo>();
-            let infos: Vec<vibe_abi::ThreadInfo> =
+            let cap = len / size_of::<yarixos_abi::ThreadInfo>();
+            let infos: Vec<yarixos_abi::ThreadInfo> =
                 threads.iter().take(cap).map(|t| t.info()).collect();
             copy_to_user(buf, slice_bytes(&infos))?;
             Ok(threads.len() as u64)
         }
         info::HARDWARE | info::HARDWARE_NODES => {
-            use vibe_abi::hardware::Device;
-            let stride=if topic==info::HARDWARE {size_of::<Device>()} else {size_of::<vibe_abi::hardware::Node>()};
+            use yarixos_abi::hardware::Device;
+            let stride=if topic==info::HARDWARE {size_of::<Device>()} else {size_of::<yarixos_abi::hardware::Node>()};
             let capacity = len / stride;
             let mut total = 0usize;
             crate::drivers::inventory::visit(|record| {

@@ -1,20 +1,30 @@
-# Linux Qt Analog Clock
+# Linux Qt editor and Analog Clock
 
 The ARM64 and x86-64 guest images include an architecture-matched package at
-`/examples/linux/QtClock.tar.gz`. In the **YarixOS Terminal**, install it once:
+`/examples/linux/QtClock.tar.gz`. In the **YarixOS Terminal**, extract it again after upgrading the guest image:
 
 ```sh
 cd /data
 tar -xf /examples/linux/QtClock.tar.gz
 ```
 
-Launch it from any directory:
+Use a 1 GiB guest for the editor. Pass an existing document as an absolute guest path.
+The editor is the unmodified Debian Qt Widgets example from
+`widgets/mainwindows/application/application`, packaged as `editor`. Try typing,
+saving with Ctrl+S and reopening the same path.
+
+```sh
+echo hello > /data/note.txt
+linuxrun --window /data/QtClock/editor /data/note.txt
+```
+
+Launch the clock from any directory:
 
 ```sh
 linuxrun --window /data/QtClock/analogclock
 ```
 
-The program is Debian bookworm's unmodified Qt GUI Analog Clock from
+The clock is Debian bookworm's unmodified Qt GUI Analog Clock from
 `qtbase5-examples 5.15.8+dfsg-11+deb12u3`. It paints its own clock hands with
 QPainter on a one-second timer. The title bar and close button belong to the guest compositor.
 
@@ -28,10 +38,19 @@ QPainter on a one-second timer. The title bar and close button belong to the gue
 `linuxrun --window` loads the package's Qt 5.15 platform plugin and libraries
 relative to the executable. The platform plugin writes complete RGB32 frames to
 the child's standard output. The launcher validates frame sizes and presents
-them to the compositor. Diagnostic messages use standard error. Closing the
-window terminates the Linux process. This version supports one fixed-size raster
-window. Keyboard and pointer input to the client, multiple windows and OpenGL
-remain future work. The normal command-line mode of linuxrun keeps its usual streams.
+them to the compositor. Diagnostic messages use standard error. Interactive YQR2 clients
+receive keyboard, pointer, wheel, clipboard, file drop and close events through standard
+input. The old YQR1 display protocol still works with output-only clients. The
+bridge has one fixed-size raster surface per process. Separate dialogs, menus,
+resizing and OpenGL are outside the tested document workflow. The normal
+command-line mode of linuxrun keeps its usual streams.
+
+The Qt 5 Linux and Qt 6 native plugins share the desktop clipboard format.
+Text and NUL-separated absolute file paths use the existing 4000-byte clipboard.
+File lists are copy-only. A small image is encoded as a PNG data URI and must
+fit the same byte limit, with dimensions up to 512 by 512. Larger images and
+large clipboard selections do not transfer. A cross-window drag offers one
+local file to the target. The target application decides how to handle it.
 
 ## Rebuilding
 
@@ -54,3 +73,9 @@ After building both release guest images, run `python3 xtask/tests/linux_qt.py a
 and `python3 xtask/tests/linux_qt.py x86_64`. Each test extracts the package onto a new
 disk, launches the ELF, checks the hour-hand color in the guest framebuffer and closes
 the clock with Alt+F4.
+
+
+Run `python3 xtask/tests/linux_editor.py aarch64` and repeat with `x86_64`.
+This checks the bytes saved by the Linux editor, reopens the document and
+exchanges text both ways with native FeatherPad. The `qt_drop.py` test drags
+a file from Files to FeatherPad and verifies a save at the source path.

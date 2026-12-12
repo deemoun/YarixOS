@@ -146,3 +146,77 @@ Normal return from main and exit flush pending output. Use fflush or fclose
 to check for a write error before returning success. Floating-point formats
 are outside this subset. The QEMU smoke test uses a host `xxd` on PATH as the
 reference for the guest port.
+
+## Installing applications in a running guest
+
+Open **Application Installer** from the desktop launcher, or open a Debian package
+from Files. Enter a trusted source path and confirm with Y. The native shell also
+supports these commands (replace the sample paths with your own).
+
+```sh
+appctl inspect /shared/Example.app
+appctl install /shared/Example.app
+appctl install /shared/hello
+appctl inspect /shared/dbus-bin.deb dbus-send
+appctl install /shared/dbus-bin.deb dbus-send
+appctl list
+appctl run deb.dbus-bin
+appctl configure deb.jq file .
+```
+
+A native directory bundle needs an app.json and a matching guest executable.
+Bare ELF files and Debian programs use the Linux terminal launcher. For packages
+with several programs the optional last argument selects which one to register.
+Without it, the first ELF program in archive order wins. Installation stages a
+copy on the data disk, then renames it into /data/Applications. Existing paths
+are refused. Inspection uses temporary space on that same disk.
+
+The Debian importer accepts uncompressed, gzip and XZ tar members, up to
+48 MiB per package and 64 MiB per decompressed member archive. It extracts ELF
+programs from bin and usr/bin and shared libraries from lib and usr/lib.
+It skips maintainer scripts and distro configuration. Place matching library packages beside the application package. The installer
+resolves ELF library names recursively and stages private copies before publishing the app. Library-only packages go into /data/LinuxPackages. The importer
+checks ELF dependencies by filename against the app, /linux/lib and installed
+libraries, copying additional dependencies into the bundle. This does not verify
+symbol versions, dynamically loaded plugins or syscall coverage. Packages
+requiring system services, an X server or system-wide resources may fail.
+Use trusted inputs only. The installer does not authenticate package signatures.
+
+### Running installed Linux tools
+
+The first Start menu launch offers **Choose a file**, **Run with arguments**
+and **Start interactively**. The launcher remembers the choice. Enter each
+argument on a separate line. File mode appends the chosen document as one
+argument and adds the tool to the Files context menu. For jq, enter a single
+dot as its filter. Use `appctl configure deb.jq` to change the preference.
+Older bundles gain their shell command when you configure them.
+
+New Linux Shell sessions search installed commands after /linux/bin. Each
+command sets its own library path and preserves the caller's arguments,
+working directory, environment and streams. For example, run
+`cat /Applications/Calculator.app/app.json | jq -r .name`.
+
+## Drawing a 3D frame
+
+The yarixos_gfx::game module renders indexed triangles on the CPU. Keep one Renderer
+per target and reuse it across frames. Use camera coordinates with +Z forward,
++Y up, a vertical field of view of 90 degrees and a near plane at 0.05.
+The optional texture replaces the flat color. Sampling uses perspective-correct
+normalized UVs, with zero-alpha texels discarded. Use opaque textures or cutouts.
+
+```rust
+use yarixos_gfx::{Color, game::{Renderer, Vertex}};
+let mut scene = Renderer::new(480, 360);
+let vertices = [[-1., -1., 3.], [1., -1., 3.], [0., 1., 3.]]
+    .map(|position| Vertex { position, uv: [0., 0.] });
+scene.begin(Color(0xff101925));
+scene.draw(&vertices, &[[0, 1, 2]], Color(0xff38d4bd), None);
+let image = scene.view();
+```
+
+Blit the resulting View to a window canvas and commit its damage region.
+See user/game3d/src/main.rs for frame callbacks and controls. Run game3d
+to see the textured cube, Space to pause or resume, Esc to close.
+The command game3d --bench reports frames submitted over about one second.
+This measures the guest window loop including scheduling and presentation
+backpressure. It is not a GPU throughput measurement.

@@ -1,7 +1,7 @@
 //! Boot CPU i8042 driver. IRQ1 and IRQ12 feed fixed queues without allocating.
 use super::console::{read, write};
 use core::{arch::asm, cell::UnsafeCell};
-use vibe_abi::{InputEvent, input::*};
+use yarixos_abi::{InputEvent, input::*};
 
 struct Ring<T: Copy, const N: usize> {
     data: [T; N],
@@ -324,8 +324,8 @@ pub fn usb_pointer(absolute: bool, x: i32, y: i32, previous: u8, buttons: u8, wh
 }
 
 pub fn usb_keyboard(old:[u8;8], new:[u8;8]){
-    access(|s|vibe_abi::hid::keyboard(&old,&new,|key,v|s.key_event(key,v!=0)));
+    access(|s|yarixos_abi::hid::keyboard(&old,&new,|key,v|s.key_event(key,v!=0)));
 }
 pub fn usb_mouse(previous:u8,report:&[u8]){
-    access(|s|{vibe_abi::hid::mouse(previous,report,|ty,c,v|s.event(KIND_MOUSE,ty,c,v));s.event(KIND_MOUSE,EV_SYN,SYN_REPORT,0);});
+    access(|s|{yarixos_abi::hid::mouse(previous,report,|ty,c,v|s.event(KIND_MOUSE,ty,c,v));s.event(KIND_MOUSE,EV_SYN,SYN_REPORT,0);});
 }

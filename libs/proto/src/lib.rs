@@ -1,4 +1,4 @@
-//! # vibe-proto — the client ⇄ compositor wire protocol of vibeOS
+//! # yarixos-proto — the client ⇄ compositor wire protocol of vibeOS
 //!
 //! Applications talk to the compositor over a kernel `Channel`: every message is a small byte
 //! string plus up to [`MAX_HANDLES`] kernel handles travelling out-of-band. This crate defines
@@ -48,9 +48,9 @@
 //! | damage rectangles per commit | [`MAX_DAMAGE_RECTS`] (more are merged into their bounds) |
 //! | clipboard text | [`MAX_CLIPBOARD`] bytes |
 //!
-//! ## Mapping to `vibe_ui` (client-side glue)
+//! ## Mapping to `yarixos_ui` (client-side glue)
 //!
-//! | compositor [`Event`] | `vibe_ui::Event` |
+//! | compositor [`Event`] | `yarixos_ui::Event` |
 //! |---|---|
 //! | `PointerEnter{x,y}` | `PointerEnter(Point(x,y))` |
 //! | `PointerLeave` | `PointerLeave` |
@@ -66,10 +66,10 @@
 //! | `Clipboard{text}` | `Paste(text)` |
 //! | `FrameDone` | (glue: allowed to paint + commit again) |
 //!
-//! [`Key`] maps 1:1 onto `vibe_ui::Key` for `Char`, `Enter` … `F(n)`; the modifier and media keys
-//! (`Shift`, `Ctrl`, `Alt`, `AltGr`, `Logo`, `CapsLock`, `Menu`, ...) have no `vibe_ui`
-//! equivalent and are dropped by the glue. [`Modifiers`] bits map to `vibe_ui::Modifiers`
-//! (`ALTGR` and `CAPS_LOCK` are informational). Requests from `vibe_ui::Request`:
+//! [`Key`] maps 1:1 onto `yarixos_ui::Key` for `Char`, `Enter` … `F(n)`; the modifier and media keys
+//! (`Shift`, `Ctrl`, `Alt`, `AltGr`, `Logo`, `CapsLock`, `Menu`, ...) have no `yarixos_ui`
+//! equivalent and are dropped by the glue. [`Modifiers`] bits map to `yarixos_ui::Modifiers`
+//! (`ALTGR` and `CAPS_LOCK` are informational). Requests from `yarixos_ui::Request`:
 //! `SetTitle` → [`Request::SetTitle`], `SetCursor(shape)` → [`Request::SetCursor`] (same shape
 //! names), `SetClipboard` → [`Request::SetClipboard`], `GetClipboard` →
 //! [`Request::GetClipboard`], `Close` → [`Request::DestroyWindow`].
@@ -102,7 +102,7 @@
 //!
 //! Everything on the wire is in physical pixels. The UI scale ([`Settings::scale`], one of
 //! [`SCALES`]) tells clients how big to draw: a client lays out in logical units and
-//! multiplies by `scale / 100` (vibe-app and vibe-ui do this). When the scale changes the
+//! multiplies by `scale / 100` (yarixos-app and yarixos-ui do this). When the scale changes the
 //! compositor resizes every window to keep its logical size (a `Configure` follows the
 //! `FullSettings` event). The rule that keeps the desktop usable is [`scale_allowed`]: the
 //! logical screen (`resolution × 100 / scale`) must be at least [`MIN_LOGICAL_W`] ×
@@ -393,7 +393,7 @@ impl Edges {
     pub const BOTTOM: u8 = 8;
 }
 
-/// Mouse cursor shapes a client can ask for (a superset of `vibe_ui::CursorShape`).
+/// Mouse cursor shapes a client can ask for (a superset of `yarixos_ui::CursorShape`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CursorShape {
     /// The normal arrow.
@@ -653,6 +653,10 @@ pub struct Settings {
     pub classic: bool,
     /// Keyboard layout: short lower-case name (`"us"`, `"fr"`), ≤ [`MAX_LAYOUT_NAME`] bytes.
     pub layout: String,
+    /// Enabled layouts in EN, RU, FR, ZH, UK, BE bit order.
+    pub layouts: u8,
+    /// Switch chord: Ctrl+Shift, Alt+Shift or both Shift keys.
+    pub shortcut: u8,
     /// Local time = UTC + this many minutes.
     pub tz_minutes: i32,
     /// Animations off.
@@ -678,6 +682,7 @@ impl Default for Settings {
             dark: true,
             classic: false,
             layout: String::from("us"),
+            layouts: 3, shortcut: 0,
             tz_minutes: 0,
             reduce_motion: false,
             clock_24h: true,
@@ -695,6 +700,8 @@ impl Settings {
         match s {
             Setting::Dark(v) => { self.dark = *v; self.classic = false; }
             Setting::Classic => { self.dark = false; self.classic = true; }
+            Setting::Layouts(v) => self.layouts = *v,
+            Setting::Shortcut(v) => self.shortcut = *v,
             Setting::Layout(v) => self.layout = v.clone(),
             Setting::TzMinutes(v) => self.tz_minutes = *v,
             Setting::ReduceMotion(v) => self.reduce_motion = *v,
@@ -723,6 +730,10 @@ pub enum Setting {
     Dark(bool),
     /// Keyboard layout by short name (`"us"`, `"fr"`; unknown names are rejected).
     Layout(String),
+    /// Enabled keyboard layouts, using the same bit order as Settings::layouts.
+    Layouts(u8),
+    /// Selects the layout switching chord.
+    Shortcut(u8),
     /// Time zone, minutes east of UTC, in [`TZ_MIN_MINUTES`]`..=`[`TZ_MAX_MINUTES`].
     TzMinutes(i32),
     /// Animations off (`true`) or on.
@@ -754,7 +765,7 @@ pub enum Setting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// First message of a session: protocol version and app identity (shown in the taskbar).
-    /// `icon` is an index into `vibe_ui::Icon::ALL`, or [`NO_ICON`].
+    /// `icon` is an index into `yarixos_ui::Icon::ALL`, or [`NO_ICON`].
     Hello {
         /// Must equal [`VERSION`].
         version: u16,
@@ -910,6 +921,8 @@ pub enum Request {
     GetFullSettings,
     /// Subscribe to settings including Classic appearance.
     GetAppearanceSettings,
+    /// Subscribe to settings including the layout list and switching chord.
+    GetKeyboardSettings,
     /// Re-read desktop shortcut records after Files changes them.
     RefreshDesktop,
     /// Offer an absolute guest path after a pointer drop.
@@ -1313,6 +1326,8 @@ impl Setting {
     fn encode(&self, w: &mut W<'_>) -> Result<(), EncodeError> {
         match self {
             Setting::Classic => w.u8(8),
+            Setting::Layouts(v) => { w.u8(9); w.u8(*v); }
+            Setting::Shortcut(v) => { w.u8(10); w.u8(*v); }
             Setting::Dark(v) => {
                 w.u8(0);
                 w.bool(*v);
@@ -1350,6 +1365,8 @@ impl Setting {
     fn decode(r: &mut R<'_>) -> Result<Setting, DecodeError> {
         Ok(match r.u8()? {
             8 => Setting::Classic,
+            9 => Setting::Layouts(r.u8()?),
+            10 => Setting::Shortcut(r.u8()?),
             0 => Setting::Dark(r.bool()?),
             1 => Setting::Layout(r.str(MAX_LAYOUT_NAME)?),
             2 => Setting::TzMinutes(r.i32()?),
@@ -1493,6 +1510,7 @@ impl Request {
             Request::DropFile { path } => { w.u8(21); w.str(path, 4096)?; }
             Request::RefreshDesktop => w.u8(20),
             Request::GetAppearanceSettings => w.u8(25),
+            Request::GetKeyboardSettings => w.u8(26),
             Request::GetFullSettings => w.u8(18),
             Request::SetSize { window, width, height } => {
                 w.u8(19);
@@ -1592,6 +1610,7 @@ impl Request {
             16 => Request::GetSettings,
             17 => Request::SetSetting { setting: Setting::decode(&mut r)? },
             25 => Request::GetAppearanceSettings,
+            26 => Request::GetKeyboardSettings,
             18 => Request::GetFullSettings,
             21 => Request::DropFile { path: r.str(4096)? },
             20 => Request::RefreshDesktop,
@@ -1726,7 +1745,8 @@ impl Event {
                 w.bool(settings.clock_24h);
             }
             Event::FullSettings { settings } => {
-                w.u8(if settings.classic { 20 } else { 17 });
+                let extended = settings.layouts != 3 || settings.shortcut != 0;
+                w.u8(if extended { 21 } else if settings.classic { 20 } else { 17 });
                 w.bool(settings.dark);
                 w.str(&settings.layout, MAX_LAYOUT_NAME)?;
                 w.i32(settings.tz_minutes);
@@ -1738,6 +1758,7 @@ impl Event {
                 w.u16(settings.boot_resolution.width);
                 w.u16(settings.boot_resolution.height);
                 w.bool(settings.fixed_resolution);
+                if extended { w.bool(settings.classic); w.u8(settings.layouts); w.u8(settings.shortcut); }
             }
         }
         Ok(())
@@ -1799,9 +1820,8 @@ impl Event {
                     ..Settings::default()
                 },
             },
-            17 | 20 => Event::FullSettings {
+            17 | 20 | 21 => Event::FullSettings {
                 settings: Settings {
-                    classic: bytes[0] == 20,
                     dark: r.bool()?,
                     layout: r.str(MAX_LAYOUT_NAME)?,
                     tz_minutes: r.i32()?,
@@ -1811,6 +1831,9 @@ impl Event {
                     resolution: Resolution::new(r.u16()?, r.u16()?),
                     boot_resolution: Resolution::new(r.u16()?, r.u16()?),
                     fixed_resolution: r.bool()?,
+                    classic: if bytes[0] == 21 { r.bool()? } else { bytes[0] == 20 },
+                    layouts: if bytes[0] == 21 { r.u8()? } else { 3 },
+                    shortcut: if bytes[0] == 21 { r.u8()? } else { 0 },
                 },
             },
             op => return Err(DecodeError::UnknownOpcode(op)),

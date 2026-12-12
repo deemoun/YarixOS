@@ -3,8 +3,8 @@ mod sizing;
 mod values;
 use alloc::{string::String, vec::Vec};
 pub use sizing::{Size, Slot, Tracks, distribute};
-use vibe_gfx::Color;
-use vibe_html::tokenizer::Tag;
+use yarixos_gfx::Color;
+use yarixos_html::tokenizer::Tag;
 
 #[derive(Default, Clone, Copy)]
 pub struct Style {
@@ -653,8 +653,8 @@ impl Justify {
 impl Style {
     pub fn draw_box(
         &self,
-        canvas: &mut vibe_gfx::Canvas<'_>,
-        r: vibe_gfx::Rect,
+        canvas: &mut yarixos_gfx::Canvas<'_>,
+        r: yarixos_gfx::Rect,
         radius: f32,
         stroke: i32,
         text: Color,

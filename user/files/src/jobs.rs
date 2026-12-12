@@ -16,12 +16,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use files_core::kinds::{self, FOLDER, OTHER};
 use files_core::listing::Entry;
 use files_core::path::{file_name, join};
-use vibe_rt::Result;
-use vibe_rt::channel::Channel;
-use vibe_rt::error::Error;
-use vibe_rt::fs::{self, KIND_DIR, KIND_FILE};
-use vibe_rt::sync::Mutex;
-use vibe_rt::time::Instant;
+use yarixos_rt::Result;
+use yarixos_rt::channel::Channel;
+use yarixos_rt::error::Error;
+use yarixos_rt::fs::{self, KIND_DIR, KIND_FILE};
+use yarixos_rt::sync::Mutex;
+use yarixos_rt::time::Instant;
 
 /// The worker side of the wake-up channel.
 #[derive(Clone)]
@@ -115,7 +115,7 @@ pub fn spawn<S: Send + 'static>(
     });
     let j = job.clone();
     let w = waker.clone();
-    vibe_rt::thread::Builder::new()
+    yarixos_rt::thread::Builder::new()
         .stack_size(128 * 1024)
         .spawn(move || {
             let n = Notifier::new(w.clone(), period_ms);
@@ -174,8 +174,8 @@ pub fn load_dir(path: String, waker: &Waker) -> Result<Arc<Job<LoadState>>> {
                     let mut entry = Entry::new(&d.name, d.size, d.mtime, type_of(d.kind, &d.name, in_bin));
                     if entry.is_dir() && d.name.ends_with(".app") {
                         let bundle_path = fs::path::join(&path, &d.name);
-                        entry.app_icon = vibe_rt::bundle::Bundle::load(&bundle_path).ok()
-                            .and_then(|bundle| vibe_ui::Icon::from_name(&bundle.icon));
+                        entry.app_icon = yarixos_rt::bundle::Bundle::load(&bundle_path).ok()
+                            .and_then(|bundle| yarixos_ui::Icon::from_name(&bundle.icon));
                     }
                     local.push(entry);
                 }

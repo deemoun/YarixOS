@@ -3,9 +3,9 @@
 //! A [`Layout`] is a table of up to four characters per key (base, Shift, AltGr,
 //! Shift+AltGr). [`Keyboard`] tracks modifiers, Caps Lock, a pending dead key and auto-repeat
 //! (time-driven: the host asks [`Keyboard::next_repeat`] and calls [`Keyboard::repeat`]).
-//! Shipped layouts: [`Layout::Us`] (ANSI QWERTY) and [`Layout::Fr`] (AZERTY with dead `^`/`¨`).
+//! Shipped layouts include English, Russian, French, Chinese pinyin, Ukrainian and Belarusian.
 
-use vibe_proto::{Key, KeyState, Modifiers};
+use yarixos_proto::{Key, KeyState, Modifiers};
 
 /// Linux evdev key codes used by the compositor (the values virtio-input reports).
 #[allow(missing_docs)]
@@ -145,6 +145,56 @@ static COMMON: &[(u16, Levels)] = &[
     (KEY_KPDOT, l2('.', '.')),
 ];
 
+static RU: &[(u16, Levels)] = &[
+    (2, l2('1', '!')),
+    (3, l2('2', '"')),
+    (4, l2('3', '№')),
+    (5, l2('4', ';')),
+    (6, l2('5', '%')),
+    (7, l2('6', ':')),
+    (8, l2('7', '?')),
+    (9, l2('8', '*')),
+    (10, l2('9', '(')),
+    (11, l2('0', ')')),
+    (12, l2('-', '_')),
+    (13, l2('=', '+')),
+    (16, l2('й', 'Й')),
+    (17, l2('ц', 'Ц')),
+    (18, l2('у', 'У')),
+    (19, l2('к', 'К')),
+    (20, l2('е', 'Е')),
+    (21, l2('н', 'Н')),
+    (22, l2('г', 'Г')),
+    (23, l2('ш', 'Ш')),
+    (24, l2('щ', 'Щ')),
+    (25, l2('з', 'З')),
+    (26, l2('х', 'Х')),
+    (27, l2('ъ', 'Ъ')),
+    (30, l2('ф', 'Ф')),
+    (31, l2('ы', 'Ы')),
+    (32, l2('в', 'В')),
+    (33, l2('а', 'А')),
+    (34, l2('п', 'П')),
+    (35, l2('р', 'Р')),
+    (36, l2('о', 'О')),
+    (37, l2('л', 'Л')),
+    (38, l2('д', 'Д')),
+    (39, l2('ж', 'Ж')),
+    (40, l2('э', 'Э')),
+    (41, l2('ё', 'Ё')),
+    (43, l2('\\', '/')),
+    (44, l2('я', 'Я')),
+    (45, l2('ч', 'Ч')),
+    (46, l2('с', 'С')),
+    (47, l2('м', 'М')),
+    (48, l2('и', 'И')),
+    (49, l2('т', 'Т')),
+    (50, l2('ь', 'Ь')),
+    (51, l2('б', 'Б')),
+    (52, l2('ю', 'Ю')),
+    (53, l2('.', ',')),
+];
+
 static US: &[(u16, Levels)] = &[
     (2, l2('1', '!')),
     (3, l2('2', '@')),
@@ -253,19 +303,29 @@ pub enum Layout {
     /// US English, ANSI QWERTY. Right Alt is a plain Alt.
     #[default]
     Us,
+    /// Russian (ЙЦУКЕН).
+    Ru,
     /// French AZERTY. Right Alt is AltGr; dead circumflex/diaeresis on the key right of P.
     Fr,
+    /// Simplified Chinese pinyin on QWERTY.
+    Zh,
+    /// Ukrainian standard keyboard.
+    Uk,
+    /// Belarusian standard keyboard.
+    Be,
 }
 
 impl Layout {
     /// Every shipped layout.
-    pub const ALL: [Layout; 2] = [Layout::Us, Layout::Fr];
+    pub const ALL: [Layout; 6] = [Layout::Us, Layout::Ru, Layout::Fr, Layout::Zh, Layout::Uk, Layout::Be];
 
-    /// Short label for the panel ("US", "FR").
+    /// Language indicator for the panel.
     pub fn short_name(self) -> &'static str {
         match self {
-            Layout::Us => "US",
+            Layout::Us => "EN",
+            Layout::Ru => "RU",
             Layout::Fr => "FR",
+            Layout::Zh => "ZH", Layout::Uk => "UK", Layout::Be => "BE",
         }
     }
 
@@ -273,15 +333,19 @@ impl Layout {
     pub fn code(self) -> &'static str {
         match self {
             Layout::Us => "us",
+            Layout::Ru => "ru",
             Layout::Fr => "fr",
+            Layout::Zh => "zh", Layout::Uk => "uk", Layout::Be => "be",
         }
     }
 
     /// The layout with this [`Layout::code`] (case-insensitive; `qwerty` / `azerty` too).
     pub fn from_code(s: &str) -> Option<Layout> {
         let s = s.trim();
-        if s.eq_ignore_ascii_case("us") || s.eq_ignore_ascii_case("qwerty") {
+        if s.eq_ignore_ascii_case("us") || s.eq_ignore_ascii_case("en") || s.eq_ignore_ascii_case("qwerty") {
             Some(Layout::Us)
+        } else if let Some(layout) = Self::ALL.iter().find(|layout| s.eq_ignore_ascii_case(layout.code())) {
+            Some(*layout)
         } else if s.eq_ignore_ascii_case("fr") || s.eq_ignore_ascii_case("azerty") {
             Some(Layout::Fr)
         } else {
@@ -293,14 +357,18 @@ impl Layout {
     pub fn name(self) -> &'static str {
         match self {
             Layout::Us => "English (US)",
+            Layout::Ru => "Russian",
             Layout::Fr => "Français (AZERTY)",
+            Layout::Zh => "Chinese (Pinyin)", Layout::Uk => "Ukrainian", Layout::Be => "Belarusian",
         }
     }
 
     fn table(self) -> &'static [(u16, Levels)] {
         match self {
             Layout::Us => US,
+            Layout::Ru => RU,
             Layout::Fr => FR,
+            Layout::Zh => US, Layout::Uk | Layout::Be => RU,
         }
     }
 
@@ -309,14 +377,22 @@ impl Layout {
     }
 
     fn levels(self, code: u16) -> Option<Levels> {
-        self.table().iter().chain(COMMON).find(|(c, _)| *c == code).map(|(_, l)| *l)
+        let overrides: &[(u16, Levels)] = match self {
+            Layout::Uk => &[(27, l2('ї', 'Ї')), (31, l2('і', 'І')), (40, l2('є', 'Є')),
+                (41, l2('\'', '₴')), (86, l2('ґ', 'Ґ'))],
+            Layout::Be => &[(24, l2('ў', 'Ў')), (27, l2('\'', '\'')), (48, l2('і', 'І'))],
+            _ => &[],
+        };
+        overrides.iter().chain(self.table()).chain(COMMON).find(|(c, _)| *c == code).map(|(_, l)| *l)
     }
 
     /// The next layout in [`Layout::ALL`] (cycling).
     pub fn next(self) -> Layout {
         match self {
-            Layout::Us => Layout::Fr,
-            Layout::Fr => Layout::Us,
+            Layout::Us => Layout::Ru,
+            Layout::Ru => Layout::Fr,
+            Layout::Fr => Layout::Zh, Layout::Zh => Layout::Uk,
+            Layout::Uk => Layout::Be, Layout::Be => Layout::Us,
         }
     }
 }
@@ -354,6 +430,12 @@ struct Repeat {
 /// Keyboard state: layout, held modifiers, Caps Lock, pending dead key and auto-repeat.
 #[derive(Clone, Debug)]
 pub struct Keyboard {
+    pub(crate) pinyin: crate::pinyin::Pinyin,
+    pub(crate) enabled: u8,
+    pub(crate) shortcut: u8,
+    chord_armed: bool,
+    chord_blocked: bool,
+    pub(crate) switched: bool,
     layout: Layout,
     held: u16,
     caps: bool,
@@ -370,7 +452,33 @@ pub struct Keyboard {
 impl Keyboard {
     /// A keyboard using `layout`, repeat after 500 ms at 30 Hz.
     pub fn new(layout: Layout) -> Keyboard {
-        Keyboard { layout, held: 0, caps: false, dead: None, repeat: None, down: [0; 4], repeat_delay: 500, repeat_interval: 33 }
+        Keyboard { pinyin: Default::default(), enabled: 3 | (1 << layout as u8), shortcut: 0, chord_armed: false, chord_blocked: false, switched: false, layout, held: 0, caps: false, dead: None, repeat: None, down: [0; 4], repeat_delay: 500, repeat_interval: 33 }
+    }
+
+    pub(crate) fn next_enabled(&self) -> Layout {
+        let mut next = self.layout.next();
+        while self.enabled & (1 << next as u8) == 0 { next = next.next(); }
+        next
+    }
+
+    fn track_chord(&mut self, pressed: bool) {
+        let count: u32 = self.down.iter().map(|v| v.count_ones()).sum();
+        let shift = self.is_down(KEY_LEFTSHIFT) || self.is_down(KEY_RIGHTSHIFT);
+        let partner = match self.shortcut {
+            0 => self.is_down(KEY_LEFTCTRL) || self.is_down(KEY_RIGHTCTRL),
+            1 => self.is_down(KEY_LEFTALT) || (!self.layout.has_altgr() && self.is_down(KEY_RIGHTALT)),
+            _ => self.is_down(KEY_LEFTSHIFT) && self.is_down(KEY_RIGHTSHIFT),
+        };
+        if pressed {
+            if !shift && !partner || count > 1 && !(count == 2 && shift && partner) {
+                self.chord_blocked = true;
+            }
+            self.chord_armed = !self.chord_blocked && count == 2 && shift && partner;
+        } else {
+            self.switched = self.chord_armed;
+            self.chord_blocked = count != 0;
+            self.chord_armed = false;
+        }
     }
 
     /// The active layout.
@@ -380,7 +488,13 @@ impl Keyboard {
 
     /// Switches layout (drops a pending dead key).
     pub fn set_layout(&mut self, l: Layout) {
+        self.pinyin = Default::default();
         self.layout = l;
+        self.held &= !(M_ALT | M_ALTGR);
+        for code in [KEY_LEFTALT, KEY_RIGHTALT] {
+            if self.is_down(code) { self.held |= self.modifier_bit(code).unwrap_or(0); }
+        }
+        self.repeat = None;
         self.dead = None;
     }
 
@@ -478,6 +592,9 @@ impl Keyboard {
             KEY_SYSRQ => Key::PrintScreen,
             KEY_COMPOSE => Key::Menu,
             _ => match self.layout.levels(code) {
+                Some(l) if self.mods().has(Modifiers::CTRL) && !l[0].is_ascii()
+                    && let Some(us) = Layout::Us.levels(code) && us[0].is_ascii_alphabetic()
+                    => Key::Char(us[0]),
                 Some(l) if is_dead(l[0]) => Key::Char(spacing(l[0])),
                 Some(l) if l[0] != '\0' => Key::Char(l[0]),
                 _ => Key::Unknown(code),
@@ -543,6 +660,7 @@ impl Keyboard {
             }
             self.set_down(code, false);
         }
+        self.track_chord(pressed);
         let key = self.logical(code);
         let modbit = self.modifier_bit(code);
         if let Some(bit) = modbit {

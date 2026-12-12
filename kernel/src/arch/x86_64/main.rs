@@ -55,6 +55,8 @@ mod uhci;
 mod removable;
 mod shared;
 mod virtio;
+#[path = "../../storage_inventory.rs"]
+mod storage_inventory;
 mod disk;
 mod tasks;
 use core::{
@@ -81,6 +83,7 @@ fn log(args: fmt::Arguments) {
 macro_rules! warn {($($t:tt)*)=>{crate::log(format_args!($($t)*))}}
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    screen::boot_failure(info);
     warn!("PANIC {info}");
     platform::abort()
 }
@@ -93,13 +96,18 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
     let info = bootinfo::publish(info);
     warn!("YarixOS native x86-64 kernel base={image:#x}");
     if let Some(t) = acpi {
+        if let Some(sleep) = t.sleep { platform::SLEEP.call_once(|| sleep); }
         warn!(
             "ACPI MADT={} CPUs={} local APIC={:#x}",
             t.madt, t.cpus, t.apic
         )
     }
+    screen::begin_boot();
+    screen::milestone(1, b"Firmware handoff - framebuffer ready");
     memory::init(info);
+    screen::milestone(2, b"Memory ready - scanning PCI");
     pci::discover();
+    screen::milestone(3, b"PCI scan complete - loading system image");
     crate::image::mount();
     tasks::boot(image)
 }

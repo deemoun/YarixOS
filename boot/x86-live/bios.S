@@ -44,14 +44,55 @@ setup:
  sti
  mov [count],bx
  mov [drive],dl
+#if NATIVE
+ mov si,offset try_hint
+1: lodsb
+ test al,al
+ jz 2f
+ mov ah,0x0e
+ xor bx,bx
+ int 0x10
+ jmp 1b
+2:
+ mov byte ptr [0x5418],0
+ mov bp,[0x46c]
+choice:
+ mov ah,1
+ int 0x16
+ jz timeout
+ xor ah,ah
+ int 0x16
+ cmp al,13
+ je chosen
+ or al,32
+ cmp al,'t'
+ jne timeout
+ mov byte ptr [0x5418],1
+ jmp chosen
+timeout:
+ mov ax,[0x46c]
+ sub ax,bp
+ cmp ax,73
+ jb choice
+chosen:
+ mov si,offset loading_hint
+1: lodsb
+ test al,al
+ jz 2f
+ mov ah,0x0e
+ xor bx,bx
+ int 0x10
+ jmp 1b
+2:
+#endif
  mov eax,0x80000000
  cpuid
  cmp eax,0x80000001
- jb fail
+ jb cpu_fail
  mov eax,0x80000001
  cpuid
  bt edx,29
- jnc fail
+ jnc cpu_fail
  mov bx,[count]
  mov eax, PAYLOAD
  cmp bx,64
@@ -66,7 +107,7 @@ map:
  mov ecx,20
  mov di,0x5000
  int 0x15
- jc fail
+ jc ram_fail
  cmp dword ptr [0x5010],1
  jne next
  cmp dword ptr [0x5004],0
@@ -80,7 +121,7 @@ map:
 next:
  test ebx,ebx
  jnz map
- jmp fail
+ jmp ram_fail
 ram:
  // Preserve the validated E820 entry while VBE reuses the query buffer.
  mov si,0x5000
@@ -98,7 +139,7 @@ read:
  mov dl,[drive]
  mov ah,0x42
  int 0x13
- jc fail
+ jc read_fail
  cli
  lgdt [gdtr]
  mov eax,cr0
@@ -134,16 +175,16 @@ more:
  mov di,0x5000
  int 0x10
  cmp ax,0x4f
- jne fail
+ jne vbe_fail
  lfs si,[0x500e]
  mov bp,512
 mode:
  dec bp
- jz fail
+ jz vbe_fail
  mov cx,fs:[si]
  add si,2
  cmp cx,0xffff
- je fail
+ je vbe_fail
  mov di,0x5200
  mov ax,0x4f01
  push cx
@@ -167,7 +208,7 @@ mode:
  mov ax,0x4f02
  int 0x10
  cmp ax,0x4f
- jne fail
+ jne vbe_fail
  cli
  // Identity map 4 GiB using 2 MiB pages.
  xor eax,eax
@@ -204,10 +245,41 @@ mode:
  mov cr0,eax
  .byte 0xea
  .word longmode,24
+cpu_fail:
+ mov si,offset cpu_msg
+ jmp report_error
+ram_fail:
+ mov si,offset ram_msg
+ jmp report_error
+read_fail:
+ mov si,offset read_msg
+ jmp report_error
+vbe_fail:
+ mov si,offset vbe_msg
+report_error:
+ lodsb
+ test al,al
+ jz halted
+ mov ah,0x0e
+ xor bx,bx
+ int 0x10
+ jmp report_error
+halted:
+ cli
+ hlt
+ jmp halted
+cpu_msg: .asciz "Boot stopped: x86-64 CPU required."
+ram_msg: .asciz "Boot stopped: insufficient contiguous RAM."
+read_msg: .asciz "Boot stopped: cannot read system image."
+vbe_msg: .asciz "Boot stopped: no compatible 1024x768 VBE framebuffer."
 .balign 8
 gdt: .quad 0,0x008f9a000000ffff,0x00cf92000000ffff,0x00af9a000000ffff
 gdtr: .word 31
  .long gdt
+#if NATIVE
+loading_hint: .asciz "Checking memory and reading the system image from boot media...\r\n"
+try_hint: .asciz "YarixOS: T - Try YarixOS (RAM only)   Enter - Normal boot\r\n"
+#endif
 drive: .byte 0
 count: .word 0
 remaining: .word CHUNKS

@@ -3,8 +3,8 @@
 
 use alloc::vec::Vec;
 
-use vibe_gfx::{Point, Rect, Size};
-use vibe_proto::{Event, WindowKind, WindowStates};
+use yarixos_gfx::{Point, Rect, Size};
+use yarixos_proto::{Event, WindowKind, WindowStates};
 
 use crate::engine::{Engine, Grab};
 use crate::look::{ease_out, lerp_rect, progress, scale_rect};
@@ -238,6 +238,7 @@ impl Engine {
                 self.send(c, Event::FocusOut { window: cid });
             }
         }
+        self.clear_pinyin();
         self.focus = id;
         self.kbd.cancel_repeat();
         if let Some(i) = id.and_then(|n| self.idx(n)) {
@@ -572,11 +573,13 @@ impl Engine {
     // ---- shell overlays ----------------------------------------------------------------
 
     pub(crate) fn open_launcher(&mut self) {
+        self.clear_pinyin();
         if self.launcher.open && self.launcher.anim.is_none_or(|(_, o)| o) {
             return;
         }
         self.close_menu();
         self.launcher.open = true;
+        self.launcher.category = None;
         self.launcher.query.clear();
         self.launcher.sel = 0;
         self.launcher.hover = None;
@@ -609,6 +612,7 @@ impl Engine {
     }
 
     pub(crate) fn open_menu(&mut self, anchor: crate::shell::MenuAnchor) {
+        self.clear_pinyin();
         self.menu.open = true;
         self.menu.hover = None;
         self.menu.sel = None;

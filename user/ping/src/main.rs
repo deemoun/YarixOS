@@ -14,14 +14,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::cli::Io;
-use vibe_rt::handle::{wait_item, wait_many};
-use vibe_rt::net::{self, Ipv4Addr, PingSocket};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tty::Control;
-use vibe_rt::{Error, process};
+use yarixos_rt::cli::Io;
+use yarixos_rt::handle::{wait_item, wait_many};
+use yarixos_rt::net::{self, Ipv4Addr, PingSocket};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tty::Control;
+use yarixos_rt::{Error, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const USAGE: &str = "usage: ping [-6] HOST [-c COUNT] [-i INTERVAL] [-s SIZE] [-W TIMEOUT]\n";
 
@@ -178,7 +178,7 @@ fn main() -> i32 {
         } else {
             next_send
         };
-        let mut items = vec![wait_item(&sock, vibe_rt::abi::signals::READABLE)];
+        let mut items = vec![wait_item(&sock, yarixos_rt::abi::signals::READABLE)];
         if catches && let Some(h) = io.interrupt_handle() {
             items.push(wait_item(h, Control::SIGNALS));
         }
@@ -187,7 +187,7 @@ fn main() -> i32 {
             let _ = io.out.write_str("^C\n");
             break;
         }
-        if items[0].observed & vibe_rt::abi::signals::READABLE != 0 {
+        if items[0].observed & yarixos_rt::abi::signals::READABLE != 0 {
             // Drain every reply that is there.
             let read_reply = || {
                 let deadline = Some(Instant::from_nanos(0));

@@ -5,9 +5,9 @@ extern crate alloc;
 mod workflow;
 
 use core::fmt::Write;
-use vibe_rt::{Result, cli::Io, fs, process};
+use yarixos_rt::{Result, cli::Io, fs, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 type Kind = (&'static str, &'static str);
 const USAGE: &str = "usage: file [-b] [--mime-type] [--] FILE...\n       file --run [--] PATH\n";

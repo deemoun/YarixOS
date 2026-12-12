@@ -3,10 +3,10 @@ name = "yarix-apk"
 version.workspace = true
 edition.workspace = true
 [dependencies]
-vibe-archive.workspace = true
-vibe-flate.workspace = true
-vibe-crypto.workspace = true
-vibe-json.workspace = true
+yarixos-archive.workspace = true
+yarixos-flate.workspace = true
+yarixos-crypto.workspace = true
+yarixos-json.workspace = true
 p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["encoding"] }
 sha1 = { version = "0.11", default-features = false }

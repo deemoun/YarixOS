@@ -3,13 +3,13 @@
 use alloc::vec::Vec;
 use core::arch::asm;
 
-use vibe_rt::abi::signals;
-use vibe_rt::channel::Channel;
-use vibe_rt::process;
-use vibe_rt::sync::Mutex;
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::vmo::{self, Vmo};
-use vibe_rt::{AsHandle, println, service, sys, thread};
+use yarixos_rt::abi::signals;
+use yarixos_rt::channel::Channel;
+use yarixos_rt::process;
+use yarixos_rt::sync::Mutex;
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::vmo::{self, Vmo};
+use yarixos_rt::{AsHandle, println, service, sys, thread};
 
 fn startup_channel(i: usize) -> Channel {
     Channel::from_handle(process::take_startup_handle(i).expect("startup handle"))
@@ -18,7 +18,7 @@ fn startup_channel(i: usize) -> Channel {
 pub fn run(mode: &str, args: &[&str]) -> i32 {
     match mode {
         "isatty" => {
-            use vibe_rt::posix::{STDOUT, Stdio};
+            use yarixos_rt::posix::{STDOUT, Stdio};
             let mut io = Stdio::from_startup().unwrap();
             let mut result = *b"tty=000\n";
             for fd in 0..3 {
@@ -34,7 +34,7 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
         // writer (`cli`), then exits with CODE.
         "say" => {
             use core::fmt::Write;
-            let mut io = vibe_rt::cli::Io::take();
+            let mut io = yarixos_rt::cli::Io::take();
             let n: u64 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(1);
             for _ in 0..n {
                 let _ = writeln!(io.out, "{}", args.first().unwrap_or(&""));
@@ -45,7 +45,7 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
         // `streams`: whether an error stream was declared (`err` or `one`).
         "streams" => {
             use core::fmt::Write;
-            let mut io = vibe_rt::cli::Io::take();
+            let mut io = yarixos_rt::cli::Io::take();
             let e = if io.out.has_err_stream() {
                 "err"
             } else {
@@ -114,10 +114,10 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
             let _ = ready.write(b"ready", &mut Vec::new());
             loop {
                 let mut items = [
-                    vibe_rt::handle::wait_item(&l, signals::READABLE),
-                    vibe_rt::handle::wait_item(&ready, signals::PEER_CLOSED),
+                    yarixos_rt::handle::wait_item(&l, signals::READABLE),
+                    yarixos_rt::handle::wait_item(&ready, signals::PEER_CLOSED),
                 ];
-                let _ = vibe_rt::handle::wait_many(&mut items, None);
+                let _ = yarixos_rt::handle::wait_many(&mut items, None);
                 if items[1].observed & signals::PEER_CLOSED != 0 {
                     return 0;
                 }
@@ -207,8 +207,8 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
             let (_keep, share) = Channel::create().expect("channel");
             let mut kids = Vec::new();
             let err = loop {
-                let Ok(h) = share.as_handle().duplicate(vibe_rt::abi::rights::SAME) else {
-                    break vibe_rt::Error::LIMIT;
+                let Ok(h) = share.as_handle().duplicate(yarixos_rt::abi::rights::SAME) else {
+                    break yarixos_rt::Error::LIMIT;
                 };
                 match process::Command::new("/bin/tests")
                     .arg("child:orphan")
@@ -271,7 +271,7 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
             let ch = startup_channel(0);
             let mut buf = [0u8; 64];
             let mut hv = [0u32; 1];
-            let mut act = vibe_rt::abi::ReadResult::default();
+            let mut act = yarixos_rt::abi::ReadResult::default();
             loop {
                 match sys::channel_read(ch.as_handle().raw(), &mut buf, &mut hv, &mut act) {
                     Ok(_) => {
@@ -281,7 +281,7 @@ pub fn run(mode: &str, args: &[&str]) -> i32 {
                             return 0;
                         }
                     }
-                    Err(vibe_rt::Error::SHOULD_WAIT) => {
+                    Err(yarixos_rt::Error::SHOULD_WAIT) => {
                         if ch
                             .as_handle()
                             .wait(signals::READABLE | signals::PEER_CLOSED, None)
@@ -396,7 +396,7 @@ fn crash(kind: &str) -> i32 {
                 p.write_volatile(2);
             }
             "write_file_vmo" => {
-                let f = vibe_rt::fs::File::open("/bin/tests").unwrap();
+                let f = yarixos_rt::fs::File::open("/bin/tests").unwrap();
                 let v = f.vmo().unwrap();
                 let m = v.map(0, 4096, vmo::READ).unwrap();
                 m.as_mut_ptr().write_volatile(0);
@@ -418,7 +418,7 @@ fn crash(kind: &str) -> i32 {
                 let _ = sys::thread_create(0x10, 0x10, 0, u32::MAX);
                 let t = Instant::now();
                 while t.elapsed() < Duration::from_secs(5) {
-                    vibe_rt::time::sleep(Duration::from_millis(1));
+                    yarixos_rt::time::sleep(Duration::from_millis(1));
                 }
             }
             _ => return 2,

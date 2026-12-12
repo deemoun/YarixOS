@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     gzip::cli::main_decompress(gzip::args::Mode::Gunzip)

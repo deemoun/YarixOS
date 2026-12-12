@@ -4,9 +4,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_app::{Resolution, Settings};
-use vibe_rt::sysinfo;
-use vibe_ui::*;
+use yarixos_app::{Resolution, Settings};
+use yarixos_rt::sysinfo;
+use yarixos_ui::*;
 
 use crate::clock;
 use crate::{Msg, SECTIONS};
@@ -25,7 +25,8 @@ pub struct Ids {
     pub files_dual: WidgetId,
     pub files_note: WidgetId,
     pub motion: WidgetId,
-    pub layout: WidgetId,
+    pub layouts: [WidgetId; 6],
+    pub shortcut: WidgetId,
     pub layout_hint: WidgetId,
     pub test_field: WidgetId,
     pub time: WidgetId,
@@ -167,7 +168,7 @@ pub fn build(ui: &mut Ui<Msg>, s: &Settings) -> Ids {
                                     "Open in dual-pane mode",
                                     "Show two folders side by side.",
                                     |b| {
-                                        b.switch(vibe_app::files_dual_default())
+                                        b.switch(yarixos_app::files_dual_default())
                                             .on_toggle(Msg::FilesDual)
                                             .bind(&mut ids.files_dual);
                                     },
@@ -304,16 +305,26 @@ fn keyboard(b: &mut Builder<'_, Msg>, ids: &mut Ids) -> WidgetId {
         "The layout applies to every app from the next key you press.",
         |b| {
             b.card().spacing(10).children(|b| {
-                b.heading("Layout");
-                b.radio(
-                    &[
-                        "English (US) \u{2014} QWERTY",
-                        "Fran\u{e7}ais \u{2014} AZERTY",
-                    ],
-                    Some(0),
-                )
-                .on_select(Msg::Layout)
-                .bind(&mut ids.layout);
+                b.heading("Enabled layouts");
+                let names = ["English (US)", "Russian", "French", "Chinese (Pinyin)", "Ukrainian", "Belarusian"];
+                let toggles: [fn(bool) -> Msg; 6] = [
+                    |v| Msg::Layout(0, v), |v| Msg::Layout(1, v), |v| Msg::Layout(2, v),
+                    |v| Msg::Layout(3, v), |v| Msg::Layout(4, v), |v| Msg::Layout(5, v),
+                ];
+                for row in 0..3 {
+                    b.row().spacing(16).min_height(44).children(|b| {
+                        for i in [row + 3, row] {
+                            b.column().fill().children(|b| {
+                                setting_row(b, names[i], "", |b| {
+                                    b.switch(i < 2).on_toggle(toggles[i]).bind(&mut ids.layouts[i]);
+                                });
+                            });
+                        }
+                    });
+                }
+                b.heading("Switch layout");
+                b.dropdown(&["Ctrl + Shift", "Alt + Shift", "Left Shift + Right Shift"], 0)
+                    .on_select(Msg::Shortcut).bind(&mut ids.shortcut);
                 b.caption(crate::layout_hint("us"))
                     .wrap()
                     .bind(&mut ids.layout_hint);
@@ -429,7 +440,7 @@ fn storage(b: &mut Builder<'_, Msg>, ids: &mut Ids) -> WidgetId {
                         b.icon(Icon::Folder, 32).tone(Tone::Accent);
                         b.column().spacing(2).fill().children(|b| {
                             b.heading("Data volume");
-                            b.caption("Mounted at /data \u{b7} vibe-fs, copy-on-write");
+                            b.caption("Mounted at /data \u{b7} yarix-fs, copy-on-write");
                         });
                         b.label("Writable").dim().bind(&mut ids.disk_state);
                     });

@@ -3,7 +3,7 @@
 
 use alloc::sync::Arc;
 
-use vibe_abi::{obj, signals};
+use yarixos_abi::{obj, signals};
 
 use crate::object::{KernelObject, SignalState, new_koid};
 

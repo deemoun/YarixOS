@@ -9,7 +9,7 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt.workspace = true
-vibe-wm.workspace = true
+yarixos-rt.workspace = true
+yarixos-wm.workspace = true
 directory-navigator = { path = "../../ports/directory-navigator", version = "=1.1.21" }
 turbo-vision = { path = "../../ports/turbo-vision", version = "=4.2.0" }

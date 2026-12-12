@@ -6,7 +6,7 @@
 //! ## Wiring (once per app)
 //!
 //! ```ignore
-//! use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
+//! use yarixos_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
 //!
 //! #[derive(Clone)]
 //! enum Msg { Open, Opened(Option<String>), Quit, QuitAnswer(Option<usize>), Dialog(DialogMsg) }
@@ -59,9 +59,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::format::{self, Clock};
-use vibe_rt::fs;
-use vibe_rt::sync::Mutex;
-use vibe_ui::{
+use yarixos_rt::fs;
+use yarixos_rt::sync::Mutex;
+use yarixos_ui::{
     Align, Column, Icon, Insets, Key, ListItem, PanelStyle, Tone, Ui, VecModel, WidgetId,
 };
 
@@ -309,7 +309,7 @@ pub fn check_name(name: &str) -> Option<&'static str> {
 /// The time zone (`tz=` on the kernel command line, minutes east of UTC) until the app
 /// passes the desktop settings with [`Dialogs::set_clock`].
 fn cmdline_tz() -> i32 {
-    let Ok(c) = vibe_rt::sysinfo::cmdline() else {
+    let Ok(c) = yarixos_rt::sysinfo::cmdline() else {
         return 0;
     };
     c.split_whitespace()
@@ -512,7 +512,7 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
             filters,
             filter: 0,
             clock: Clock::new(
-                vibe_rt::time::wall_clock_ns().unwrap_or(0),
+                yarixos_rt::time::wall_clock_ns().unwrap_or(0),
                 self.tz.unwrap_or_else(cmdline_tz),
             )
             .with_24h(self.h24),
@@ -546,7 +546,7 @@ impl<M: Clone + From<DialogMsg> + 'static> Dialogs<M> {
         let theme = *ui.theme();
         // Measured in pixels, given to the builder in logical units (rounded up).
         let up = |v: i32| (v * 100 + k.percent() as i32 - 1) / k.percent() as i32;
-        let mw = |t: &str| up(ceil_i(vibe_ui::TextRole::Body.measure(&theme, t))) + 28;
+        let mw = |t: &str| up(ceil_i(yarixos_ui::TextRole::Body.measure(&theme, t))) + 28;
         let size_w = mw("1023 bytes").max(mw("99999 items"));
         let date_w = mw(s.clock.widest_short()).max(mw("28 Sep 2026"));
         let st = &mut *s;
@@ -989,8 +989,8 @@ impl<M: Clone + From<DialogMsg> + 'static> FileState<M> {
 }
 
 /// A short human description of a filesystem error.
-pub fn describe(e: vibe_rt::Error) -> &'static str {
-    use vibe_rt::Error as E;
+pub fn describe(e: yarixos_rt::Error) -> &'static str {
+    use yarixos_rt::Error as E;
     match e {
         E::NOT_FOUND => "it does not exist",
         E::ALREADY_EXISTS => "it already exists",

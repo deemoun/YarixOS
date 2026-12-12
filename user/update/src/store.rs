@@ -1,6 +1,6 @@
 use alloc::format;
 use core::fmt::Write;
-use vibe_rt::{cli::Io, fs};
+use yarixos_rt::{cli::Io, fs};
 use yarix_update::Package;
 
 pub const ROOT: &str = "/data/modules";
@@ -12,7 +12,7 @@ fn state(name: &str) -> Result<(u32, u32)> {
     }
     let path = format!("{ROOT}/{name}/active");
     match fs::metadata(&path) {
-        Err(vibe_rt::Error::NOT_FOUND) => Ok((0, 0)),
+        Err(yarixos_rt::Error::NOT_FOUND) => Ok((0, 0)),
         Err(_) => Err("cannot inspect activation record"),
         Ok(_) => yarix_update::state(&super::bounded(&path, 8)?).ok_or("damaged activation record"),
     }
@@ -25,7 +25,7 @@ fn publish(name: &str, active: u32, previous: u32) -> Result<()> {
     replace(&format!("{ROOT}/{name}/active"), &record)
 }
 fn replace(path: &str, bytes: &[u8]) -> Result<()> {
-    let tmp = format!("{path}.{}.tmp", vibe_rt::start::pid());
+    let tmp = format!("{path}.{}.tmp", yarixos_rt::start::pid());
     fs::write(&tmp, bytes).map_err(|_| "cannot stage update")?;
     fs::rename(&tmp, path).map_err(|_| "cannot publish update")?;
     fs::sync().map_err(|_| "cannot commit update")
@@ -49,7 +49,7 @@ pub fn install(pkg: &Package<'_>, bytes: &[u8]) -> Result<()> {
             return Err("different package already uses this version");
         }
         Ok(_) => (),
-        Err(vibe_rt::Error::NOT_FOUND) => replace(&path, bytes)?,
+        Err(yarixos_rt::Error::NOT_FOUND) => replace(&path, bytes)?,
         Err(_) => return Err("cannot inspect installed package"),
     }
     publish(pkg.name, pkg.version, current)

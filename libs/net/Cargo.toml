@@ -1,8 +1,8 @@
 [package]
-name = "vibe-net"
+name = "yarixos-net"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-crypto = { workspace = true }
-vibe-abi = { workspace = true }
+yarixos-crypto = { workspace = true }
+yarixos-abi = { workspace = true }

@@ -74,3 +74,7 @@ freestanding Linux open command are built from the adjacent sources with
 The Linux helpers submit the resolved path to the same native opener as Files.
 Test a local DN release with `python3 xtask/tests/file_opener.py x86_64 --dn PATH`
 or substitute aarch64 and the corresponding Linux executable.
+
+The x86-64 libpthread compatibility object comes from Debian Bookworm
+libc6 2.36-9+deb12u14 (amd64). Its notice is in licenses/x86-libpthread.txt.
+app-command.c builds the Linux Shell command template for each guest.

@@ -1,10 +1,10 @@
 //! Pack an edited workspace using the guest filesystem.
 use super::*;
 use alloc::collections::BTreeSet;
-use vibe_rt::fs;
+use yarixos_rt::fs;
 use yarix_apk::pack::{Identity, LIMIT, Writer};
 
-fn io(e: vibe_rt::Error) -> String {
+fn io(e: yarixos_rt::Error) -> String {
     format!("{e:?}")
 }
 fn collect(root: &str) -> Result<(BTreeSet<String>, Vec<String>), String> {
@@ -92,7 +92,7 @@ pub fn build_with_identity(
     dest: &str,
     identity: Option<&Identity>,
 ) -> Result<(), String> {
-    let cwd = vibe_rt::env::current_dir();
+    let cwd = yarixos_rt::env::current_dir();
     let dir = fs::path::resolve(&cwd, dir);
     let dest = fs::path::resolve(&cwd, dest);
     if dest == dir || dest.starts_with(&format!("{dir}/")) {
@@ -115,7 +115,7 @@ pub fn build_with_identity(
     } else {
         None
     };
-    let stage = format!("{dest}.packing-{}", vibe_rt::start::pid());
+    let stage = format!("{dest}.packing-{}", yarixos_rt::start::pid());
     let file = File::options()
         .read(true)
         .write(true)
@@ -178,9 +178,9 @@ fn debug_identity() -> Result<Identity, String> {
     }
     fs::create_dir_all("/data/etc").map_err(io)?;
     let mut seed = zeroize::Zeroizing::new([0u8; 32]);
-    vibe_rt::random::fill(&mut seed[..]).map_err(io)?;
+    yarixos_rt::random::fill(&mut seed[..]).map_err(io)?;
     let id = Identity::debug(&seed[..])?;
-    let stage = format!("{DEBUG_DIR}.new-{}", vibe_rt::start::pid());
+    let stage = format!("{DEBUG_DIR}.new-{}", yarixos_rt::start::pid());
     fs::create_dir(&stage).map_err(io)?;
     let publish = (|| {
         let file = File::create_new(&format!("{stage}/key")).map_err(io)?;
@@ -207,7 +207,7 @@ pub fn read_credentials(io: &mut Io, key: &str, alias: &str) -> Result<Signing, 
         .as_mut()
         .ok_or("Redirect keystore passwords on stdin")?;
     let ty = stream.handle().info().map_err(self::io)?.obj_type;
-    if !matches!(ty, vibe_rt::abi::obj::FILE) {
+    if !matches!(ty, yarixos_rt::abi::obj::FILE) {
         return Err("Use the masked GUI prompt or redirect keystore passwords on stdin".into());
     }
     let mut secret = zeroize::Zeroizing::new(alloc::vec![0;8194]);

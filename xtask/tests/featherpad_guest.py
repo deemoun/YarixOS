@@ -22,7 +22,7 @@ def verify(arch):
                 "-cdrom", "target/x86-native/YarixOS-x86_64.iso"]
     with tempfile.TemporaryDirectory() as tmp:
         disk = Path(tmp) / "data.img"
-        subprocess.run(["target/debug/examples/vibefs", "mkfs", disk, "--size", "64M"], check=True)
+        subprocess.run(["target/debug/examples/yarix-fs", "mkfs", disk, "--size", "64M"], check=True)
         monitor, peer = socket.socketpair()
         with monitor, peer:
             device = "virtio-blk-device" if arm else "virtio-blk-pci,disable-legacy=on"
@@ -115,28 +115,64 @@ def verify(arch):
 
             try:
                 wait_for(guest, b"$ ", b"first frame on screen")
-                command("echo original > /data/doc.txt")
+                command("echo original > /data/home/Desktop/doc.txt")
                 wait_for(guest, b"$ ")
-                for prefix, expected in [("edit", "editoriginal"), ("r", "reditoriginal")]:
-                    command("/Applications/FeatherPad.app/bin/featherpad /data/doc.txt")
+                for prefix, expected in [("edit", "editoriginal"), ("r", "r")]:
+                    command("/Applications/FeatherPad.app/bin/featherpad /data/home/Desktop/doc.txt")
                     wait_for(guest, b"propagateSizeHints")
                     time.sleep(1)
-                    send_keys("ctrl-home", *prefix, "ctrl-s")
+                    if prefix == "r":
+                        send_keys("ctrl-shift", "ctrl-a", "ctrl-shift")
+                    else:
+                        send_keys("ctrl-home")
+                    send_keys(*prefix)
+                    if prefix == "r":
+                        send_keys("ctrl-a", "ctrl-x", "ctrl-v")
+                    send_keys("ctrl-s")
                     time.sleep(0.5)
                     send_keys("ctrl-q")
                     wait_for(guest, b"$ ")
-                    command("cat /data/doc.txt")
+                    command("cat /data/home/Desktop/doc.txt")
                     output = wait_for(guest, b"$ ")
                     assert expected.encode() in output.splitlines(), output
-                command("/Applications/FeatherPad.app/bin/featherpad /data/doc.txt")
+                command("/Applications/FeatherPad.app/bin/featherpad /data/home/Desktop/doc.txt")
                 wait_for(guest, b"propagateSizeHints")
                 time.sleep(1)
                 menu_edit()
                 wait_for(guest, b"$ ")
-                command("cat /data/doc.txt; echo")
+                command("cat /data/home/Desktop/doc.txt; echo")
                 data = wait_for(guest, b"$ ")
                 assert b"menus" in data.splitlines(), data
-                print(f"{arch}: opened all five menus, selected all, saved and verified the document")
+                command("/Applications/FeatherPad.app/bin/featherpad /data/home/Desktop/doc.txt")
+                wait_for(guest, b"propagateSizeHints")
+                time.sleep(1)
+                send_keys("ctrl-shift-s")
+                time.sleep(1)
+                send_keys("ctrl-a")
+                send_keys(*"saved", "dot", *"txt")
+                send_keys("ret")
+                time.sleep(1)
+                send_keys("ctrl-q")
+                wait_for(guest, b"$ ")
+                command("cat /data/home/Desktop/saved.txt; echo")
+                saved = wait_for(guest, b"$ ")
+                assert b"menus" in saved.splitlines(), saved
+                print(f"{arch}: Desktop Save As, menus and keyboard edits passed", flush=True)
+                if not arm:
+                    # Open the panel power menu at the lower-right corner.
+                    for _ in range(32):
+                        monitor.sendall(b"mouse_move 80 80\n")
+                        time.sleep(.025)
+                    monitor.sendall(b"mouse_move -23 -23\n")
+                    time.sleep(.2)
+                    monitor.sendall(b"mouse_button 1\n")
+                    time.sleep(.15)
+                    monitor.sendall(b"mouse_button 0\n")
+                    time.sleep(.2)
+                    # Explicitly navigate to the final (Shut down) item.
+                    send_keys(*(["down"] * 6), "ret")
+                    assert guest.wait(timeout=15) == 0
+                    print(f"{arch}: ISO desktop shut down the VM")
             finally:
                 guest.kill()
                 guest.wait()

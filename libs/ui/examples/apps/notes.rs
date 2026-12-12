@@ -3,8 +3,8 @@
 
 #![allow(dead_code)]
 
-use vibe_gfx::{draw_text_elided, Point, Rect};
-use vibe_ui::*;
+use yarixos_gfx::{draw_text_elided, Point, Rect};
+use yarixos_ui::*;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -41,12 +41,12 @@ impl ListModel for NoteList {
         let x = r.x + 16;
         let title = TextRole::Body.style(t, t.colors.text);
         let small = TextRole::Small.style(t, t.colors.text_dim);
-        let date_w = vibe_gfx::measure(&small, n.date) as i32;
+        let date_w = yarixos_gfx::measure(&small, n.date) as i32;
         let b1 = r.y + 22;
         let b2 = r.y + 41;
         let title_text = if n.title.is_empty() { "Untitled" } else { &n.title };
         draw_text_elided(cx.canvas, cx.glyphs, &title, Point::new(x, b1), title_text, (r.w - 32 - date_w - 8) as f32);
-        vibe_gfx::draw_text(cx.canvas, cx.glyphs, &small, Point::new(r.right() - 14 - date_w, b1), n.date);
+        yarixos_gfx::draw_text(cx.canvas, cx.glyphs, &small, Point::new(r.right() - 14 - date_w, b1), n.date);
         let preview = n.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("No additional text");
         draw_text_elided(cx.canvas, cx.glyphs, &small, Point::new(x, b2), preview, (r.w - 30) as f32);
         // Hairline between rows.

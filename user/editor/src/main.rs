@@ -4,10 +4,10 @@
 //! without an argument it starts with an untitled document. `--bench` additionally logs
 //! timings, memory and CPU use on the serial console (see `MERGE-NOTES.md` / the report).
 //!
-//! The text view is the toolkit's text area (`vibe_ui`, line index + damage-tracked
+//! The text view is the toolkit's text area (`yarixos_ui`, line index + damage-tracked
 //! painting); this file is the document model around it: files in and out (atomic save,
 //! encodings, line endings, see the `editor` library), find/replace, go to line, view
-//! options, and the unsaved-changes questions through `vibe_app::dialogs`.
+//! options, and the unsaved-changes questions through `yarixos_app::dialogs`.
 
 #![no_std]
 #![no_main]
@@ -22,14 +22,14 @@ use core::ops::Range;
 use editor::doc::{self, LineEnding};
 use editor::find;
 use editor::save::{self, display_name, group};
-use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox, describe};
-use vibe_app::{Context, WindowOptions};
-use vibe_rt::fs;
-use vibe_rt::println;
-use vibe_rt::time::Instant;
-use vibe_ui::*;
+use yarixos_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox, describe};
+use yarixos_app::{Context, WindowOptions};
+use yarixos_rt::fs;
+use yarixos_rt::println;
+use yarixos_rt::time::Instant;
+use yarixos_ui::*;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 /// Zoom steps (pixels); the theme's monospace size is 100 %.
 const SIZES: [f32; 15] = [
@@ -47,7 +47,7 @@ enum Msg {
     Menu,
     New,
     NewWindow,
-    WindowStarted(vibe_rt::Result<()>),
+    WindowStarted(yarixos_rt::Result<()>),
     Open,
     OpenChosen(Option<String>),
     Save,
@@ -74,7 +74,7 @@ enum Msg {
     GotoLine,
     GotoSubmit,
     Preview,
-    PreviewReady(u64,vibe_rt::Result<String>),
+    PreviewReady(u64,yarixos_rt::Result<String>),
     ToggleWrap,
     ToggleNumbers,
     ToggleMono,
@@ -173,7 +173,7 @@ fn now_us() -> u64 {
 
 impl Editor {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Editor {
-        let mut args = vibe_rt::process::args().skip(1);
+        let mut args = yarixos_rt::process::args().skip(1);
         let mut bench = false;
         let mut path = None;
         for a in args.by_ref() {
@@ -490,7 +490,7 @@ impl Editor {
         let t0 = now_us();
         let md = match fs::metadata(path) {
             Ok(m) => m,
-            Err(vibe_rt::Error::NOT_FOUND)
+            Err(yarixos_rt::Error::NOT_FOUND)
                 if fs::path::parent(path)
                     .is_some_and(|d| fs::metadata(d).is_ok_and(|m| m.is_dir())) =>
             {
@@ -650,10 +650,10 @@ impl Editor {
                 println!("editor: save {} failed: {:?}", path, e);
                 let name = display_name(Some(path));
                 let why = match e {
-                    vibe_rt::Error::READ_ONLY => format!(
+                    yarixos_rt::Error::READ_ONLY => format!(
                         "“{name}” is on a read-only disk, nothing was written. Use Save As to keep a copy on a writable disk."
                     ),
-                    vibe_rt::Error::NO_SPACE => {
+                    yarixos_rt::Error::NO_SPACE => {
                         let free = fs::statfs(path).map(|s| s.avail_bytes()).unwrap_or(0);
                         format!(
                             "There is not enough space on the disk to save “{name}” ({} KB needed, {} KB free). The file on disk was not changed.",
@@ -661,10 +661,10 @@ impl Editor {
                             free / 1024
                         )
                     }
-                    vibe_rt::Error::NOT_FOUND => format!(
+                    yarixos_rt::Error::NOT_FOUND => format!(
                         "The folder of “{name}” no longer exists. Choose another place with Save As."
                     ),
-                    vibe_rt::Error::IS_DIR => format!("“{path}” is a folder."),
+                    yarixos_rt::Error::IS_DIR => format!("“{path}” is a folder."),
                     e => format!(
                         "“{name}” could not be saved: {}. The file on disk was not changed.",
                         describe(e)
@@ -1074,8 +1074,8 @@ impl Editor {
 
     fn bench_tick(&mut self, ui: &mut Ui<Msg>) {
         self.report_memory(ui);
-        let me = vibe_rt::process::pid();
-        if let Ok(ps) = vibe_rt::sysinfo::processes()
+        let me = yarixos_rt::process::pid();
+        if let Ok(ps) = yarixos_rt::sysinfo::processes()
             && let Some(p) = ps.iter().find(|p| p.pid == me)
         {
             println!(
@@ -1138,21 +1138,21 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
 /// like every command-line program does (`editor home/a.txt` typed in `/data` is
 /// `/data/home/a.txt`), not from the home folder.
 fn absolute(p: &str) -> String {
-    fs::path::resolve("/", &vibe_rt::env::absolute(p))
+    fs::path::resolve("/", &yarixos_rt::env::absolute(p))
 }
 
 /// The atomic save: temporary file in the same folder, `sync_all`, `rename` over the target,
 /// `sync`. On failure the temporary file is removed and the target left as it was.
-fn write_atomic(path: &str, bytes: &[u8]) -> vibe_rt::Result<()> {
+fn write_atomic(path: &str, bytes: &[u8]) -> yarixos_rt::Result<()> {
     if fs::metadata(path).is_ok_and(|m| m.is_dir()) {
-        return Err(vibe_rt::Error::IS_DIR);
+        return Err(yarixos_rt::Error::IS_DIR);
     }
     let mut n = 0;
     let (tmp, f) = loop {
         let tmp = save::temp_path(path, n);
         match fs::File::create_new(&tmp) {
             Ok(f) => break (tmp, f),
-            Err(vibe_rt::Error::ALREADY_EXISTS) if n < 16 => {
+            Err(yarixos_rt::Error::ALREADY_EXISTS) if n < 16 => {
                 // A leftover of a crash mid-save: replace it.
                 let _ = fs::remove_file(&tmp);
                 n += 1;
@@ -1276,7 +1276,7 @@ impl Editor {
             Msg::Menu => self.menu(ui),
             Msg::New => self.guard(ui, After::New),
             Msg::NewWindow => {
-                if let Err(e) = self.cx.background(|| vibe_rt::process::Command::new("/bin/editor").spawn().map(drop), |r| Msg::WindowStarted(r.and_then(|s| s))) {
+                if let Err(e) = self.cx.background(|| yarixos_rt::process::Command::new("/bin/editor").spawn().map(drop), |r| Msg::WindowStarted(r.and_then(|s| s))) {
                     self.say(ui, &format!("Cannot start a new window: {e:?}"));
                 }
             }
@@ -1450,7 +1450,7 @@ impl Editor {
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("Editor", 760, 540)
             .open_functions()
             .min_size(360, 240)

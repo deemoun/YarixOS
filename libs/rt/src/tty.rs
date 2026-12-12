@@ -35,7 +35,7 @@
 
 use alloc::vec::Vec;
 
-use vibe_abi::{obj, signals};
+use yarixos_abi::{obj, signals};
 
 use crate::channel::Channel;
 use crate::error::{Error, Result};

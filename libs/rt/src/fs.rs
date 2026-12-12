@@ -8,7 +8,7 @@
 //! paths up to [`PATH_MAX`] bytes.
 //!
 //! ```ignore
-//! use vibe_rt::fs::{self, File, OpenOptions, SeekFrom};
+//! use yarixos_rt::fs::{self, File, OpenOptions, SeekFrom};
 //!
 //! fs::create_dir_all("/data/notes")?;
 //! fs::write("/data/notes/todo.txt", "buy milk\n")?;
@@ -46,15 +46,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use vibe_abi::{Stat, StatFs, fs as vfs, sys as nr};
+use yarixos_abi::{Stat, StatFs, fs as vfs, sys as nr};
 
 use crate::error::{Error, Result};
 use crate::handle::{AsHandle, Handle};
 use crate::sys;
 use crate::vmo::Vmo;
 
-pub use vibe_abi::fs::{KIND_DEVICE, KIND_DIR, KIND_FILE};
-pub use vibe_abi::limits::{NAME_MAX, PATH_MAX};
+pub use yarixos_abi::fs::{KIND_DEVICE, KIND_DIR, KIND_FILE};
+pub use yarixos_abi::limits::{NAME_MAX, PATH_MAX};
 
 /// Raw filesystem syscalls (validated by the kernel; prefer the typed API).
 pub mod raw {
@@ -71,6 +71,11 @@ pub mod raw {
     }
     use crate::env::absolute as abs;
 
+    pub fn chmod(path: &str, mode: u32) -> Result<()> {
+        let path = abs(path);
+        let (a, l) = p(&path);
+        call(nr::FS_CHMOD, [a, l, mode as u64, 0, 0, 0]).map(drop)
+    }
     pub fn mkdir(path: &str) -> Result<()> {
         let path = abs(path);
         let (a, l) = p(&path);
@@ -130,7 +135,7 @@ pub mod raw {
         let a = [h as u64, buf.as_ptr() as u64, buf.len() as u64, off, 0, 0];
         call(nr::FILE_WRITE_AT, a).map(|v| v as usize)
     }
-    /// `vibe_abi::fs::TIME_OMIT` / `TIME_NOW` are accepted.
+    /// `yarixos_abi::fs::TIME_OMIT` / `TIME_NOW` are accepted.
     pub fn file_set_times(h: u32, crtime: u64, mtime: u64) -> Result<()> {
         call(nr::FILE_SET_TIMES, [h as u64, crtime, mtime, 0, 0, 0]).map(drop)
     }
@@ -213,7 +218,7 @@ pub struct FsStats {
     /// Blocks usable for new data (a small reserve is kept so deletions always work).
     pub avail_blocks: u64,
     pub fs_id: u64,
-    /// e.g. `vibefs vda`, `system image`.
+    /// e.g. `yarix-fs vda`, `system image`.
     pub name: String,
     flags: u32,
 }
@@ -332,7 +337,7 @@ impl File {
         OpenOptions::new()
     }
 
-    /// Opens with raw `vibe_abi::fs` flags.
+    /// Opens with raw `yarixos_abi::fs` flags.
     pub fn open_flags(path: &str, flags: u32) -> Result<File> {
         // SAFETY: fresh handle owned by us.
         sys::fs_open(&crate::env::absolute(path), flags)
@@ -642,6 +647,11 @@ pub fn metadata(path: &str) -> Result<Metadata> {
     raw::stat(path).map(|s| Metadata::from_raw(&s))
 }
 
+/// Set the nine rwx permission bits on a writable guest filesystem.
+pub fn chmod(path: &str, mode: u32) -> Result<()> {
+    raw::chmod(path, mode)
+}
+
 /// Alias of [`metadata`].
 pub fn stat(path: &str) -> Result<Metadata> {
     metadata(path)
@@ -709,7 +719,7 @@ impl DirEntry {
 /// Iterator over a directory's entries (unspecified order; the system image lists sorted).
 pub struct ReadDir {
     dir: File,
-    buf: Vec<vibe_abi::DirEntry>,
+    buf: Vec<yarixos_abi::DirEntry>,
     pos: usize,
     done: bool,
 }
@@ -729,7 +739,7 @@ impl Iterator for ReadDir {
             if self.done {
                 return None;
             }
-            self.buf.resize(16, vibe_abi::DirEntry::empty());
+            self.buf.resize(16, yarixos_abi::DirEntry::empty());
             match sys::file_readdir(self.dir.h(), &mut self.buf) {
                 Ok(0) => {
                     self.done = true;

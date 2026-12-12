@@ -208,7 +208,7 @@ impl Inspector {
             (124, 100, "F5   Next"),
             (232, 148, "F6   Export report"),
         ] {
-            c.fill_rect(vibe_gfx::Rect::new(x, 14, width, 34), teal);
+            c.fill_rect(yarixos_gfx::Rect::new(x, 14, width, 34), teal);
             label(&mut c, x + 10, 36, name, Color::rgb(255, 255, 255), false);
         }
         label(
@@ -221,7 +221,7 @@ impl Inspector {
         );
         label(&mut c, 16, 72, &self.summary, ink, false);
         c.fill_rect(
-            vibe_gfx::Rect::new(0, 84, w as i32, 30),
+            yarixos_gfx::Rect::new(0, 84, w as i32, 30),
             Color::rgb(219, 234, 241),
         );
         let cols = [16, 66, 192, 306, 392, w as i32 - 80];
@@ -246,7 +246,7 @@ impl Inspector {
             let y = 114 + i as i32 * 30;
             if i % 2 == 0 {
                 c.fill_rect(
-                    vibe_gfx::Rect::new(0, y, w as i32, 30),
+                    yarixos_gfx::Rect::new(0, y, w as i32, 30),
                     Color::rgb(255, 255, 255),
                 )
             }

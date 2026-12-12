@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.lightsout",
+  "name": "Lights Out",
+  "entry": "bin/lightsout",
+  "kind": "gui",
+  "icon": "grid",
+  "version": "1.0",
+  "functions": "open"
+}

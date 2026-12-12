@@ -125,8 +125,8 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-impl From<vibe_rt::Error> for Error {
-    fn from(e: vibe_rt::Error) -> Error {
+impl From<yarixos_rt::Error> for Error {
+    fn from(e: yarixos_rt::Error) -> Error {
         Error::new(ErrorKind::Io, e.to_string())
     }
 }

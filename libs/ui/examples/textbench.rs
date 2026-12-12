@@ -1,6 +1,6 @@
 //! Text area benchmarks with a 1 MiB / 20 000-line document in a 1280×800 window.
 //!
-//! `cargo run -p vibe-ui --example textbench --release`
+//! `cargo run -p yarixos-ui --example textbench --release`
 
 #[path = "common/harness.rs"]
 mod harness;
@@ -8,8 +8,8 @@ mod harness;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use vibe_gfx::Surface;
-use vibe_ui::*;
+use yarixos_gfx::Surface;
+use yarixos_ui::*;
 
 #[derive(Clone)]
 enum Msg {

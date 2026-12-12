@@ -2,7 +2,7 @@
 use crate::{App, Event, Key, Modifiers, MouseButton, Ui, widgets::Kind};
 use alloc::string::String;
 use core::fmt::Write;
-use vibe_gfx::Point;
+use yarixos_gfx::Point;
 
 fn role(k: &Kind) -> Option<&'static str> {
     Some(match k {

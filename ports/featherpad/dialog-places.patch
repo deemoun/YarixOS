@@ -1,0 +1,18 @@
+--- a/featherpad/filedialog.h
++++ b/featherpad/filedialog.h
+@@ -36,6 +36,15 @@
+     Q_OBJECT
+ public:
+     FileDialog (QWidget *parent, bool isNative = false) : QFileDialog (parent) {
++#ifdef __YARIXOS__
++        auto places = sidebarUrls();
++        for (const char *path : {"/data/home", "/data/home/Desktop", "/shared"}) {
++            const QUrl url = QUrl::fromLocalFile(QString::fromLatin1(path));
++            if (QDir(url.toLocalFile()).exists() && !places.contains(url))
++                places.append(url);
++        }
++        setSidebarUrls(places);
++#endif
+         tView = nullptr;
+         p = parent;
+         native = isNative;

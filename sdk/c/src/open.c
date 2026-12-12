@@ -75,7 +75,7 @@ char *realpath(const char *path, char *out) {
         errno = path ? ENOENT : EINVAL;
         return NULL;
     }
-    /* vibe_abi::limits::PATH_MAX, including space here for the terminator. */
+    /* yarixos_abi::limits::PATH_MAX, including space here for the terminator. */
     const size_t capacity = 4096;
     char *resolved = malloc(capacity);
     if (!resolved) return NULL;

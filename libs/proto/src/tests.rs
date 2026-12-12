@@ -95,6 +95,7 @@ fn events() -> Vec<Event> {
                 resolution: Resolution::new(2560, 1600),
                 boot_resolution: Resolution::new(1280, 800),
                 fixed_resolution: true,
+                layouts: 5, shortcut: 2,
             },
         },
     ]
@@ -281,7 +282,7 @@ fn settings_messages() {
     Request::GetSettings.encode(&mut b, &mut h).unwrap();
     assert_eq!(b, [16]);
     // Unknown setting tag, bad bool, over-long layout name.
-    assert_eq!(Request::decode(&[17, 8, 0], &[]), Err(DecodeError::BadValue));
+    assert_eq!(Request::decode(&[17, 255, 0], &[]), Err(DecodeError::BadValue));
     assert_eq!(Request::decode(&[17, 0, 2], &[]), Err(DecodeError::BadValue));
     let long = Request::SetSetting { setting: Setting::Layout("x".repeat(MAX_LAYOUT_NAME + 1)) };
     assert_eq!(long.encode(&mut b, &mut h), Err(EncodeError::TooLong));
@@ -317,6 +318,7 @@ fn settings_messages() {
             resolution: Resolution::new(1440, 900),
             boot_resolution: Resolution::default(),
             fixed_resolution: false,
+            layouts: 3, shortcut: 0,
         }
     );
     // Settings events are not about a window.

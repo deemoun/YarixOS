@@ -3,8 +3,8 @@
 //! toolkit features a file manager needs — through the public API, with every incremental
 //! repaint checked against a full repaint.
 
-use vibe_gfx::Surface;
-use vibe_ui::*;
+use yarixos_gfx::Surface;
+use yarixos_ui::*;
 
 #[path = "../examples/common/harness.rs"]
 mod harness;

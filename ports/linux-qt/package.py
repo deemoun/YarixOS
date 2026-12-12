@@ -21,7 +21,8 @@ def dependencies(path):
 
 def package(root, plugin, output):
     clock = next(root.glob("usr/lib/*/qt5/examples/gui/analogclock/analogclock"))
-    entries = {"analogclock": clock, "platforms/libqyarix.so": plugin}
+    editor = next(root.glob("usr/lib/*/qt5/examples/widgets/mainwindows/application/application"))
+    entries = {"editor": editor, "analogclock": clock, "platforms/libqyarix.so": plugin}
     provided = {"libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"}
     pending = list(entries.values())
     while pending:

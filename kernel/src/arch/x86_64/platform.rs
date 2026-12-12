@@ -1,6 +1,9 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
+pub static SLEEP: crate::once::Once<crate::acpi::Sleep> = crate::once::Once::new();
 static BASE_SYSTEM: AtomicBool = AtomicBool::new(false);
+static TRY_MODE: AtomicBool = AtomicBool::new(false);
+pub fn try_mode() -> bool { TRY_MODE.load(Ordering::Relaxed) }
 pub fn base_system() -> bool {
     BASE_SYSTEM.load(Ordering::Relaxed)
 }
@@ -19,6 +22,7 @@ extern "efiapi" fn efi_main() -> ! {
     unsafe {
         let fb = (0x5228 as *const u32).read_unaligned() as usize;
         crate::screen::configure(fb, 1024 * 768 * 4, 1024, 768, 1024);
+        TRY_MODE.store((0x5418 as *const u8).read_volatile() == 1, Ordering::Relaxed);
         BASE_SYSTEM.store(
             (0x417 as *const u8).read_volatile() & 3 != 0,
             Ordering::Relaxed,
@@ -135,10 +139,10 @@ unsafe fn recovery_choice(st: *mut crate::efi::SystemTable, bs: &crate::efi::Boo
         if input.is_null() || out.is_null() {
             return;
         }
-        let mut msg = [0u16; 64];
+        let mut msg = [0u16; 120];
         for (dst, c) in msg
             .iter_mut()
-            .zip(b"YarixOS: press B to boot base system\r\n")
+            .zip(b"YarixOS: T - Try YarixOS (RAM only)   B - Base system   Enter - Normal boot\r\n")
         {
             *dst = *c as u16;
         }
@@ -147,13 +151,15 @@ unsafe fn recovery_choice(st: *mut crate::efi::SystemTable, bs: &crate::efi::Boo
         if (bs.create_event)(0x80000000, 4, 0, core::ptr::null_mut(), &mut timer) != SUCCESS {
             return;
         }
-        if (bs.set_timer)(timer, 2, 10_000_000) == SUCCESS {
+        if (bs.set_timer)(timer, 2, 40_000_000) == SUCCESS {
             let mut events = [(*input).wait, timer];
             let mut i = 0;
-            if (bs.wait_for_event)(2, events.as_mut_ptr(), &mut i) == SUCCESS && i == 0 {
+            while (bs.wait_for_event)(2, events.as_mut_ptr(), &mut i) == SUCCESS && i == 0 {
                 let mut key = [0; 2];
-                if ((*input).read)(input, &mut key) == SUCCESS && matches!(key[1], 66 | 98) {
-                    BASE_SYSTEM.store(true, Ordering::Relaxed);
+                if ((*input).read)(input, &mut key) == SUCCESS && matches!(key[1], 13 | 66 | 98 | 84 | 116) {
+                    TRY_MODE.store(matches!(key[1], 84 | 116), Ordering::Relaxed);
+                    BASE_SYSTEM.store(matches!(key[1], 66 | 98), Ordering::Relaxed);
+                    break;
                 }
             }
         }

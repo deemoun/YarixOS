@@ -85,7 +85,7 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
             "--release",
             "--locked",
             "-p",
-            if kernel { "vibe-kernel" } else { "yarix-live" },
+            if kernel { "yarixos-kernel" } else { "yarix-live" },
             "--target",
             target,
         ])
@@ -161,7 +161,7 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
     };
     let mut fat = fat::Builder::new(esp_mib << 20, 2048, "YARIXLIVE");
     fat.add(EFI, app.clone())?;
-    for name in ["OFL-Lato.txt", "OFL-SourceCodePro.txt"] {
+    for name in ["OFL-Lato.txt", "OFL-SourceCodePro.txt", "OFL-Han.txt"] {
         fat.add(
             &format!("/licenses/{name}"),
             fs::read(root.join("assets/fonts").join(name)).map_err(|e| e.to_string())?,
@@ -174,7 +174,7 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
         disk[off..off + data.len()].copy_from_slice(&data)
     }
     disk[1 << 20..(legacy_start as usize) << 20].copy_from_slice(&volume);
-    bios::install(&mut disk, &bios, &dest, (legacy_start as usize) << 20, (slot_mib as usize) << 20)?;
+    bios::install(&mut disk, &bios, &dest, kernel, (legacy_start as usize) << 20, (slot_mib as usize) << 20)?;
     let parts = gpt::read(&disk)?;
     let p = parts.first().ok_or("no ESP")?;
     if p.type_guid != gpt::ESP_TYPE
@@ -201,7 +201,7 @@ fn media(args: &[String], kernel: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 fn save(dest: &std::path::Path, ext: &str, disk: &[u8]) -> Result<(), String> {
-    use vibe_crypto::hash::{Hash, Sha256};
+    use yarixos_crypto::hash::{Hash, Sha256};
     let name = format!("YarixOS-x86_64.{ext}");
     let path = dest.join(&name);
     let tmp = path.with_extension(format!("{ext}.{}.tmp", std::process::id()));

@@ -19,14 +19,14 @@ use sh::expand::{ExpError, expand_word};
 use sh::glob;
 use sh::script::{self, Script};
 use sh::syntax::{self, AndOr, Command, Connector, Kind, ParseError, Pipeline, Redir, RedirKind};
-use vibe_rt::abi::{EXIT_KILLED, rights};
-use vibe_rt::channel::Channel;
-use vibe_rt::fs::{self, OpenOptions};
-use vibe_rt::io::Stream;
-use vibe_rt::process::Command as Spawn;
-use vibe_rt::session::Child;
-use vibe_rt::tty::{Control, Notice, WinSize};
-use vibe_rt::{AsHandle, Error, Handle, env, sys};
+use yarixos_rt::abi::{EXIT_KILLED, rights};
+use yarixos_rt::channel::Channel;
+use yarixos_rt::fs::{self, OpenOptions};
+use yarixos_rt::io::Stream;
+use yarixos_rt::process::Command as Spawn;
+use yarixos_rt::session::Child;
+use yarixos_rt::tty::{Control, Notice, WinSize};
+use yarixos_rt::{AsHandle, Error, Handle, env, sys};
 
 use crate::builtins::is_builtin;
 use crate::files::msg;
@@ -259,7 +259,7 @@ impl Shell {
         if !p.time {
             return self.pipeline_untimed(p);
         }
-        let start = vibe_rt::time::Instant::now();
+        let start = yarixos_rt::time::Instant::now();
         let f = self.pipeline_untimed(p);
         if !self.interrupted {
             let ms = start.elapsed().as_millis();
@@ -1166,7 +1166,7 @@ impl Shell {
                             m += &format!(
                                 "{}: argument list too long (arguments and exported variables: at most {} bytes)\n",
                                 name,
-                                vibe_rt::process::ARGS_ROOM
+                                yarixos_rt::process::ARGS_ROOM
                             );
                             126
                         }
@@ -1210,7 +1210,7 @@ impl Shell {
 /// A channel holding `text`, then closed: a here-document's input.
 fn heredoc(text: &[u8]) -> Result<Handle, Error> {
     let (w, r) = Channel::create()?;
-    for chunk in text.chunks(vibe_rt::abi::limits::MSG_BYTES_MAX) {
+    for chunk in text.chunks(yarixos_rt::abi::limits::MSG_BYTES_MAX) {
         sys::channel_write(w.as_handle().raw(), chunk, &[])?;
     }
     Ok(r.into_handle())

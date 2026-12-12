@@ -1,13 +1,13 @@
-//! Text layout helpers on top of [`vibe_gfx::measure`]: caret positions,
+//! Text layout helpers on top of [`yarixos_gfx::measure`]: caret positions,
 //! hit-testing and word wrapping.
 //!
-//! All positions agree with vibe-gfx's own single-line layout: the x of byte offset `i` is
+//! All positions agree with yarixos-gfx's own single-line layout: the x of byte offset `i` is
 //! exactly `measure(&text[..i])` (advances, kerning, tab = four spaces, control characters
 //! skipped).
 
 use alloc::vec::Vec;
 
-use vibe_gfx::{elide, measure, Elided, TextStyle};
+use yarixos_gfx::{elide, measure, Elided, TextStyle};
 
 /// One wrapped line: the bytes `start..end` are drawn; `next` is where the following line
 /// starts (it skips the spaces or the newline the line was broken at).
@@ -30,16 +30,19 @@ impl Line {
     }
 }
 
-/// Per-character advances exactly as vibe-gfx lays text out (the single source of truth for
+/// Per-character advances exactly as yarixos-gfx lays text out (the single source of truth for
 /// [`for_each_advance`], wrapping and hit-testing): feed the characters in order to
 /// [`Advancer::next`].
 pub(crate) struct Advancer<'f> {
-    font: &'f vibe_gfx::Font<'f>,
+    font: &'f yarixos_gfx::Font<'f>,
     s: f32,
+    fallback: Option<(&'f yarixos_gfx::Font<'f>, f32)>,
+    prev_fallback: Option<yarixos_gfx::GlyphId>,
     tab: f32,
+    size: f32,
     missing: f32,
     kerning: bool,
-    prev: Option<vibe_gfx::GlyphId>,
+    prev: Option<yarixos_gfx::GlyphId>,
     prev_ch: u32,
     pairs: Option<&'f mut KernCache>,
 }
@@ -56,7 +59,7 @@ pub(crate) struct KernCache {
 impl KernCache {
     const UNKNOWN: i16 = i16::MIN;
 
-    fn bind(&mut self, font: &vibe_gfx::Font<'_>) {
+    fn bind(&mut self, font: &yarixos_gfx::Font<'_>) {
         let id = font as *const _ as usize;
         if self.font != id || self.pairs.is_empty() {
             self.font = id;
@@ -78,7 +81,10 @@ impl<'f> Advancer<'f> {
         Some(Advancer {
             font,
             s,
+            fallback: style.fallback.map(|font| (font, font.scale(style.size))),
+            prev_fallback: None,
             tab: space as f32 * 4.0 * s,
+            size: style.size,
             missing: font.advance(0) as f32 * s,
             kerning: style.kerning,
             prev: None,
@@ -95,7 +101,7 @@ impl<'f> Advancer<'f> {
     }
 
     #[inline]
-    fn kern(&mut self, p: vibe_gfx::GlyphId, g: vibe_gfx::GlyphId, ch: char) -> i16 {
+    fn kern(&mut self, p: yarixos_gfx::GlyphId, g: yarixos_gfx::GlyphId, ch: char) -> i16 {
         let c = ch as u32;
         if let Some(cache) = self.pairs.as_deref_mut()
             && c < 128
@@ -115,6 +121,7 @@ impl<'f> Advancer<'f> {
     pub(crate) fn next(&mut self, ch: char) -> f32 {
         if ch == '\t' {
             self.prev = None;
+            self.prev_fallback = None;
             self.tab
         } else if ch.is_control() {
             0.0
@@ -122,6 +129,7 @@ impl<'f> Advancer<'f> {
             let font = self.font;
             match font.glyph_index(ch) {
                 Some(g) => {
+                    self.prev_fallback = None;
                     let mut a = font.advance(g) as f32 * self.s;
                     if self.kerning
                         && let Some(p) = self.prev
@@ -134,7 +142,16 @@ impl<'f> Advancer<'f> {
                 }
                 None => {
                     self.prev = None;
-                    self.missing
+                    if let Some((face, scale)) = self.fallback
+                        && let Some(glyph) = face.glyph_index(ch)
+                    {
+                        let kern = self.prev_fallback.filter(|_| self.kerning)
+                            .map_or(0, |prev| face.kerning(prev, glyph));
+                        self.prev_fallback = Some(glyph);
+                        return (face.advance(glyph) as f32 + kern as f32) * scale;
+                    }
+                    self.prev_fallback = None;
+                    if yarixos_gfx::han::has_glyph(ch) { self.size } else { self.missing }
                 }
             }
         }
@@ -142,7 +159,7 @@ impl<'f> Advancer<'f> {
 }
 
 /// Calls `f(byte_offset, char, advance_including_kerning)` for every character, the way
-/// vibe-gfx lays text out. Returns the total width.
+/// yarixos-gfx lays text out. Returns the total width.
 pub fn for_each_advance(style: &TextStyle<'_>, text: &str, f: &mut dyn FnMut(usize, char, f32)) -> f32 {
     let Some(mut adv) = Advancer::new(style) else { return 0.0 };
     let mut pen = 0.0f32;
@@ -327,7 +344,7 @@ pub(crate) fn elide_line(style: &TextStyle<'_>, text: &str, max_width: f32) -> E
 mod tests {
     use super::*;
     use alloc::vec;
-    use vibe_gfx::{Color, Font};
+    use yarixos_gfx::{Color, Font};
 
     static LATO: &[u8] = include_bytes!("../../../assets/fonts/Lato-Regular.ttf");
 

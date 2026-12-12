@@ -6,9 +6,9 @@ version = 4
 name = "about"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
@@ -50,22 +50,46 @@ dependencies = [
 name = "agent"
 version = "0.2.0"
 dependencies = [
- "vibe-agent",
- "vibe-http",
- "vibe-json",
- "vibe-rt",
  "web",
+ "yarixos-agent",
+ "yarixos-http",
+ "yarixos-json",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "apk"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
  "yarix-apk",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
  "zeroize",
+]
+
+[[package]]
+name = "appctl"
+version = "0.2.0"
+dependencies = [
+ "lzma-rust2",
+ "yarix-sdk",
+ "yarixos-app",
+ "yarixos-archive",
+ "yarixos-flate",
+ "yarixos-rt",
+]
+
+[[package]]
+name = "archive"
+version = "0.2.0"
+dependencies = [
+ "gzip",
+ "yarix-fs",
+ "yarixos-app",
+ "yarixos-archive",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
@@ -79,7 +103,7 @@ name = "awk"
 version = "0.2.0"
 dependencies = [
  "eawk",
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -122,21 +146,21 @@ dependencies = [
 name = "bootlog"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "browser"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-flate",
- "vibe-gfx",
- "vibe-html",
- "vibe-rt",
- "vibe-webclient",
  "yarix-sdk",
  "yarix-webp",
+ "yarixos-app",
+ "yarixos-flate",
+ "yarixos-gfx",
+ "yarixos-html",
+ "yarixos-rt",
+ "yarixos-webclient",
  "zune-jpeg",
 ]
 
@@ -144,18 +168,18 @@ dependencies = [
 name = "calc"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-gfx",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "calendar"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -174,6 +198,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chmod"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,7 +219,7 @@ dependencies = [
 name = "cksum"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -201,18 +232,18 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "cmp"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "compositor"
 version = "0.2.0"
 dependencies = [
- "vibe-gfx",
- "vibe-proto",
- "vibe-rt",
- "vibe-ui",
- "vibe-wm",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+ "yarixos-ui",
+ "yarixos-wm",
 ]
 
 [[package]]
@@ -302,16 +333,16 @@ dependencies = [
 name = "curl"
 version = "0.2.0"
 dependencies = [
- "vibe-http",
- "vibe-rt",
+ "yarixos-http",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "cut"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -329,8 +360,8 @@ dependencies = [
 name = "diff"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -353,9 +384,9 @@ version = "1.1.21"
 name = "diskutil"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -364,15 +395,15 @@ version = "0.2.0"
 dependencies = [
  "directory-navigator",
  "turbo-vision",
- "vibe-rt",
- "vibe-wm",
+ "yarixos-rt",
+ "yarixos-wm",
 ]
 
 [[package]]
 name = "eawk"
 version = "0.1.1"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -394,9 +425,9 @@ dependencies = [
 name = "editor"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
@@ -423,23 +454,23 @@ dependencies = [
 name = "env"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "eventlog"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "false"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -456,25 +487,25 @@ dependencies = [
 name = "file"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "fileactivity"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "files"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
@@ -482,23 +513,33 @@ name = "find"
 version = "0.2.0"
 dependencies = [
  "sh",
- "vibe-rt",
+ "yarixos-rt",
+]
+
+[[package]]
+name = "game3d"
+version = "0.2.0"
+dependencies = [
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "gfxbench"
 version = "0.2.0"
 dependencies = [
- "vibe-gfx",
- "vibe-rt",
+ "yarixos-gfx",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "gfxdemo"
 version = "0.2.0"
 dependencies = [
- "vibe-gfx",
- "vibe-rt",
+ "yarixos-gfx",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -514,8 +555,8 @@ dependencies = [
 name = "grep"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -534,31 +575,31 @@ name = "gunzip"
 version = "0.2.0"
 dependencies = [
  "gzip",
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "gzip"
 version = "0.2.0"
 dependencies = [
- "vibe-flate",
- "vibe-rt",
+ "yarixos-flate",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "hardware"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "head"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -574,7 +615,7 @@ dependencies = [
 name = "host"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -592,14 +633,14 @@ dependencies = [
 name = "ifconfig"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "init"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -619,36 +660,53 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "lightsout"
+version = "0.2.0"
+dependencies = [
+ "yarix-sdk",
+]
+
+[[package]]
 name = "linuxrun"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-gfx",
- "vibe-rt",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
 name = "module-version"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "monitor"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-gfx",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "nc"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -674,11 +732,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitioner"
+version = "0.2.0"
+dependencies = [
+ "yarix-fs",
+ "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
+]
+
+[[package]]
 name = "patch"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -704,7 +772,7 @@ dependencies = [
 name = "ping"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -747,9 +815,9 @@ dependencies = [
 name = "player-open"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
  "yarix-sdk",
+ "yarixos-app",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -793,7 +861,7 @@ dependencies = [
 name = "printenv"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -888,8 +956,8 @@ dependencies = [
 name = "sed"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -935,20 +1003,20 @@ dependencies = [
 name = "settings"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-crypto",
- "vibe-gfx",
- "vibe-proto",
- "vibe-rt",
- "vibe-ssh",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-crypto",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+ "yarixos-ssh",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "sh"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -977,8 +1045,8 @@ dependencies = [
 name = "sha256sum"
 version = "0.2.0"
 dependencies = [
- "vibe-crypto",
- "vibe-rt",
+ "yarixos-crypto",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -995,15 +1063,15 @@ dependencies = [
 name = "sort"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
 name = "sound-test"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -1020,9 +1088,9 @@ dependencies = [
 name = "sshd"
 version = "0.2.0"
 dependencies = [
- "vibe-crypto",
- "vibe-rt",
- "vibe-ssh",
+ "yarixos-crypto",
+ "yarixos-rt",
+ "yarixos-ssh",
 ]
 
 [[package]]
@@ -1046,7 +1114,7 @@ dependencies = [
 name = "tail"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -1054,53 +1122,53 @@ name = "tar"
 version = "0.2.0"
 dependencies = [
  "gzip",
- "vibe-archive",
- "vibe-flate",
- "vibe-rt",
+ "yarixos-archive",
+ "yarixos-flate",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "terminal"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-gfx",
- "vibe-rt",
- "vibe-term",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-rt",
+ "yarixos-term",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "tests"
 version = "0.2.0"
 dependencies = [
- "vibe-agent",
- "vibe-app",
- "vibe-crypto",
- "vibe-flate",
- "vibe-gfx",
- "vibe-http",
- "vibe-proto",
- "vibe-rt",
- "vibe-ssh",
- "vibe-term",
- "vibe-tls",
- "vibe-ui",
+ "yarixos-agent",
+ "yarixos-app",
+ "yarixos-crypto",
+ "yarixos-flate",
+ "yarixos-gfx",
+ "yarixos-http",
+ "yarixos-proto",
+ "yarixos-rt",
+ "yarixos-ssh",
+ "yarixos-term",
+ "yarixos-tls",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "tr"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
 name = "true"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -1132,8 +1200,8 @@ checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 name = "uniq"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
- "vibe-text",
+ "yarixos-rt",
+ "yarixos-text",
 ]
 
 [[package]]
@@ -1151,216 +1219,53 @@ name = "unzip"
 version = "0.2.0"
 dependencies = [
  "gzip",
- "vibe-archive",
- "vibe-flate",
- "vibe-rt",
+ "yarixos-archive",
+ "yarixos-flate",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "update"
 version = "0.2.0"
 dependencies = [
- "vibe-crypto",
- "vibe-http",
- "vibe-rt",
  "yarix-update",
-]
-
-[[package]]
-name = "vibe-abi"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-agent"
-version = "0.2.0"
-dependencies = [
- "vibe-crypto",
- "vibe-http",
- "vibe-json",
-]
-
-[[package]]
-name = "vibe-app"
-version = "0.2.0"
-dependencies = [
- "vibe-gfx",
- "vibe-proto",
- "vibe-rt",
- "vibe-ui",
-]
-
-[[package]]
-name = "vibe-archive"
-version = "0.2.0"
-dependencies = [
- "vibe-flate",
-]
-
-[[package]]
-name = "vibe-crypto"
-version = "0.2.0"
-dependencies = [
- "vibe-crypto",
-]
-
-[[package]]
-name = "vibe-efi"
-version = "0.2.0"
-dependencies = [
- "vibe-fdt",
-]
-
-[[package]]
-name = "vibe-fdt"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-flate"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-fs"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-gfx"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-html"
-version = "0.2.0"
-dependencies = [
- "vibe-http",
-]
-
-[[package]]
-name = "vibe-http"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-json"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-kernel"
-version = "0.2.0"
-dependencies = [
- "vibe-abi",
- "vibe-crypto",
- "vibe-fdt",
- "vibe-fs",
- "vibe-net",
- "yarix-brcm",
- "yarix-update",
-]
-
-[[package]]
-name = "vibe-net"
-version = "0.2.0"
-dependencies = [
- "vibe-abi",
- "vibe-crypto",
-]
-
-[[package]]
-name = "vibe-proto"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-rt"
-version = "0.2.0"
-dependencies = [
- "vibe-abi",
- "vibe-archive",
- "vibe-crypto",
- "vibe-http",
- "vibe-json",
- "vibe-tls",
-]
-
-[[package]]
-name = "vibe-ssh"
-version = "0.2.0"
-dependencies = [
- "vibe-crypto",
- "vibe-ssh",
-]
-
-[[package]]
-name = "vibe-term"
-version = "0.2.0"
-dependencies = [
- "vibe-gfx",
-]
-
-[[package]]
-name = "vibe-text"
-version = "0.2.0"
-
-[[package]]
-name = "vibe-tls"
-version = "0.2.0"
-dependencies = [
- "vibe-crypto",
- "vibe-tls",
-]
-
-[[package]]
-name = "vibe-ui"
-version = "0.2.0"
-dependencies = [
- "vibe-gfx",
-]
-
-[[package]]
-name = "vibe-webclient"
-version = "0.2.0"
-dependencies = [
- "vibe-http",
- "vibe-rt",
-]
-
-[[package]]
-name = "vibe-wm"
-version = "0.2.0"
-dependencies = [
- "vibe-gfx",
- "vibe-proto",
- "vibe-ui",
+ "yarixos-crypto",
+ "yarixos-http",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "wc"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "web"
 version = "0.2.0"
 dependencies = [
- "vibe-flate",
- "vibe-html",
- "vibe-http",
- "vibe-rt",
+ "yarixos-flate",
+ "yarixos-html",
+ "yarixos-http",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "wget"
 version = "0.2.0"
 dependencies = [
- "vibe-http",
- "vibe-rt",
+ "yarixos-http",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "widgets"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
@@ -1379,29 +1284,29 @@ dependencies = [
 name = "xargs"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "xdg-open"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "xtask"
 version = "0.2.0"
 dependencies = [
- "vibe-abi",
- "vibe-agent",
- "vibe-crypto",
- "vibe-flate",
- "vibe-fs",
- "vibe-http",
- "vibe-json",
- "vibe-ssh",
- "vibe-tls",
+ "yarix-fs",
+ "yarixos-abi",
+ "yarixos-agent",
+ "yarixos-crypto",
+ "yarixos-flate",
+ "yarixos-http",
+ "yarixos-json",
+ "yarixos-ssh",
+ "yarixos-tls",
 ]
 
 [[package]]
@@ -1414,10 +1319,10 @@ dependencies = [
  "rsa",
  "sha1",
  "sha2",
- "vibe-archive",
- "vibe-crypto",
- "vibe-flate",
- "vibe-json",
+ "yarixos-archive",
+ "yarixos-crypto",
+ "yarixos-flate",
+ "yarixos-json",
  "zeroize",
 ]
 
@@ -1429,38 +1334,42 @@ version = "0.2.0"
 name = "yarix-c"
 version = "0.2.0"
 dependencies = [
- "vibe-abi",
- "vibe-app",
- "vibe-gfx",
- "vibe-proto",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-abi",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
+
+[[package]]
+name = "yarix-fs"
+version = "0.2.0"
 
 [[package]]
 name = "yarix-live"
 version = "0.2.0"
 dependencies = [
- "vibe-gfx",
- "vibe-proto",
- "vibe-ui",
- "vibe-wm",
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-ui",
+ "yarixos-wm",
 ]
 
 [[package]]
 name = "yarix-sdk"
 version = "0.2.0"
 dependencies = [
- "vibe-app",
- "vibe-rt",
- "vibe-ui",
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
 ]
 
 [[package]]
 name = "yarix-update"
 version = "0.2.0"
 dependencies = [
- "vibe-crypto",
+ "yarixos-crypto",
 ]
 
 [[package]]
@@ -1468,19 +1377,178 @@ name = "yarix-webp"
 version = "0.1.0"
 
 [[package]]
+name = "yarixos-abi"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-agent"
+version = "0.2.0"
+dependencies = [
+ "yarixos-crypto",
+ "yarixos-http",
+ "yarixos-json",
+]
+
+[[package]]
+name = "yarixos-app"
+version = "0.2.0"
+dependencies = [
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-rt",
+ "yarixos-ui",
+]
+
+[[package]]
+name = "yarixos-archive"
+version = "0.2.0"
+dependencies = [
+ "yarixos-flate",
+]
+
+[[package]]
+name = "yarixos-crypto"
+version = "0.2.0"
+dependencies = [
+ "yarixos-crypto",
+]
+
+[[package]]
+name = "yarixos-efi"
+version = "0.2.0"
+dependencies = [
+ "yarixos-fdt",
+]
+
+[[package]]
+name = "yarixos-fdt"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-flate"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-gfx"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-html"
+version = "0.2.0"
+dependencies = [
+ "yarixos-http",
+]
+
+[[package]]
+name = "yarixos-http"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-json"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-kernel"
+version = "0.2.0"
+dependencies = [
+ "yarix-brcm",
+ "yarix-fs",
+ "yarix-update",
+ "yarixos-abi",
+ "yarixos-crypto",
+ "yarixos-fdt",
+ "yarixos-net",
+]
+
+[[package]]
+name = "yarixos-net"
+version = "0.2.0"
+dependencies = [
+ "yarixos-abi",
+ "yarixos-crypto",
+]
+
+[[package]]
+name = "yarixos-proto"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-rt"
+version = "0.2.0"
+dependencies = [
+ "yarixos-abi",
+ "yarixos-archive",
+ "yarixos-crypto",
+ "yarixos-http",
+ "yarixos-json",
+ "yarixos-tls",
+]
+
+[[package]]
+name = "yarixos-ssh"
+version = "0.2.0"
+dependencies = [
+ "yarixos-crypto",
+ "yarixos-ssh",
+]
+
+[[package]]
+name = "yarixos-term"
+version = "0.2.0"
+dependencies = [
+ "yarixos-gfx",
+]
+
+[[package]]
+name = "yarixos-text"
+version = "0.2.0"
+
+[[package]]
+name = "yarixos-tls"
+version = "0.2.0"
+dependencies = [
+ "yarixos-crypto",
+ "yarixos-tls",
+]
+
+[[package]]
+name = "yarixos-ui"
+version = "0.2.0"
+dependencies = [
+ "yarixos-gfx",
+]
+
+[[package]]
+name = "yarixos-webclient"
+version = "0.2.0"
+dependencies = [
+ "yarixos-http",
+ "yarixos-rt",
+]
+
+[[package]]
+name = "yarixos-wm"
+version = "0.2.0"
+dependencies = [
+ "yarixos-gfx",
+ "yarixos-proto",
+ "yarixos-ui",
+]
+
+[[package]]
 name = "yes"
 version = "0.2.0"
 dependencies = [
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
 name = "ys"
 version = "0.2.0"
 dependencies = [
- "vibe-json",
- "vibe-rt",
- "vibe-webclient",
+ "yarixos-json",
+ "yarixos-rt",
+ "yarixos-webclient",
 ]
 
 [[package]]
@@ -1488,7 +1556,7 @@ name = "zcat"
 version = "0.2.0"
 dependencies = [
  "gzip",
- "vibe-rt",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -1496,6 +1564,15 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+
+[[package]]
+name = "zip"
+version = "0.2.0"
+dependencies = [
+ "gzip",
+ "yarixos-flate",
+ "yarixos-rt",
+]
 
 [[package]]
 name = "zune-core"

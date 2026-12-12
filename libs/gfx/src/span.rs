@@ -54,7 +54,10 @@ pub(crate) fn blend_over_span(dst: &mut [u32], src: &[u32]) {
         } else if or != 0 {
             #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             neon_over(d, s);
-            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            sse_over(d, s);
+            #[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"),
+                          all(target_arch = "x86_64", target_feature = "sse2"))))]
             blend_chunk(d, s);
         }
     }
@@ -218,5 +221,28 @@ mod tests {
         assert_eq!(v, [0xFF11_2233; 5]);
         paint_solid(&mut v, 0);
         assert_eq!(v, [0xFF11_2233; 5]);
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline(always)]
+fn sse_over(dst: &mut [u32; 16], src: &[u32; 16]) {
+    use core::arch::x86_64::*;
+    for (d,s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        // SAFETY: SSE2 is enabled, and both unaligned accesses cover exactly four pixels.
+        unsafe {
+            let fg = _mm_loadu_si128(s.as_ptr().cast());
+            let bg = _mm_loadu_si128(d.as_ptr().cast());
+            let zero = _mm_setzero_si128();
+            let scale = |x, y| {
+                let a = _mm_shufflehi_epi16::<255>(_mm_shufflelo_epi16::<255>(x));
+                let inv = _mm_sub_epi16(_mm_set1_epi16(255), a);
+                let t = _mm_add_epi16(_mm_mullo_epi16(y, inv), _mm_set1_epi16(128));
+                _mm_srli_epi16::<8>(_mm_add_epi16(t, _mm_srli_epi16::<8>(t)))
+            };
+            let lo = scale(_mm_unpacklo_epi8(fg, zero), _mm_unpacklo_epi8(bg, zero));
+            let hi = scale(_mm_unpackhi_epi8(fg, zero), _mm_unpackhi_epi8(bg, zero));
+            _mm_storeu_si128(d.as_mut_ptr().cast(), _mm_add_epi8(fg, _mm_packus_epi16(lo,hi)));
+        }
     }
 }

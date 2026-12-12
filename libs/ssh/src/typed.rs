@@ -1,9 +1,9 @@
 //! Keys typed in a remote terminal (a `pty-req` channel), on their way to the program.
 //!
 //! vibeOS has no tty layer: a program in a terminal reads its input stream and a separate
-//! control channel that carries INTERRUPT (`vibe_rt::tty`). Ctrl-C arrives from an SSH client
+//! control channel that carries INTERRUPT (`yarixos_rt::tty`). Ctrl-C arrives from an SSH client
 //! as the byte 0x03 inside the data, and becomes an interrupt (the Ctrl-C rule of
-//! `vibe_rt::session`: delivered to a program that catches it, otherwise the program is
+//! `yarixos_rt::session`: delivered to a program that catches it, otherwise the program is
 //! terminated).
 //!
 //! **The rule (a Unix tty's INTR):** an interrupt is never held back. Bytes typed before a

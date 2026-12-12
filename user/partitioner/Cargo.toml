@@ -1,0 +1,15 @@
+[package]
+name = "partitioner"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "partitioner"
+test = false
+bench = false
+
+[dependencies]
+yarix-sdk.workspace = true
+yarixos-rt.workspace = true
+yarixos-app.workspace = true
+yarix-fs.workspace = true

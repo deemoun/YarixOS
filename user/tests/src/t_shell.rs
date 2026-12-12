@@ -8,13 +8,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_rt::abi::{EXIT_KILLED, signals};
-use vibe_rt::io::Stream;
-use vibe_rt::process::{self, Command};
-use vibe_rt::session::{Capture, READ_BUDGET, Session, capture};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tty::WinSize;
-use vibe_rt::{AsHandle, Error, env, fs, sysinfo};
+use yarixos_rt::abi::{EXIT_KILLED, signals};
+use yarixos_rt::io::Stream;
+use yarixos_rt::process::{self, Command};
+use yarixos_rt::session::{Capture, READ_BUDGET, Session, capture};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tty::WinSize;
+use yarixos_rt::{AsHandle, Error, env, fs, sysinfo};
 
 use crate::{Test, check, check_eq};
 
@@ -574,7 +574,7 @@ fn ctrl_c_type_ahead() {
     s.send(format!("cat {big} {big} {big} {big}\r").as_bytes());
     read_until(&mut s, &mut acc, "/big\n");
     s.send(b"echo marker-$TERM\r");
-    check_eq!(s.interrupt(), vibe_rt::session::Interrupted::Delivered);
+    check_eq!(s.interrupt(), yarixos_rt::session::Interrupted::Delivered);
     read_until(&mut s, &mut acc, "^C");
     s.send(b"echo after-$TERM\r");
     read_until(&mut s, &mut acc, "after-dumb\n");
@@ -583,7 +583,7 @@ fn ctrl_c_type_ahead() {
     s.send(b"tests child:block\r");
     read_until(&mut s, &mut acc, "child:block\n");
     s.send(b"echo marker2-$TERM\r");
-    check_eq!(s.interrupt(), vibe_rt::session::Interrupted::Delivered);
+    check_eq!(s.interrupt(), yarixos_rt::session::Interrupted::Delivered);
     read_until(&mut s, &mut acc, "^C\n");
     s.send(b"echo after2-$?\r");
     read_until(&mut s, &mut acc, "after2-130\n");
@@ -1009,7 +1009,7 @@ fn pipeline_backpressure() {
             .any(|w| w == last.as_bytes()),
         "lines lost or reordered"
     );
-    vibe_rt::println!(
+    yarixos_rt::println!(
         "shell: {} MB through a 3-stage pipeline in {} ms",
         N / 1_000_000,
         t.elapsed().as_millis()
@@ -1078,8 +1078,8 @@ fn session_drives_shell() {
     let line = b"echo $TERM; tests child:block\r";
     check_eq!(s.send(line), line.len());
     until(&mut s, "dumb\n");
-    vibe_rt::time::sleep(Duration::from_millis(50));
-    check_eq!(s.interrupt(), vibe_rt::session::Interrupted::Delivered);
+    yarixos_rt::time::sleep(Duration::from_millis(50));
+    check_eq!(s.interrupt(), yarixos_rt::session::Interrupted::Delivered);
     until(&mut s, "^C\n");
     s.send(b"echo $?\r");
     until(&mut s, "130\n");
@@ -1126,7 +1126,7 @@ fn no_leaks() {
     let end = Instant::after(Duration::from_secs(5));
     let mut now = counts();
     while now != base && Instant::now() < end {
-        vibe_rt::time::sleep(Duration::from_millis(20));
+        yarixos_rt::time::sleep(Duration::from_millis(20));
         now = counts();
     }
     check!(
@@ -1135,7 +1135,7 @@ fn no_leaks() {
         base,
         now
     );
-    vibe_rt::println!("shell: 200 command lines in {} ms", t.elapsed().as_millis());
+    yarixos_rt::println!("shell: 200 command lines in {} ms", t.elapsed().as_millis());
     let _ = fs::remove_dir_all(&d);
 }
 

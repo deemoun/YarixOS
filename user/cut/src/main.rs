@@ -14,14 +14,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::cli::{Io, Out};
-use vibe_rt::fs::File;
-use vibe_rt::io::Read;
-use vibe_rt::process;
-use vibe_text::fields::{List, cut_bytes, cut_chars, cut_fields};
-use vibe_text::lines::LineReader;
+use yarixos_rt::cli::{Io, Out};
+use yarixos_rt::fs::File;
+use yarixos_rt::io::Read;
+use yarixos_rt::process;
+use yarixos_text::fields::{List, cut_bytes, cut_chars, cut_fields};
+use yarixos_text::lines::LineReader;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const USAGE: &str =
     "usage: cut -b LIST | -c LIST | -f LIST [-d DELIM] [-s] [--complement] [FILE...]\n";
@@ -152,7 +152,7 @@ fn main() -> i32 {
     status
 }
 
-fn cut(r: &mut dyn Read, o: &Opts, out: &mut Out) -> vibe_rt::Result<()> {
+fn cut(r: &mut dyn Read, o: &Opts, out: &mut Out) -> yarixos_rt::Result<()> {
     let mut lr = LineReader::new();
     let mut buf = Vec::new();
     while let Some((l, _)) = lr.next_line(&mut |b| r.read(b))? {

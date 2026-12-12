@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use vibe_gfx::{Color, View};
+use yarixos_gfx::{Color, View};
 use zune_jpeg::{
     JpegDecoder,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
@@ -88,7 +88,7 @@ fn png(bytes: &[u8], left: usize) -> Option<Image> {
     loop {
         let n = num(rest)?;
         let chunk = rest.get(4..8 + n)?;
-        if vibe_flate::crc32::crc32(chunk) as usize != num(rest.get(8 + n..)?)? {
+        if yarixos_flate::crc32::crc32(chunk) as usize != num(rest.get(8 + n..)?)? {
             return None;
         }
         let v = &chunk[4..];
@@ -119,7 +119,7 @@ fn png(bytes: &[u8], left: usize) -> Option<Image> {
     }
     let (w, h, c, kind) = header?;
     let stride = w * c + 1;
-    let (mut buf, _) = vibe_flate::zlib::decompress(&data, stride * h).ok()?;
+    let (mut buf, _) = yarixos_flate::zlib::decompress(&data, stride * h).ok()?;
     if buf.len() != stride * h {
         return None;
     }

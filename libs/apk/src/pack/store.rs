@@ -209,7 +209,7 @@ fn mac_check(mut mac: &[u8], data: &[u8], pw: &str) -> Result<()> {
     for _ in 1..rounds {
         *key = Sha256::digest(&key[..]);
     }
-    let mut mac = vibe_crypto::mac::hmac::HmacSha256::new(&key[..]);
+    let mut mac = yarixos_crypto::mac::hmac::HmacSha256::new(&key[..]);
     mac.update(data);
     mac.verify(expected)
         .map_err(|_| "Incorrect keystore password or damaged PKCS #12".into())

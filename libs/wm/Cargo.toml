@@ -1,9 +1,9 @@
 [package]
-name = "vibe-wm"
+name = "yarixos-wm"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-vibe-gfx = { workspace = true }
-vibe-ui = { workspace = true }
-vibe-proto = { workspace = true }
+yarixos-gfx = { workspace = true }
+yarixos-ui = { workspace = true }
+yarixos-proto = { workspace = true }

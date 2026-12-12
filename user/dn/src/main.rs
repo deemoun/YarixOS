@@ -16,7 +16,7 @@ use turbo_vision::{
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use game::Game;
-use vibe_rt::{
+use yarixos_rt::{
     Error, Result, env, fs,
     posix::{STDERR, STDIN, STDOUT, Stdio, TerminalEvent},
     process::Command,
@@ -24,7 +24,7 @@ use vibe_rt::{
     tty::{Control, Notice},
 };
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 struct Pane {
     path: String,
@@ -162,7 +162,7 @@ impl Pane {
             let entry = &self.entries[cursor - self.parent_row()];
             let path = fs::path::join(&self.path, &entry.name);
             if entry.is_dir() && entry.name.ends_with(".app") {
-                vibe_rt::bundle::Bundle::load(&path)?.launch()?;
+                yarixos_rt::bundle::Bundle::load(&path)?.launch()?;
                 return Ok(Some(format!("Opened {}", entry.name)));
             }
             if !entry.is_dir() {
@@ -177,10 +177,10 @@ impl Pane {
                 // Desktop apps create their own windows. Other programs get a terminal
                 // session of their own so DN keeps its input stream and pane selection.
                 if path == "/bin/calc" {
-                    vibe_rt::bundle::Bundle::load("/Applications/Calculator.app")?.launch()?;
+                    yarixos_rt::bundle::Bundle::load("/Applications/Calculator.app")?.launch()?;
                     return Ok(Some(format!("Opened {}", entry.name)));
                 }
-                let apps = vibe_wm::apps::parse(&fs::read_to_string("/etc/apps.conf")?);
+                let apps = yarixos_wm::apps::parse(&fs::read_to_string("/etc/apps.conf")?);
                 let desktop = apps
                     .entries
                     .iter()
@@ -487,7 +487,7 @@ fn main() -> i32 {
     match run() {
         Ok(()) => 0,
         Err(e) => {
-            vibe_rt::println!("dn: {:?}", e);
+            yarixos_rt::println!("dn: {:?}", e);
             1
         }
     }

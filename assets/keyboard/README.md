@@ -1,0 +1,3 @@
+The pinyin table in `libs/wm/src/pinyin.tsv` covers the GB2312 Han repertoire. It uses the ICU Han-Latin reading for each character, with tones stripped, ü spelled v, and common choices promoted for several syllables. Each tab-separated row lists one spelling and its candidate characters in selection order. The ICU license accompanies this data.
+
+The shared `han16.bin` fallback contains the 6,763 GB2312 Han characters, sorted by Unicode scalar. Each 66-byte record holds a big-endian 16-bit character followed by a 16×16 grayscale bitmap. Four pixels are packed per byte, most significant first. The source face is Noto Sans CJK SC Regular from Android's NotoSansCJK-Regular.ttc, rasterized at 16 px with baseline 14. The font notice is in `assets/fonts/OFL-Han.txt`.

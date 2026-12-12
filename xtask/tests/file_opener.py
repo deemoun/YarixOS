@@ -10,7 +10,7 @@ from linux_qt import guest_session
 
 def run(arch, dn=None):
     def seed(disk):
-        tool = root / "target/debug/examples/vibefs"
+        tool = root / "target/debug/examples/yarix-fs"
         if dn:
             subprocess.run([tool, "put", disk, dn, "/dn"], check=True)
         subprocess.run([tool, "mkdir", disk, "/desk"], check=True)

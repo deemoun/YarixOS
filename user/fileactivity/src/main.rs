@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use alloc::{format, vec, vec::Vec};
-use vibe_rt::{
+use yarixos_rt::{
     Error, Handle,
     abi::{obj, signals},
     channel::Channel,
@@ -25,7 +25,7 @@ enum Msg {
 struct Monitor {
     cx: Context<Msg>,
     resource: Option<Handle>,
-    stream: Option<(Channel, vibe_app::SourceId)>,
+    stream: Option<(Channel, yarixos_app::SourceId)>,
     list: WidgetId,
     toggle: WidgetId,
     status: WidgetId,
@@ -144,7 +144,7 @@ impl App for Monitor {
                     .resource
                     .as_ref()
                     .ok_or(Error::ACCESS)
-                    .and_then(vibe_rt::sys::file_activity)
+                    .and_then(yarixos_rt::sys::file_activity)
                     .and_then(|ch| {
                         let id =
                             self.cx

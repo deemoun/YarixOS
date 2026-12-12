@@ -1,7 +1,7 @@
 //! APK analysis workspace. Browsers show immediate children of the current path.
 use super::*;
 use alloc::{collections::BTreeMap, sync::Arc};
-use vibe_ui::{ListModel, PanelStyle, Row, Tone};
+use yarixos_ui::{ListModel, PanelStyle, Row, Tone};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -33,7 +33,7 @@ enum Msg {
     Export,
     Unpack,
     OpenWorkspace,
-    WorkspaceOpened(vibe_rt::Result<()>),
+    WorkspaceOpened(yarixos_rt::Result<()>),
     UnpackTo(Option<String>),
     Destination(Option<String>),
     Swap,
@@ -117,7 +117,7 @@ struct Viewer {
     matches: Vec<core::ops::Range<usize>>,
     inputs: Vec<Arc<Input>>,
     ctx: Context<Msg>,
-    worker: Option<vibe_rt::thread::JoinHandle<Result<Outcome, String>>>,
+    worker: Option<yarixos_rt::thread::JoinHandle<Result<Outcome, String>>>,
     w: Widgets,
     dialogs: Dialogs<Msg>,
 }
@@ -132,12 +132,12 @@ impl Viewer {
             ui.set_text(self.w.status, "An operation is already in progress");
             return;
         }
-        let result = vibe_rt::thread::Builder::new()
+        let result = yarixos_rt::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(work)
             .and_then(|worker| {
                 self.ctx
-                    .watch_once(&worker, vibe_rt::abi::signals::TERMINATED, |_| {
+                    .watch_once(&worker, yarixos_rt::abi::signals::TERMINATED, |_| {
                         Msg::Finished
                     })?;
                 self.worker = Some(worker);
@@ -370,21 +370,21 @@ impl Viewer {
     }
     fn search(&mut self, ui: &mut Ui<Msg>) {
         let query = ui.text(self.w.query);
-        self.matches = vibe_ui::find::find_all(
+        self.matches = yarixos_ui::find::find_all(
             ui.text(self.w.document),
             query,
             false,
-            vibe_ui::find::MAX_MATCHES,
+            yarixos_ui::find::MAX_MATCHES,
         );
         let current =
-            vibe_ui::find::nearest(&self.matches, ui.text_selection(self.w.document).start);
+            yarixos_ui::find::nearest(&self.matches, ui.text_selection(self.w.document).start);
         self.show_match(ui, current);
     }
     fn show_match(&self, ui: &mut Ui<Msg>, current: Option<usize>) {
         ui.set_highlights(self.w.document, &self.matches, current);
         if let Some(i) = current {
             ui.select_text(self.w.document, self.matches[i].clone());
-            let cap = if self.matches.len() == vibe_ui::find::MAX_MATCHES {
+            let cap = if self.matches.len() == yarixos_ui::find::MAX_MATCHES {
                 "+"
             } else {
                 ""
@@ -523,7 +523,7 @@ impl App for Viewer {
                 if !ui.is_visible(self.w.findbar) {
                     self.update(ui, Msg::Find);
                 } else if let Some((i, _)) =
-                    vibe_ui::find::step(&self.matches, ui.text_selection(self.w.document), forward)
+                    yarixos_ui::find::step(&self.matches, ui.text_selection(self.w.document), forward)
                 {
                     self.show_match(ui, Some(i));
                 }
@@ -680,7 +680,7 @@ impl App for Viewer {
                 self.workspace = Some(path.clone());
                 self.dialogs.message(
                     ui,
-                    vibe_app::dialogs::MessageBox::new(
+                    yarixos_app::dialogs::MessageBox::new(
                         "Pack APK",
                         &format!("Build from {path}. Choose signing for the new APK."),
                     )
@@ -694,10 +694,10 @@ impl App for Viewer {
             Msg::PackMode(Some(mode @ 0..=2)) => {
                 self.pack_mode = mode;
                 let dir = self.workspace.as_deref().unwrap_or("");
-                let name = vibe_rt::fs::path::file_name(dir);
+                let name = yarixos_rt::fs::path::file_name(dir);
                 let name = if name == "files" {
-                    vibe_rt::fs::path::parent(dir)
-                        .map(vibe_rt::fs::path::file_name)
+                    yarixos_rt::fs::path::parent(dir)
+                        .map(yarixos_rt::fs::path::file_name)
                         .unwrap_or(name)
                 } else {
                     name
@@ -711,7 +711,7 @@ impl App for Viewer {
                 if let Some(parent) = self
                     .workspace
                     .as_deref()
-                    .and_then(vibe_rt::fs::path::parent)
+                    .and_then(yarixos_rt::fs::path::parent)
                 {
                     dialog = dialog.dir(parent);
                 }
@@ -831,7 +831,7 @@ impl App for Viewer {
                 let dir = self
                     .inputs
                     .first()
-                    .and_then(|a| vibe_rt::fs::path::parent(&a.path))
+                    .and_then(|a| yarixos_rt::fs::path::parent(&a.path))
                     .unwrap_or("/shared");
                 self.dialogs.file(
                     ui,
@@ -970,16 +970,16 @@ fn loaded(inputs: Vec<Arc<Input>>) -> Outcome {
     Outcome::Loaded(inputs, lines, smali, archive)
 }
 pub(super) fn viewer(paths: Vec<String>, rule_file: String) -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("APK Inspector", 980, 610)
             .min_size(580, 380)
             .app("APK Inspector", Icon::Search),
         move |ui: &mut Ui<Msg>, ctx: &Context<Msg>| {
             let mut w = Widgets::default();
             ui.on_key(|key, mods, _| match key {
-                vibe_ui::Key::Char('f') if mods.ctrl && !mods.alt => Some(Msg::Find),
-                vibe_ui::Key::F(3) => Some(Msg::FindStep(!mods.shift)),
-                vibe_ui::Key::Escape => Some(Msg::CloseFind),
+                yarixos_ui::Key::Char('f') if mods.ctrl && !mods.alt => Some(Msg::Find),
+                yarixos_ui::Key::F(3) => Some(Msg::FindStep(!mods.shift)),
+                yarixos_ui::Key::Escape => Some(Msg::CloseFind),
                 _ => None,
             });
             ui.build(|b| {
@@ -995,7 +995,7 @@ pub(super) fn viewer(paths: Vec<String>, rule_file: String) -> i32 {
                         });
                     b.row()
                         .fill()
-                        .align_items(vibe_ui::Align::Stretch)
+                        .align_items(yarixos_ui::Align::Stretch)
                         .children(|b| {
                             b.column()
                                 .width(225)

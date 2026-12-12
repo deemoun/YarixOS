@@ -461,13 +461,13 @@ pub(super) fn publish(kind: DeviceKind, device: u8, old: &mut [u8; 8], r: &[u8])
         n += 1;
     };
     if kind==DeviceKind::Mouse && r.len()>=3{
-        vibe_abi::hid::mouse(old[0],r,|ty,code,value|{if code==REL_WHEEL && ty==EV_REL && crate::bootargs::has("pi-input-test"){crate::info!("USB: wheel delivered")}push(ty,code,value)});
+        yarixos_abi::hid::mouse(old[0],r,|ty,code,value|{if code==REL_WHEEL && ty==EV_REL && crate::bootargs::has("pi-input-test"){crate::info!("USB: wheel delivered")}push(ty,code,value)});
         old[0] = r[0];
     } else if kind == DeviceKind::Keyboard
         && r.len() == 8
         && !r[2..].iter().any(|k| matches!(k, 1..=3))
     {
-        vibe_abi::hid::keyboard(old,r,|code,value|push(EV_KEY,code,value));
+        yarixos_abi::hid::keyboard(old,r,|code,value|push(EV_KEY,code,value));
         old.copy_from_slice(r);
     } else {
         return false;

@@ -3,7 +3,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use vibe_rt::error::Error;
+use yarixos_rt::error::Error;
 
 /// Why something failed, as the second half of a sentence.
 pub fn reason(e: Error) -> String {

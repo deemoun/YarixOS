@@ -7,7 +7,7 @@ struct EventFd {
     ready: crate::object::SignalState,
 }
 impl crate::object::KernelObject for EventFd {
-    fn obj_type(&self) -> u32 { vibe_abi::obj::EVENTFD }
+    fn obj_type(&self) -> u32 { yarixos_abi::obj::EVENTFD }
     fn koid(&self) -> u64 { self.id }
     fn signals(&self) -> Option<&crate::object::SignalState> { Some(&self.ready) }
 }
@@ -23,7 +23,7 @@ use crate::{
         usercopy::{copy_from_user, copy_to_user},
     },
 };
-use vibe_abi::{limits, rights, sys};
+use yarixos_abi::{limits, rights, sys};
 
 const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-yarix");
 const HOSTNAME: &str = "yarix";
@@ -33,7 +33,7 @@ struct ProcSnapshot(alloc::string::String);
 
 impl fs::Node for ProcSnapshot {
     fn kind(&self) -> u32 {
-        vibe_abi::fs::KIND_FILE
+        yarixos_abi::fs::KIND_FILE
     }
 
     fn size(&self) -> u64 {
@@ -78,7 +78,7 @@ fn proc_snapshot(path: &str) -> Option<alloc::sync::Arc<fs::File>> {
 struct Null;
 impl fs::Node for Null {
     fn kind(&self) -> u32 {
-        vibe_abi::fs::KIND_FILE
+        yarixos_abi::fs::KIND_FILE
     }
     fn size(&self) -> u64 {
         0
@@ -117,7 +117,7 @@ pub(super) fn path(at: u64, ptr: u64) -> KResult<alloc::string::String> {
                     .get(&at)
                     .ok_or(Error::BAD_HANDLE)?;
                 let f = proc::current().get::<fs::File>(h, 0)?;
-                if f.node().kind() != vibe_abi::fs::KIND_DIR {
+                if f.node().kind() != yarixos_abi::fs::KIND_DIR {
                     return Err(Error::NOT_DIR);
                 }
                 return Ok(alloc::format!(
@@ -158,6 +158,7 @@ pub(super) fn convert(e: Error) -> i64 {
         Error::NO_SPACE => -28,
         Error::UNSUPPORTED => -38,
         Error::WRONG_TYPE => -25,
+        Error::BAD_ELF => -8,
         _ => -22,
     }
 }
@@ -296,7 +297,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     if proc::current_should_stop() { return Err(Error::CANCELED) }
                     crate::sched::sleep(core::time::Duration::from_millis(10));
                 } else {
-                    let mask = if write { vibe_abi::signals::WRITABLE } else { vibe_abi::signals::READABLE };
+                    let mask = if write { yarixos_abi::signals::WRITABLE } else { yarixos_abi::signals::READABLE };
                     if matches!(crate::object::signal::wait(&[(&event.ready, mask)], None, proc::current_should_stop),
                         crate::object::signal::WaitOutcome::Canceled) { return Err(Error::CANCELED) }
                 }
@@ -325,13 +326,13 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             e.require(rights::WAIT)?;
             let signals = e.obj.signals().ok_or(Error::WRONG_TYPE)?;
             let mask = if write {
-                vibe_abi::signals::WRITABLE
+                yarixos_abi::signals::WRITABLE
             } else {
-                vibe_abi::signals::READABLE
+                yarixos_abi::signals::READABLE
             };
             if !matches!(
                 crate::object::signal::wait(
-                    &[(signals, mask | vibe_abi::signals::PEER_CLOSED)],
+                    &[(signals, mask | yarixos_abi::signals::PEER_CLOSED)],
                     None,
                     proc::current_should_stop
                 ),
@@ -411,7 +412,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
         }
         49 => {
             let next = path(-100i64 as u64, a[0])?;
-            if fs::ops::stat(&next)?.kind != vibe_abi::fs::KIND_DIR {
+            if fs::ops::stat(&next)?.kind != yarixos_abi::fs::KIND_DIR {
                 return Err(Error::NOT_DIR);
             }
             *state.cwd.lock() = next;
@@ -667,14 +668,70 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 _ => Err(Error::UNSUPPORTED),
             }
         }
+        204 => {
+            let ch=p.get::<crate::object::channel::Channel>(handle(a[0])?,0)?;
+            if !matches!(*ch.local.lock(),Some(crate::object::channel::Local::Connected(_))) {return Err(Error::UNSUPPORTED)}
+            let mut len=[0;4];
+            copy_from_user(&mut len,a[2] as usize)?;
+            copy_to_user(a[1] as usize,&1u16.to_ne_bytes()[..u32::from_ne_bytes(len).min(2) as usize])?;
+            copy_to_user(a[2] as usize,&2u32.to_ne_bytes())?;
+            Ok(0)
+        }
         211 | 212 => {
             let send = n == 211;
             if a[2] & !(0x40000000 | 0x4000 | 0x40) != 0 { return Err(Error::UNSUPPORTED) }
-            p.get::<crate::object::channel::Channel>(handle(a[0])?, 0)?;
+            use crate::object::channel::{Channel,Local,Message};
+            let ch=p.get::<Channel>(handle(a[0])?,if send {rights::WRITE}else{rights::READ})?;
+            let control=local::names::Control::parse(a[1] as usize,send,|p,b|copy_from_user(b,p).map_err(convert))
+                .map_err(|e|if e == -14 {Error::FAULT} else {Error::INVALID})?;
             let (ptr,len)=local::names::message_span(a[1] as usize,send,
                 |p,b|copy_from_user(b,p).map_err(convert),|p,b|copy_to_user(p,b).map_err(convert))
                 .map_err(|e|if e == -14 {Error::FAULT} else {Error::UNSUPPORTED})?;
-            if len==0 { Ok(0) } else { transfer(send,a[0],ptr as u64,len as u64,a[2]&0x40!=0) }
+            if len==0 { return Ok(0) }
+            // Wait before inspecting the head message. A byte-only read that
+            // slept first would miss the ancillary data on wakeup.
+            if (control.file.is_some() || !send) && a[2]&0x40==0 && !state.nonblock.lock().contains(&a[0]) {
+                let e = p.handle(handle(a[0])?)?;
+                e.require(rights::WAIT)?;
+                let ready = e.obj.signals().ok_or(Error::WRONG_TYPE)?;
+                let mask = if send { yarixos_abi::signals::WRITABLE } else { yarixos_abi::signals::READABLE };
+                if !matches!(crate::object::signal::wait(
+                    &[(ready, mask | yarixos_abi::signals::PEER_CLOSED)], None, proc::current_should_stop
+                ), crate::object::signal::WaitOutcome::Satisfied) { return Err(Error::CANCELED); }
+            }
+            if let Some(source)=control.file {
+                if !matches!(*ch.local.lock(),Some(Local::Connected(_))) {return Err(Error::BAD_STATE)}
+                let entry=p.handle(handle(source as u64)?)?;
+                entry.require(rights::TRANSFER|rights::DUPLICATE)?;
+                if crate::object::downcast_ref::<fs::File>(&entry.obj).is_none(){return Err(Error::UNSUPPORTED)}
+                let mut byte=alloc::vec![0];
+                copy_from_user(&mut byte,ptr)?;
+                let mut msg=Message::new(byte,alloc::vec![entry],Some(p.charge.clone()))?;
+                msg.charge_handles(1)?;
+                ch.write(msg).map_err(|(e,_)|e)?;
+                return Ok(1)
+            }
+            if !send && matches!(*ch.local.lock(),Some(Local::Connected(_))) {
+                match ch.read_if(|bytes,handles| if bytes==1 && handles==1 {Ok(())} else {Err(Error::WRONG_TYPE)}) {
+                    Ok(msg)=>{
+                        let entry=&msg.handles[0];
+                        if crate::object::downcast_ref::<fs::File>(&entry.obj).is_none(){return Err(Error::WRONG_TYPE)}
+                        copy_to_user(ptr,msg.remaining())?;
+                        let received=if control.fits(){add_fd(entry.obj.clone(),entry.rights).ok()}else{None};
+                        if control.deliver(received.map(|v|v as u32),|addr,data|copy_to_user(addr,data).map_err(convert)).is_err(){
+                            if let Some(fd)=received {let _=close_fd(fd);}
+                            return Err(Error::FAULT)
+                        }
+                        if let Some(fd)=received {
+                            if a[2]&0x40000000!=0 {state.cloexec.lock().insert(fd);}
+                        }
+                        return Ok(1)
+                    }
+                    Err(Error::WRONG_TYPE | Error::SHOULD_WAIT | Error::PEER_CLOSED)=>(),
+                    Err(e)=>return Err(e),
+                }
+            }
+            transfer(send,a[0],ptr as u64,len as u64,a[2]&0x40!=0)
         }
         206 | 207 if a[3] & !(0x4000|0x40) == 0 && a[4] == 0 && a[5] == 0 => {
             p.get::<crate::object::channel::Channel>(handle(a[0])?, 0)?;
@@ -756,14 +813,14 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 if let Some(s) = obj.as_ref().and_then(|o| o.signals()) {
                     let events = i16::from_le_bytes([e[4], e[5]]);
                     let mask = (if events & 1 != 0 {
-                        vibe_abi::signals::READABLE
+                        yarixos_abi::signals::READABLE
                     } else {
                         0
                     }) | (if events & 4 != 0 {
-                        vibe_abi::signals::WRITABLE
+                        yarixos_abi::signals::WRITABLE
                     } else {
                         0
-                    }) | vibe_abi::signals::PEER_CLOSED;
+                    }) | yarixos_abi::signals::PEER_CLOSED;
                     pairs.push((s, mask));
                 }
             }
@@ -794,15 +851,15 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     } else if let Some(o) = obj {
                         if let Some(s) = o.signals() {
                             let v = s.get();
-                            (if v & vibe_abi::signals::READABLE != 0 {
+                            (if v & yarixos_abi::signals::READABLE != 0 {
                                 events & 1
                             } else {
                                 0
-                            }) | (if v & vibe_abi::signals::WRITABLE != 0 {
+                            }) | (if v & yarixos_abi::signals::WRITABLE != 0 {
                                 events & 4
                             } else {
                                 0
-                            }) | (if v & vibe_abi::signals::PEER_CLOSED != 0 {
+                            }) | (if v & yarixos_abi::signals::PEER_CLOSED != 0 {
                                 16
                             } else {
                                 0
@@ -892,8 +949,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             .node()
             .chmod((a[1] & 0o777) as u16)
             .map(|_| 0),
-        53 => fs::OpenNode::new(&path(a[0], a[1])?)?
-            .chmod((a[2] & 0o777) as u16)
+        53 => fs::ops::chmod(&path(a[0], a[1])?, (a[2] & 0o777) as u16)
             .map(|_| 0),
         35 => {
             let path = path(a[0], a[1])?;
@@ -934,7 +990,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             };
             // The Linux personality runs as uid 0. Executing a regular file still
             // requires at least one execute bit, including on a read-only image.
-            if mode & 1 != 0 && stat.kind == vibe_abi::fs::KIND_FILE
+            if mode & 1 != 0 && stat.kind == yarixos_abi::fs::KIND_FILE
                 && stat.mode & 0o111 == 0 && !name.starts_with("/linux/bin/") {
                 return Ok((-13i64) as u64);
             }
@@ -945,7 +1001,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
         }
         56 => {
             let path = path(a[0], a[1])?;
-            use vibe_abi::fs as vf;
+            use yarixos_abi::fs as vf;
             let mut flags = match a[2] & 3 {
                 0 => vf::READ,
                 1 => vf::WRITE,
@@ -1151,7 +1207,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             buf[..8].copy_from_slice(&(stat.fs_id as u64).to_le_bytes());
             buf[8..16].copy_from_slice(&stat.ino.to_le_bytes());
             let mode = stat.mode
-                | match stat.kind { vibe_abi::fs::KIND_DIR => 0o040000, vibe_abi::fs::KIND_DEVICE => 0o020000, _ => 0o100000 };
+                | match stat.kind { yarixos_abi::fs::KIND_DIR => 0o040000, yarixos_abi::fs::KIND_DEVICE => 0o020000, _ => 0o100000 };
             buf[16..20].copy_from_slice(&mode.to_le_bytes());
             buf[20..24].copy_from_slice(&stat.nlink.to_le_bytes());
             buf[48..56].copy_from_slice(&stat.size.to_le_bytes());
@@ -1165,7 +1221,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             let mut out = alloc::vec::Vec::new();
             let max = (a[2] as usize).min(32768);
             while out.len() + 280 <= max {
-                let mut e = [vibe_abi::DirEntry::empty()];
+                let mut e = [yarixos_abi::DirEntry::empty()];
                 if f.readdir(&mut e)? == 0 {
                     break;
                 }
@@ -1175,7 +1231,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 out.resize(off + len, 0);
                 out[off..off + 8].copy_from_slice(&1u64.to_le_bytes());
                 out[off + 16..off + 18].copy_from_slice(&(len as u16).to_le_bytes());
-                out[off + 18] = if e.kind == vibe_abi::fs::KIND_DIR {
+                out[off + 18] = if e.kind == yarixos_abi::fs::KIND_DIR {
                     4
                 } else {
                     8
@@ -1218,7 +1274,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             if flags & 32 == 0 {
                 let f = p.get::<fs::File>(handle(a[4])?, rights::READ)?;
                 // Only immutable backing can satisfy a shared mapping with a snapshot.
-                if shared_read && f.stat()?.flags & vibe_abi::fs::FLAG_READ_ONLY == 0 {
+                if shared_read && f.stat()?.flags & yarixos_abi::fs::FLAG_READ_ONLY == 0 {
                     return Err(Error::UNSUPPORTED);
                 }
                 if a[5] % 4096 != 0 {

@@ -10,6 +10,47 @@
  
  #include "dbus-internals.h"
  #include "dbus-sysdeps.h"
+@@ -396,7 +399,22 @@
+                                  int               count,
+                                  int              *fds,
+                                  unsigned int     *n_fds) {
+-#ifndef HAVE_UNIX_FD_PASSING
++#ifdef __YARIXOS__
++  int start = _dbus_string_get_length(buffer), received = -1;
++  if (!_dbus_string_lengthen(buffer, count)) { errno = ENOMEM; return -1; }
++  int n = yarix_local_receive(fd.fd, _dbus_string_get_data_len(buffer,start,count), count, &received);
++  _dbus_string_set_length(buffer, start + (n < 0 ? 0 : n));
++  if (received >= 0 && *n_fds == 0) {
++    close(received);
++    errno = ENOSPC;
++    return -1;
++  }
++  if (received >= 0)
++    fds[0] = received;
++  *n_fds = received >= 0;
++  return n;
++
++#elif !defined(HAVE_UNIX_FD_PASSING)
+   int r;
+
+   if ((r = _dbus_read_socket(fd, buffer, count)) < 0)
+@@ -609,7 +627,15 @@
+                                      const int        *fds,
+                                      int               n_fds) {
+
+-#ifndef HAVE_UNIX_FD_PASSING
++#ifdef __YARIXOS__
++  if (n_fds == 0)
++    return _dbus_write_socket_two(fd, buffer1, start1, len1, buffer2, start2, len2);
++  if (n_fds != 1 || len1 + len2 == 0) { errno = ENOTSUP; return -1; }
++  const char *byte = len1 ? _dbus_string_get_const_data_len(buffer1, start1, 1)
++                          : _dbus_string_get_const_data_len(buffer2, start2, 1);
++  return yarix_local_send_file(fd.fd, (unsigned char)*byte, fds[0]);
++
++#elif !defined(HAVE_UNIX_FD_PASSING)
+
+   if (n_fds > 0) {
+     errno = ENOTSUP;
 @@ -958,6 +961,20 @@
                             dbus_bool_t     abstract,
                             DBusError      *error)
@@ -123,7 +164,7 @@
  _dbus_socket_can_pass_unix_fd (DBusSocket fd)
  {
 +#ifdef __YARIXOS__
-+  return FALSE;
++  return TRUE;
 +#else
  #ifdef SCM_RIGHTS
    union {

@@ -7,11 +7,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sh::syntax::{self, Function};
-use vibe_rt::abi::{obj, state};
-use vibe_rt::io::Stream;
-use vibe_rt::process::{self, Process};
-use vibe_rt::tty::Control;
-use vibe_rt::{Error, Handle, fs, sysinfo};
+use yarixos_rt::abi::{obj, state};
+use yarixos_rt::io::Stream;
+use yarixos_rt::process::{self, Process};
+use yarixos_rt::tty::Control;
+use yarixos_rt::{Error, Handle, fs, sysinfo};
 
 use crate::exec::Flow;
 use crate::input::In;
@@ -160,7 +160,7 @@ pub fn main() -> i32 {
         process::take_startup_handle(0),
         process::take_startup_handle(1),
     ) else {
-        vibe_rt::println!("sh: needs input and output handles");
+        yarixos_rt::println!("sh: needs input and output handles");
         return 2;
     };
     let (Ok(input), Ok(out)) = (Stream::new(i), Stream::new(o)) else {
@@ -168,7 +168,7 @@ pub fn main() -> i32 {
     };
     let root = process::take_startup_handle_of_type(obj::RESOURCE);
     let args: Vec<&str> = process::args().skip(1).collect();
-    let services = vibe_rt::initctl::take_startup();
+    let services = yarixos_rt::initctl::take_startup();
     let ctl = Control::from_startup();
     let on_console = input
         .handle()
@@ -277,9 +277,9 @@ pub fn read_script(path: &str) -> Result<String, (i32, &'static str)> {
     if path == crate::exec::DEV_NULL {
         return Ok(String::new());
     }
-    let cannot = |e: vibe_rt::Error| {
+    let cannot = |e: yarixos_rt::Error| {
         (
-            if e == vibe_rt::Error::NOT_FOUND {
+            if e == yarixos_rt::Error::NOT_FOUND {
                 127
             } else {
                 126
@@ -385,8 +385,8 @@ impl Shell {
     }
 
     fn services(&mut self, args: &[&str]) {
-        use vibe_rt::initctl::Client;
-        use vibe_rt::time::{Duration, Instant};
+        use yarixos_rt::initctl::Client;
+        use yarixos_rt::time::{Duration, Instant};
         let op = match args {
             [] | ["list"] | ["status"] | ["status", "sshd"] => "status",
             ["status", "init"] => "init",
@@ -422,8 +422,8 @@ impl Shell {
                         state.conns,
                         state.restarts
                     );
-                    if state.phase == vibe_rt::initctl::Phase::Failed {
-                        use vibe_rt::initctl::reason;
+                    if state.phase == yarixos_rt::initctl::Phase::Failed {
+                        use yarixos_rt::initctl::reason;
                         let why = match state.reason {
                             reason::NO_ENTROPY => "no entropy source",
                             reason::PORT_IN_USE => "port in use",
@@ -546,7 +546,7 @@ impl Shell {
             }
             // Not ours: any process, if we hold the root resource.
             None => match &self.root {
-                Some(r) => match Process::open(r, pid, vibe_rt::abi::rights::SAME) {
+                Some(r) => match Process::open(r, pid, yarixos_rt::abi::rights::SAME) {
                     Ok(p) => {
                         let _ = p.kill();
                         let code = p.wait().unwrap_or(0);

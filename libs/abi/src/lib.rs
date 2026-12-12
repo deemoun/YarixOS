@@ -272,6 +272,8 @@ pub mod sys {
     /// Each UTF-8 message contains dropped-count, uptime-ms, PID, operation, byte count
     /// (or "-"), escaped process name and escaped path, separated by tabs.
     pub const FS_ACTIVITY: u64 = 86;
+    /// fs_chmod(path, len, mode) changes the nine rwx permission bits.
+    pub const FS_CHMOD: u64 = 87;
 
     /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
     pub const FS_FIRST: u64 = 70;
@@ -473,7 +475,9 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 168;
+    pub const COUNT: u64 = 169;
+    /// Read aligned sectors from a disk into a bounded user buffer. Requires DISK_READ.
+    pub const DISK_READ: u64 = 168;
     /// Connect a guest-local abstract stream socket. Returns a native channel handle.
     pub const LOCAL_CONNECT: u64 = 167;
     /// Returns desktop UTC offset in minutes plus 720, so westward offsets are valid syscall successes.
@@ -629,6 +633,8 @@ pub mod rights {
     pub const PACKET_INSPECT: u32 = 1 << 13;
     /// Observe system-wide filesystem activity metadata.
     pub const FILE_INSPECT: u32 = 1 << 14;
+    /// Read raw disk sectors.
+    pub const DISK_READ: u32 = 1 << 15;
     /// `HANDLE_DUPLICATE`: keep the same rights.
     pub const SAME: u32 = u32::MAX;
     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;
@@ -1032,7 +1038,7 @@ const _: () = assert!(
 /// address, which work even without a NIC). IPv4 only today: every address crosses the ABI
 /// as a [`SockAddr`] with a `family` field and 16 address bytes, so IPv6 needs no new calls.
 /// Configured by DHCP at boot unless the kernel command line says `ip=ADDR/PREFIX,GATEWAY[,DNS]`
-/// (static) or `net=off`. The kernel does not resolve names: `vibe_rt::net` reads the DNS
+/// (static) or `net=off`. The kernel does not resolve names: `yarixos_rt::net` reads the DNS
 /// servers from `NET_INFO` and resolves in userspace. `NET_CONFIGURE` needs `MANAGE` or
 /// `rights::NET_ADMIN` on a resource; whoever shows the interface follows it with a net watch
 /// (`sys::NET_WATCH`, signalled on link and configuration changes) rather than polling.
@@ -1296,6 +1302,8 @@ pub mod info {
     pub const LOG_CAPACITY: usize = 65536;
     /// Any handle -> u32, 1 for a console or terminal stream, otherwise 0.
     pub const IS_TERMINAL: u32 = 6;
+    /// Readable regular file -> verified absolute UTF-8 path, without a terminator.
+    pub const FILE_PATH: u32 = 7;
     /// Any handle -> `HandleInfo`.
     pub const HANDLE: u32 = 1;
     /// Process handle -> `ProcInfo`.
@@ -1332,6 +1340,7 @@ pub mod hardware {
     pub const DISK: u32 = 3;
     pub const INPUT: u32 = 4;
     pub const PCI: u32 = 5;
+    pub const PARTITION: u32 = 6;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1389,7 +1398,7 @@ pub mod hardware {
 pub const EXIT_KILLED: i64 = -9;
 /// The process faulted (bad access, undefined instruction, ...).
 pub const EXIT_FAULT: i64 = -11;
-/// `vibe-rt`'s exit code after a panic.
+/// `yarixos-rt`'s exit code after a panic.
 pub const EXIT_PANIC: i64 = 101;
 
 /// `THREAD_CREATE` / `SpawnArgs::cpu`: let the kernel pick.
@@ -1719,7 +1728,7 @@ pub struct StatFs {
     /// Blocks available for new data (free minus a small reserve kept for deletions).
     pub avail_blocks: u64,
     pub fs_id: u64,
-    /// Filesystem type and device, UTF-8, NUL padded (e.g. `vibefs vda`).
+    /// Filesystem type and device, UTF-8, NUL padded (e.g. `yarix-fs vda`).
     pub name: [u8; 32],
 }
 

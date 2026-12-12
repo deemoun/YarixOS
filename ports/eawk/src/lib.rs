@@ -93,7 +93,7 @@ pub mod parser;
 pub mod regex;
 pub mod value;
 
-use vibe_rt::io::Write;
+use yarixos_rt::io::Write;
 use alloc::rc::Rc;
 
 pub use error::{Error, ErrorKind};
@@ -241,11 +241,11 @@ impl Engine {
     }
 
     /// Inherit the command's standard streams for system() and shell pipes.
-    pub fn set_command_streams(&mut self, streams: [vibe_rt::Handle; 3]) {
+    pub fn set_command_streams(&mut self, streams: [yarixos_rt::Handle; 3]) {
         self.commands.configure(streams);
     }
 
-    pub fn add_stdin_stream(&mut self, stream: vibe_rt::io::Stream) {
+    pub fn add_stdin_stream(&mut self, stream: yarixos_rt::io::Stream) {
         self.inputs.push(io::Input::new("-", Box::new(platform::BufReader::new(stream))));
     }
 

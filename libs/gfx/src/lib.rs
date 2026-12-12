@@ -1,4 +1,4 @@
-//! # vibe-gfx — the 2D graphics library of vibeOS
+//! # yarixos-gfx — the 2D graphics library of vibeOS
 //!
 //! Pure computation (no syscalls, no globals, no I/O), `no_std` + `alloc`, zero dependencies.
 //! Used by the compositor, the widget toolkit and every GUI application.
@@ -29,7 +29,7 @@
 //! ## Example
 //!
 //! ```
-//! use vibe_gfx::*;
+//! use yarixos_gfx::*;
 //!
 //! // Long-lived state: fonts, glyph cache, shadow cache.
 //! let font = Font::from_bytes(include_bytes!("../../../assets/fonts/Lato-Regular.ttf")).unwrap();
@@ -85,6 +85,7 @@ mod shadow;
 mod shapes;
 mod span;
 mod surface;
+pub mod han;
 mod text;
 
 pub use blit::{BlitMode, Filter};
@@ -102,3 +103,4 @@ pub use text::{
     draw_glyph, draw_text, draw_text_at, draw_text_elided, elide, measure, CacheStats, Elided, GlyphCache, TextStyle,
     DEFAULT_TEXT_CONTRAST, SUBPIXEL_STEPS,
 };
+pub mod game;

@@ -96,7 +96,7 @@ pub fn all() -> &'static [KernelTest] {
 
 #[cfg(feature = "selftest")]
 fn short(name: &str) -> &str {
-    name.strip_prefix("vibe_kernel::").unwrap_or(name)
+    name.strip_prefix("yarixos_kernel::").unwrap_or(name)
 }
 
 /// Runs the selected tests and prints the verdict. Then powers off, unless the `utest` boot

@@ -1,8 +1,8 @@
 //! Headless web automation. The isolated formatter supplies link labels and form controls.
 use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
-use vibe_rt::{process::Command, session, time::Instant};
-use vibe_webclient::{Document, LIMIT};
+use yarixos_rt::{process::Command, session, time::Instant};
+use yarixos_webclient::{Document, LIMIT};
 type Result<T> = core::result::Result<T, String>;
 pub struct Link {
     pub number: u32,
@@ -37,7 +37,7 @@ pub fn open_web(target: &str) -> Result<Page> {
     navigate(target, None)
 }
 fn navigate(target: &str, post: Option<Vec<u8>>) -> Result<Page> {
-    let doc = vibe_webclient::scripted(target, post)?;
+    let doc = yarixos_webclient::scripted(target, post)?;
     let url = &doc.url;
     let cmd = Command::new("/bin/links-render")
         .arg(url)

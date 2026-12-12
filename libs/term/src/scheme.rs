@@ -2,7 +2,7 @@
 //! circuit dark and light presets. Palette entries 16–255 are the standard xterm cube and
 //! grey ramp.
 
-use vibe_gfx::Color;
+use yarixos_gfx::Color;
 
 use crate::cell::{PColor, unpack};
 

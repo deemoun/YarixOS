@@ -2,7 +2,7 @@
 use alloc::collections::BTreeMap;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use vibe_rt::{sync::Mutex, thread};
+use yarixos_rt::{sync::Mutex, thread};
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static WORKERS: Mutex<BTreeMap<usize, thread::JoinHandle<usize>>> = Mutex::new(BTreeMap::new());
@@ -168,19 +168,19 @@ fn destroy_thread_values(id: usize) {
 
 #[unsafe(no_mangle)]
 extern "C" fn getpagesize() -> i32 {
-    vibe_rt::abi::vm::PAGE_SIZE as i32
+    yarixos_rt::abi::vm::PAGE_SIZE as i32
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn abort() -> ! {
-    vibe_rt::process::exit(134)
+    yarixos_rt::process::exit(134)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn sysconf(name: i32) -> i64 {
     match name {
         30 => i64::from(getpagesize()),
-        84 => super::finish(vibe_rt::sysinfo::system()
+        84 => super::finish(yarixos_rt::sysinfo::system()
             .map(|info| i64::from(info.cpu_count))
             .map_err(super::errno)),
         _ => super::finish(Err(22)),
@@ -190,7 +190,7 @@ extern "C" fn sysconf(name: i32) -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn yarix_stack_guard() -> usize {
     let mut bytes = [0u8; size_of::<usize>()];
-    if vibe_rt::sys::random(&mut bytes) != Ok(bytes.len() as u64) {
+    if yarixos_rt::sys::random(&mut bytes) != Ok(bytes.len() as u64) {
         // Terminator canary for guests without a kernel entropy source.
         return usize::from_ne_bytes([0, 0, 0, 0, 0, 0xff, 0x0a, 0]);
     }

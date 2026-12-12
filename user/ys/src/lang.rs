@@ -66,7 +66,7 @@ impl Parser<'_> {
             if c == '"' && !escaped {
                 let (s, rest) = self.0.split_at(i + 1);
                 self.0 = rest;
-                return vibe_json::parse(s.as_bytes())
+                return yarixos_json::parse(s.as_bytes())
                     .ok()
                     .and_then(|v| v.as_str().map(String::from))
                     .map(Atom::Literal)

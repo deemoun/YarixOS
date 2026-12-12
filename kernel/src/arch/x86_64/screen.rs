@@ -1,6 +1,9 @@
 //! Monochrome 5x7 firmware framebuffer console; only the boot CPU writes it.
 use super::{memory, once::Once};
 use core::sync::atomic::{AtomicUsize, Ordering};
+#[path="splash.rs"]
+mod splash;
+pub use splash::{begin_boot, boot_failure, console_fallback, milestone};
 const BASE: usize = 0xffff_c100_0000_0000;
 struct Mode {
     phys: usize,
@@ -117,7 +120,7 @@ pub fn release() {
     GRAPHICAL.store(false, Ordering::Relaxed);
 }
 pub fn output(bytes: &[u8]) {
-    if graphical() {
+    if graphical() || splash::active() {
         return;
     }
     let Some(m) = MODE.get() else { return };
@@ -182,7 +185,7 @@ pub fn resize(w: usize, h: usize) {
     LOGICAL.store(w << 32 | h, Ordering::Relaxed);
     SERIAL.fetch_add(1, Ordering::Relaxed);
 }
-pub fn info() -> Option<vibe_abi::DisplayInfo> {
+pub fn info() -> Option<yarixos_abi::DisplayInfo> {
     let m = MODE.get()?;
     let packed = LOGICAL.load(Ordering::Relaxed);
     let (w, h) = if packed == 0 {
@@ -190,19 +193,19 @@ pub fn info() -> Option<vibe_abi::DisplayInfo> {
     } else {
         (packed >> 32, packed as u32 as usize)
     };
-    Some(vibe_abi::DisplayInfo {
+    Some(yarixos_abi::DisplayInfo {
         width: w as _,
         height: h as _,
         stride: (w * 4) as _,
         fb_size: (w * h * 4).next_multiple_of(4096) as _,
-        format: vibe_abi::display::FORMAT_XRGB8888,
+        format: yarixos_abi::display::FORMAT_XRGB8888,
         refresh_mhz: 60_000,
-        flags: vibe_abi::display::FLAG_NO_HW_CURSOR,
+        flags: yarixos_abi::display::FLAG_NO_HW_CURSOR,
         mode_serial: SERIAL.load(Ordering::Relaxed) as _,
         ..Default::default()
     })
 }
-pub fn present(frames: &[memory::FramePage], rect: vibe_abi::DisplayRect) {
+pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
     let Some(m) = MODE.get() else { return };
     let logical = info().unwrap();
     let (w, h) = (logical.width as usize, logical.height as usize);
@@ -210,6 +213,7 @@ pub fn present(frames: &[memory::FramePage], rect: vibe_abi::DisplayRect) {
         return;
     };
     if !GRAPHICAL.swap(true, Ordering::Relaxed) {
+        if splash::active() { milestone(7, b"Desktop first frame"); splash::finish(); }
         crate::warn!("native desktop: presented");
         crate::bootlog::append(b"Desktop presented its first frame\n");
     }

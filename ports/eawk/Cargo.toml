@@ -9,4 +9,4 @@ test = false
 doctest = false
 
 [dependencies]
-vibe-rt = { workspace = true }
+yarixos-rt = { workspace = true }

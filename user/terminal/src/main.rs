@@ -1,10 +1,10 @@
-//! terminal: the vibeOS terminal window — a [`vibe_term::Terminal`] in a `vibe_ui` canvas,
+//! terminal: the vibeOS terminal window — a [`yarixos_term::Terminal`] in a `yarixos_ui` canvas,
 //! connected to `/bin/sh` (or `terminal <program> [args]`) through channels.
 //!
-//! * **Output** is read in bounded batches ([`vibe_rt::session`]) and fed to the terminal; the grid
+//! * **Output** is read in bounded batches ([`yarixos_rt::session`]) and fed to the terminal; the grid
 //!   is painted at most once per displayed frame ([`Context::request_frame`]), only the cells
 //!   that changed, and never while minimized. Idle and unfocused: no timer, no wake-up.
-//! * **Input**: keys/text through [`keys`]; Ctrl-C interrupts (the `vibe_rt::tty`
+//! * **Input**: keys/text through [`keys`]; Ctrl-C interrupts (the `yarixos_rt::tty`
 //!   convention); Ctrl+Shift+C / Ctrl+Shift+V (or Ctrl/Shift+Insert) copy and paste; mouse
 //!   selection (drag; double-click word, triple-click line; Shift+click extends), middle-click
 //!   pastes, the wheel and Shift+PgUp/PgDn scroll back; programs that enable mouse reporting
@@ -28,22 +28,22 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_app::{Context, WindowOptions};
-use vibe_gfx::{Font, GlyphCache};
-use vibe_rt::abi::signals;
-use vibe_rt::process::Command;
-use vibe_rt::session::{READ_BUDGET, Session, onlcr};
-use vibe_rt::tty::WinSize;
-use vibe_rt::{println, process};
-use vibe_term::{
+use yarixos_app::{Context, WindowOptions};
+use yarixos_gfx::{Font, GlyphCache};
+use yarixos_rt::abi::signals;
+use yarixos_rt::process::Command;
+use yarixos_rt::session::{READ_BUDGET, Session, onlcr};
+use yarixos_rt::tty::WinSize;
+use yarixos_rt::{println, process};
+use yarixos_term::{
     Config, Mods, MouseAction, MouseButton as TButton, MouseEvent, MouseMode, Scheme,
     SelectionKind, Terminal,
 };
-use vibe_ui::*;
+use yarixos_ui::*;
 
 use keys::Action;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const TITLE: &str = "Terminal";
 const DOUBLE_CLICK_MS: u64 = 400;
@@ -76,9 +76,9 @@ struct App_ {
     canvas: WidgetId,
     sess: Session,
     /// Watch on the input channel's `WRITABLE` while input is pending.
-    writable: Option<vibe_app::SourceId>,
-    output_watch: Option<vibe_app::SourceId>,
-    ctl_watch: Option<vibe_app::SourceId>,
+    writable: Option<yarixos_app::SourceId>,
+    output_watch: Option<yarixos_app::SourceId>,
+    ctl_watch: Option<yarixos_app::SourceId>,
     title: String,
     /// Bytes for the program, reused.
     out: Vec<u8>,
@@ -94,6 +94,7 @@ struct App_ {
     blink_at: Option<u64>,
     /// Exit status once the program is gone and the window stays.
     exited: Option<i64>,
+    hold: bool,
     start_ms: u64,
     first_output: bool,
     shown_output: bool,
@@ -114,7 +115,7 @@ const PADDING: i32 = 8;
 /// Sets the terminal's font for UI scale `k`: the largest size (from `15 × k` down, in
 /// quarter-pixel steps) whose cell is at most `k ×` the 100 % cell in both directions, with
 /// `k ×` the padding. A window sized for `cols × rows` at 100 % and scaled by `k` (which is
-/// what the compositor and `vibe_app::run` do) then holds exactly the same grid: the terminal
+/// what the compositor and `yarixos_app::run` do) then holds exactly the same grid: the terminal
 /// keeps its columns and rows and only its pixel size changes.
 fn set_scale(term: &mut Terminal, k: Scale) {
     term.set_font_size(FONT_SIZE, PADDING);
@@ -166,6 +167,7 @@ impl App_ {
         term: Terminal,
         sess: Session,
         start_ms: u64,
+        hold: bool,
     ) -> App_ {
         let mut term = term;
         term.set_scheme(scheme(cx.dark(), ui.theme().colors.accent));
@@ -188,6 +190,7 @@ impl App_ {
             wheel: 0,
             blink_at: None,
             exited: None,
+            hold,
             start_ms,
             first_output: false,
             shown_output: false,
@@ -213,7 +216,7 @@ impl App_ {
             })
             .ok();
         a.ctl_watch = s.control().and_then(|c| {
-            cx.watch(c, vibe_rt::tty::Control::SIGNALS, |_| Msg::Control)
+            cx.watch(c, yarixos_rt::tty::Control::SIGNALS, |_| Msg::Control)
                 .ok()
         });
         let _ = cx.watch_once(s.process(), signals::TERMINATED, |_| Msg::Exited);
@@ -326,15 +329,15 @@ impl App_ {
         }
         let code = self.sess.try_status().unwrap_or(-1);
         println!("terminal: program exited with {}", code);
-        if code == 0 {
+        if code == 0 && !self.hold {
             ui.close();
             return;
         }
         self.exited = Some(code);
         let what = match code {
-            vibe_rt::abi::EXIT_KILLED => String::from("killed"),
-            vibe_rt::abi::EXIT_PANIC => String::from("crashed (panic)"),
-            vibe_rt::abi::EXIT_FAULT => String::from("crashed (memory fault)"),
+            yarixos_rt::abi::EXIT_KILLED => String::from("killed"),
+            yarixos_rt::abi::EXIT_PANIC => String::from("crashed (panic)"),
+            yarixos_rt::abi::EXIT_FAULT => String::from("crashed (memory fault)"),
             c => format!("exited with code {c}"),
         };
         // Reset attributes, hide the cursor, leave the alternate screen if a program used it.
@@ -467,7 +470,7 @@ impl App_ {
                     return;
                 }
                 self.term
-                    .key(vibe_term::Key::Char(c), Mods::NONE, &mut self.out);
+                    .key(yarixos_term::Key::Char(c), Mods::NONE, &mut self.out);
                 self.flush_out();
                 ui.after(30, Msg::AfterKey);
             }
@@ -654,18 +657,23 @@ impl App for App_ {
 }
 
 fn load(path: &str) -> Option<Font<'static>> {
-    let bytes = vibe_rt::fs::map_static(path).ok()?;
+    let bytes = yarixos_rt::fs::map_static(path).ok()?;
     Font::from_bytes(bytes).ok()
 }
 
 fn main() -> i32 {
-    let start_ms = vibe_rt::time::Instant::now().as_nanos() / 1_000_000;
+    let start_ms = yarixos_rt::time::Instant::now().as_nanos() / 1_000_000;
+    if let Ok(bytes) = yarixos_rt::fs::map_static("/keyboard/han16.bin") {
+        yarixos_gfx::han::install(bytes);
+    }
     let Some(regular) = load("/fonts/SourceCodePro-Regular.ttf") else {
         println!("terminal: cannot load /fonts/SourceCodePro-Regular.ttf");
         return 1;
     };
     let bold = load("/fonts/SourceCodePro-Bold.ttf");
     let args: Vec<&str> = process::args().skip(1).collect();
+    let hold = args.first() == Some(&"--hold");
+    let args = &args[usize::from(hold)..];
     // Full-screen Linux programs such as Directory Navigator need at least 25 rows.
     let rows = if matches!(args.first(), Some(&"linuxrun" | &"/bin/linuxrun")) { 28 } else { 24 };
     let cols = 80;
@@ -689,8 +697,8 @@ fn main() -> i32 {
     // The secret store's capability goes to the program the launcher named, after its
     // streams (`Session::spawn_with`): moved, not copied. Only when a program was named.
     let extra = if args.is_empty() {
-        use vibe_rt::abi::{obj, rights};
-        use vibe_rt::start;
+        use yarixos_rt::abi::{obj, rights};
+        use yarixos_rt::start;
         (0..start::startup_handle_count())
             .find(|&i| start::startup_handle_type(i) == Some(obj::RESOURCE)
                 && start::startup_handle_rights(i).is_some_and(|r| {
@@ -700,11 +708,11 @@ fn main() -> i32 {
                 }))
             .and_then(start::take_startup_handle)
     } else {
-        vibe_rt::secret::take_for_launch()
+        yarixos_rt::secret::take_for_launch()
     };
     let mut grants: Vec<_> = extra.into_iter().collect();
     if args.is_empty() {
-        grants.extend(vibe_rt::initctl::take_startup());
+        grants.extend(yarixos_rt::initctl::take_startup());
     }
     let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), grants) {
         Ok(s) => s,
@@ -719,10 +727,10 @@ fn main() -> i32 {
         "/bin/dn" => ("Directory Navigator", Icon::Navigator),
         _ => (TITLE, Icon::Terminal),
     };
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new(app_name, px.w as u32, px.h as u32)
             .app(app_name, icon)
             .min_size(min.w as u32, min.h as u32),
-        move |ui, cx| App_::new(ui, cx, term, sess, start_ms),
+        move |ui, cx| App_::new(ui, cx, term, sess, start_ms, hold),
     )
 }

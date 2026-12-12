@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use vibe_json::Value;
+use yarixos_json::Value;
 
 pub struct Report {
     pub lines: Vec<String>,
@@ -73,7 +73,7 @@ fn heading(path: &str, p: &Package) -> String {
 }
 fn manifest_value(key: &str, v: &str) -> Value {
     if key.contains(' ') {
-        vibe_json::parse_str(v).expect("serialized attributes")
+        yarixos_json::parse_str(v).expect("serialized attributes")
     } else {
         v.into()
     }

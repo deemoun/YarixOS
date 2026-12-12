@@ -14,15 +14,15 @@ use files_core::listing::{Col, Entry, Listing, Sort};
 use files_core::names;
 use files_core::path::{file_name, is_within, join, parent, resolve};
 use files_core::plan::{self, Choice, Mode, PlanError, Source, Step};
-use vibe_app::Context;
-use vibe_app::dialogs::{DialogMsg, Dialogs, MessageBox};
-use vibe_rt::channel::Channel;
-use vibe_rt::error::Error;
-use vibe_rt::fs::{self, File};
-use vibe_rt::println;
-use vibe_rt::process::Command;
-use vibe_rt::time::Instant;
-use vibe_ui::*;
+use yarixos_app::Context;
+use yarixos_app::dialogs::{DialogMsg, Dialogs, MessageBox};
+use yarixos_rt::channel::Channel;
+use yarixos_rt::error::Error;
+use yarixos_rt::fs::{self, File};
+use yarixos_rt::println;
+use yarixos_rt::process::Command;
+use yarixos_rt::time::Instant;
+use yarixos_ui::*;
 
 use crate::errors;
 use crate::jobs::{self, Job, LoadState, SizeState, Waker};
@@ -39,6 +39,7 @@ pub enum Cmd {
     Open,
     OpenText,
     AnalyzeApk,
+    CreateZip,
     PackageContents,
     DesktopShortcut,
     NewFolder,
@@ -58,6 +59,7 @@ pub enum Cmd {
 
 #[derive(Clone)]
 pub enum Msg {
+    OpenWithLinux(String, String),
     Opened(Option<(String, bool)>),
     FileClipboard(String, bool),
     TabAction(TabAction),
@@ -93,7 +95,7 @@ pub enum Msg {
     ShowOpBar(u32),
     DismissInfo,
     CloseRequested,
-    /// Events of the shared dialogs (`vibe_app::dialogs`).
+    /// Events of the shared dialogs (`yarixos_app::dialogs`).
     Dialog(DialogMsg),
     DeleteAnswer(Option<usize>),
     /// Desktop time zone and 12/24-hour clock changed.
@@ -275,7 +277,7 @@ fn dir_stamp(path: &str) -> (u64, u64) {
 
 /// Local time zone from the kernel command line (`tz=<minutes>`, as the desktop uses).
 fn tz_minutes() -> i32 {
-    let cmd = vibe_rt::sysinfo::cmdline().unwrap_or_default();
+    let cmd = yarixos_rt::sysinfo::cmdline().unwrap_or_default();
     for a in cmd.split_whitespace() {
         if let Some(v) = a.strip_prefix("tz=")
             && let Ok(m) = v.parse::<i32>()
@@ -290,7 +292,7 @@ fn tz_minutes() -> i32 {
 impl Files {
     pub fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>, start: Option<String>, home: bool, action: Option<DesktopAction>) -> Files {
         let (rx, waker) = jobs::wake_channel().expect("files: wake channel");
-        let clock = Clock::new(vibe_rt::time::wall_clock_ns().unwrap_or(0), tz_minutes());
+        let clock = Clock::new(yarixos_rt::time::wall_clock_ns().unwrap_or(0), tz_minutes());
         let data = fs::metadata("/data").is_ok_and(|m| m.is_dir());
         let mut w = W::default();
         view::build(
@@ -326,7 +328,7 @@ impl Files {
             quit_after_op: false,
         };
         if cx
-            .watch(&f.rx, vibe_rt::abi::signals::READABLE, |_| Msg::Wake)
+            .watch(&f.rx, yarixos_rt::abi::signals::READABLE, |_| Msg::Wake)
             .is_err()
         {
             println!("files: cannot watch the worker channel");
@@ -341,14 +343,14 @@ impl Files {
         let arrow = f.model(ui).sort_arrow();
         ui.set_list_sort(f.pane.view.list, arrow);
         let mut note = None;
-        if !f.desktop_operation && vibe_app::files_dual_default() {
+        if !f.desktop_operation && yarixos_app::files_dual_default() {
             f.toggle_dual(ui, if home { HOME } else { "/" });
         }
         let target = match start {
             Some(p) => {
                 // A relative path is taken from the working directory, like every
                 // command-line program does (`files home` typed in `/data`).
-                let p = resolve(&vibe_rt::env::current_dir(), HOME, &p);
+                let p = resolve(&yarixos_rt::env::current_dir(), HOME, &p);
                 match fs::metadata(&p) {
                     Ok(m) if m.is_dir() => p,
                     Ok(_) => {
@@ -750,7 +752,7 @@ impl Files {
         } else if !l.select.is_empty() {
             self.select_names(ui, &l.select);
         }
-        if self.pane.cwd == vibe_rt::desktop::DIRECTORY { self.cx.refresh_desktop(); }
+        if self.pane.cwd == yarixos_rt::desktop::DIRECTORY { self.cx.refresh_desktop(); }
         let n = self.model(ui).total();
         println!(
             "files: listed {} ({} entries): first rows {} ms, complete {} ms{}",
@@ -1044,7 +1046,8 @@ impl Files {
         if sel.len() <= 2 && sel.iter().all(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with(".apk")) {
             items.push(MenuItem::new(if one { "Inspect APK" } else { "Compare APKs" }, Msg::Cmd(Cmd::AnalyzeApk)).icon(Icon::Search));
         }
-        if one && !sel[0].name.ends_with(vibe_rt::desktop::SUFFIX) {
+        items.push(MenuItem::new("Create ZIP archive", Msg::Cmd(Cmd::CreateZip)).icon(Icon::Download).enabled(rw));
+        if one && !sel[0].name.ends_with(yarixos_rt::desktop::SUFFIX) {
             items.push(MenuItem::new("Add to Desktop", Msg::Cmd(Cmd::DesktopShortcut)).icon(Icon::Plus));
         }
         if dir && sel[0].name.ends_with(".app") {
@@ -1054,6 +1057,17 @@ impl Files {
             ));
         }
         if one && !dir {
+            let target=join(&self.pane.cwd,&sel[0].name);
+            if let Ok(entries)=fs::read_dir(yarixos_rt::bundle::INSTALLED) {
+                for entry in entries.flatten().filter(|e|e.is_dir() && e.name.ends_with(".app")) {
+                    let root=join(yarixos_rt::bundle::INSTALLED,&entry.name);
+                    if let Ok(bundle)=yarixos_rt::bundle::Bundle::load(&root) {
+                        if bundle.launch_options().0=="file" {
+                            items.push(MenuItem::new(&format!("Open with {}",bundle.name),Msg::OpenWithLinux(root,target.clone())));
+                        }
+                    }
+                }
+            }
             items.push(
                 MenuItem::new("Open with Text Editor", Msg::Cmd(Cmd::OpenText))
                     .icon(Icon::FileText),
@@ -1230,7 +1244,7 @@ impl Files {
             }
             Cmd::DesktopShortcut => {
                 if let [s] = &self.selection(ui)[..] {
-                    use vibe_rt::desktop::{self, Kind};
+                    use yarixos_rt::desktop::{self, Kind};
                     let target = join(&self.pane.cwd, &s.name);
                     let kind = match kinds::get(s.ty).open {
                         Opener::Folder if s.name.ends_with(".app") => Kind::Bundle,
@@ -1254,6 +1268,24 @@ impl Files {
                         Err(e) => self.info(ui, &errors::failed("create desktop shortcut", name, e), true),
                     }
                 }
+            }
+            Cmd::CreateZip => {
+                if self.read_only(ui) { return; }
+                let selection = self.selection(ui);
+                if selection.is_empty() { return; }
+                let cwd = self.pane.cwd.clone();
+                let base = if selection.len() == 1 { selection[0].name.as_str() } else { "Archive" };
+                let name = names::unique_name(&format!("{base}.zip"), false, |n| fs::exists(&join(&cwd, n)));
+                let output = join(&cwd, &name);
+                let inputs: Vec<_> = selection.iter().map(|s| join(&cwd,&s.name)).collect();
+                self.info(ui, "Creating ZIP archive…", false);
+                self.open_job(ui,move || {
+                    match Command::new("/bin/zip").arg(&output).args(inputs.iter().map(String::as_str)).spawn().and_then(|p|p.wait()) {
+                        Ok(0) => Some((format!("Created {name}"), false)),
+                        Ok(_) => Some((format!("Could not create {name}"), true)),
+                        Err(e) => Some((format!("Cannot create ZIP: {e}"),true)),
+                    }
+                });
             }
             Cmd::PackageContents => {
                 if let [s] = &self.selection(ui)[..] {
@@ -1816,7 +1848,7 @@ impl Files {
 
     /// The desktop time zone or clock style changed: dates are re-made by a reload.
     fn set_clock(&mut self, ui: &mut Ui<Msg>, tz: i32, h24: bool) {
-        let clock = Clock::new(vibe_rt::time::wall_clock_ns().unwrap_or(0), tz).with_24h(h24);
+        let clock = Clock::new(yarixos_rt::time::wall_clock_ns().unwrap_or(0), tz).with_24h(h24);
         self.dialogs.set_clock(tz, h24);
         if clock == self.clock {
             return;
@@ -2157,6 +2189,7 @@ impl Files {
                 _ => {}
             },
             Key::Delete if plain => self.command(ui, Cmd::Delete),
+            Key::F(10) if m.shift && in_list => self.item_menu(ui),
             Key::F(2) => self.command(ui, Cmd::Rename),
             Key::F(3) => self.update(ui, Msg::ToggleDual),
             Key::F(5) => self.update(ui, Msg::Refresh),
@@ -2344,6 +2377,10 @@ impl App for Files {
         match msg {
             Msg::Opened(Some((message, error))) => self.info(ui, &message, error),
             Msg::Opened(None) => {}
+            Msg::OpenWithLinux(root,path) => self.open_job(ui,move || {
+                yarixos_rt::bundle::Bundle::load(&root).and_then(|b|b.open_document(&path)).err()
+                    .map(|e|(format!("Open failed ({e})"),true))
+            }),
             Msg::FileClipboard(paths, cut) => {
                 let items: Vec<_> = paths.split('\0').filter(|p| !p.is_empty()).filter_map(|path| {
                     fs::metadata(path).ok().map(|m| Source { path: String::from(path), is_dir: m.is_dir() })
@@ -2503,9 +2540,9 @@ impl App for Files {
 fn open_entry(path: &str, force_text: bool) -> Option<(String, bool)> {
     let name = file_name(path);
     let result = if force_text {
-        vibe_rt::desktop::Kind::Text.open(path)
+        yarixos_rt::desktop::Kind::Text.open(path)
     } else {
-        vibe_rt::opener::recognize(path).and_then(|d| d.open())
+        yarixos_rt::opener::recognize(path).and_then(|d| d.open())
     };
     result.map(|p| println!("files: launched {} (pid {})", path, p.pid())).err().map(|e| (errors::failed("open", name, e), true))
 }

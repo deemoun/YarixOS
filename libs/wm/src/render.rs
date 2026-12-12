@@ -2,7 +2,7 @@
 //! (wallpaper, windows with shadows, snap preview, panel, overlays, software cursor),
 //! skipping everything hidden under an opaque window.
 
-use vibe_gfx::{blend_over, mul_alpha, BlitMode, Canvas, Color, Filter, Point, Rect, Region, ShadowCache, Surface};
+use yarixos_gfx::{blend_over, mul_alpha, BlitMode, Canvas, Color, Filter, Point, Rect, Region, ShadowCache, Surface};
 
 use crate::cursor::CursorImage;
 use crate::engine::Engine;
@@ -272,6 +272,7 @@ impl Engine {
         }
         if self.panel.dirty || !self.panel.part.is_empty() {
             let st = PanelState {
+                pinyin: &self.kbd.pinyin,
                 wins: &self.wins,
                 focus: self.focus,
                 launcher_open: self.launcher_active(),

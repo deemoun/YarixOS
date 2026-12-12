@@ -1,5 +1,5 @@
 //! The low-level layer: a [`Connection`] to the compositor and [`Window`]s with their shared
-//! pixel buffers, for programs that draw everything themselves (no `vibe_ui`).
+//! pixel buffers, for programs that draw everything themselves (no `yarixos_ui`).
 //!
 //! ```ignore
 //! let mut conn = Connection::connect("painter", Some(Icon::Image))?;
@@ -29,15 +29,15 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_gfx::{Canvas, Region, Size};
-use vibe_proto::{Damage, Event, Request, Settings, WindowFlags, WindowKind, WindowStates};
-use vibe_rt::abi::{WaitItem, rights, signals};
-use vibe_rt::channel::Channel;
-use vibe_rt::handle::{AsHandle, wait_item, wait_many};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::vmo::{self, Mapping, Vmo};
-use vibe_rt::{Error, Handle, Result, service};
-use vibe_ui::{Icon, Scale};
+use yarixos_gfx::{Canvas, Region, Size};
+use yarixos_proto::{Damage, Event, Request, Settings, WindowFlags, WindowKind, WindowStates};
+use yarixos_rt::abi::{WaitItem, rights, signals};
+use yarixos_rt::channel::Channel;
+use yarixos_rt::handle::{AsHandle, wait_item, wait_many};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::vmo::{self, Mapping, Vmo};
+use yarixos_rt::{Error, Handle, Result, service};
+use yarixos_ui::{Icon, Scale};
 
 /// How long [`Connection::connect`] retries while the compositor is not up yet.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -171,7 +171,7 @@ impl Connection {
             match service::connect("compositor") {
                 Ok(ch) => break ch,
                 Err(e) if Instant::now() >= end => return Err(e),
-                Err(_) => vibe_rt::time::sleep(Duration::from_millis(20)),
+                Err(_) => yarixos_rt::time::sleep(Duration::from_millis(20)),
             }
         };
         let mut c = Connection {
@@ -189,8 +189,8 @@ impl Connection {
             next_window: 1,
         };
         let mut name = String::from(app_name);
-        if name.len() > vibe_proto::MAX_NAME {
-            let cut = (0..=vibe_proto::MAX_NAME)
+        if name.len() > yarixos_proto::MAX_NAME {
+            let cut = (0..=yarixos_proto::MAX_NAME)
                 .rev()
                 .find(|&k| name.is_char_boundary(k))
                 .unwrap_or(0);
@@ -198,9 +198,9 @@ impl Connection {
         }
         let icon = icon
             .and_then(|i| Icon::ALL.iter().position(|&x| x == i))
-            .map_or(vibe_proto::NO_ICON, |k| k as u16);
+            .map_or(yarixos_proto::NO_ICON, |k| k as u16);
         c.send(&Request::Hello {
-            version: vibe_proto::VERSION,
+            version: yarixos_proto::VERSION,
             app_name: name,
             icon,
         })?;
@@ -357,8 +357,8 @@ impl Connection {
             flags = flags.with(WindowFlags::CENTERED);
         }
         let mut title = o.title.clone();
-        if title.len() > vibe_proto::MAX_TITLE {
-            let cut = (0..=vibe_proto::MAX_TITLE)
+        if title.len() > yarixos_proto::MAX_TITLE {
+            let cut = (0..=yarixos_proto::MAX_TITLE)
                 .rev()
                 .find(|&k| title.is_char_boundary(k))
                 .unwrap_or(0);
@@ -605,10 +605,10 @@ impl Window {
         };
         let mut d = Damage::new();
         if self.full {
-            d.push(vibe_proto::Rect::new(0, 0, self.size.w, self.size.h));
+            d.push(yarixos_proto::Rect::new(0, 0, self.size.w, self.size.h));
         } else {
             for r in damage.iter() {
-                d.push(vibe_proto::Rect::new(r.x, r.y, r.w, r.h));
+                d.push(yarixos_proto::Rect::new(r.x, r.y, r.w, r.h));
             }
         }
         if d.is_empty() {
@@ -641,8 +641,8 @@ impl Window {
 
     pub fn set_title(&self, conn: &mut Connection, title: &str) -> Result<()> {
         let mut t = String::from(title);
-        if t.len() > vibe_proto::MAX_TITLE {
-            let cut = (0..=vibe_proto::MAX_TITLE)
+        if t.len() > yarixos_proto::MAX_TITLE {
+            let cut = (0..=yarixos_proto::MAX_TITLE)
                 .rev()
                 .find(|&k| t.is_char_boundary(k))
                 .unwrap_or(0);

@@ -272,7 +272,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     keygen(&dir.join("id"))?;
     keygen(&dir.join("stranger"))?;
     let disk = out.join("ssh-disk.img");
-    let mut fs = vibe_fs::host::create_image(&disk, 64 << 20)?;
+    let mut fs = yarix_fs::host::create_image(&disk, 64 << 20)?;
     fs.sync().map_err(|e| e.to_string())?;
     drop(fs);
     crate::ssh::authorize_key(&disk, &dir.join("id.pub"))?;
@@ -294,7 +294,7 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     bad += crate::e2e::bad_log_lines(&log);
     res?;
     // The host key never reaches the log (no form of its private half).
-    let mut fs = vibe_fs::host::open_image(&disk, true)?;
+    let mut fs = yarix_fs::host::open_image(&disk, true)?;
     let key_file = crate::ssh::read_file_bytes(&mut fs, "/etc/ssh/host_ed25519_key")?;
     let host_pub = crate::ssh::read_file(&mut fs, "/etc/ssh/host_ed25519_key.pub")?;
     drop(fs);
@@ -509,14 +509,14 @@ fn remote_login_ui(
         });
         // A .pub forged while the server runs: the page keeps showing the served key (it
         // comes from the server's report), also after re-reading its files.
-        let forged = vibe_ssh::HostKey::from_seed(&[0x77; 32]);
-        let forged_fp = vibe_ssh::keys::fingerprint(forged.public());
+        let forged = yarixos_ssh::HostKey::from_seed(&[0x77; 32]);
+        let forged_fp = yarixos_ssh::keys::fingerprint(forged.public());
         ssh_says(
             &h,
             r,
             &format!(
                 "echo \"{}\" > /data/etc/ssh/host_ed25519_key.pub; echo ok",
-                vibe_ssh::keys::openssh_line(forged.public(), "forged")
+                yarixos_ssh::keys::openssh_line(forged.public(), "forged")
             ),
             "ok",
             "forge the host key .pub from a shell",
@@ -736,7 +736,7 @@ fn remote_login_ui(
         !all.contains(&body[..body.len().min(40)]) && !all.contains(&pub_line),
         || "key material in the serial log".into(),
     );
-    let mut fs = vibe_fs::host::open_image(&disk, true)?;
+    let mut fs = yarix_fs::host::open_image(&disk, true)?;
     let conf = crate::ssh::read_file(&mut fs, "/etc/sshd.conf")?.unwrap_or_default();
     let keys = crate::ssh::read_file(&mut fs, "/etc/ssh/authorized_keys")?.unwrap_or_default();
     r.check(conf == "enabled = no\n# kept\nport = 2222\n", || {
@@ -1130,7 +1130,7 @@ fn first_boot(
     );
 
     // The log: the key's fingerprint on success, refusals, no secrets.
-    let fp = vibe_ssh::keys::fingerprint(user_key);
+    let fp = yarixos_ssh::keys::fingerprint(user_key);
     s.wait_serial(&format!("with key {fp}"), Duration::from_secs(5))?;
     r.check(s.find_serial("refused key").is_some(), || {
         "no refusal logged".into()

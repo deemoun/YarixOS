@@ -4,7 +4,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
-use vibe_rt::{
+use yarixos_rt::{
     Error, Handle,
     abi::rights,
     channel::Channel,
@@ -12,7 +12,7 @@ use vibe_rt::{
     process::{self, Command},
 };
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 struct Runner {
     command: Vec<&'static str>,

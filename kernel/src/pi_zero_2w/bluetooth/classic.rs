@@ -4,7 +4,7 @@ mod stereo;
 use crate::drivers::input::{self, DeviceKind, InputDeviceInfo};
 use crate::fs::secrets;
 use alloc::collections::VecDeque;
-use vibe_crypto::zeroize::Zeroize;
+use yarixos_crypto::zeroize::Zeroize;
 static AUDIO: SpinLock<Option<VecDeque<u8>>> = SpinLock::new(None);
 static SPACE: Event = Event::new();
 pub(crate) fn audio_active() -> bool {

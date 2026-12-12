@@ -1,14 +1,14 @@
 //! Input routing: pointer hit testing, grabs (move, resize, client, shell), enter/leave,
 //! cursor shapes, global shortcuts and keyboard delivery.
 
-use vibe_gfx::{Point, Rect};
-use vibe_proto::{Button, Edges, Event, Key, KeyState, Modifiers};
+use yarixos_gfx::{Point, Rect};
+use yarixos_proto::{Button, Edges, Event, Key, KeyState, Modifiers};
 
 use crate::cursor::CursorKind;
 use crate::engine::{Engine, Grab};
 use crate::keymap::KeyEvent;
 use crate::look::dist2;
-use crate::shell::{LauncherHit, MenuAnchor, MenuItem, PanelHit};
+use crate::shell::{LauncherEntry, LauncherHit, MenuAnchor, MenuItem, PanelHit};
 use crate::window::{Ctl, Mode, Zone};
 use crate::HostAction;
 
@@ -382,7 +382,7 @@ impl Engine {
             }
             Hit::Desktop if button == Button::Right => {
                 let anchor = match desktop_item {
-                    Some(i) if i > 0 => MenuAnchor::DesktopItem(p, i, !self.file_clip.is_empty() && self.desktop_items[i].icon == vibe_ui::Icon::Folder && !self.desktop_items[i].command.ends_with(".ylink")),
+                    Some(i) if i > 0 => MenuAnchor::DesktopItem(p, i, !self.file_clip.is_empty() && self.desktop_items[i].icon == yarixos_ui::Icon::Folder && !self.desktop_items[i].command.ends_with(".ylink")),
                     _ => MenuAnchor::Desktop(p, !self.file_clip.is_empty()),
                 };
                 self.open_menu(anchor);
@@ -392,7 +392,7 @@ impl Engine {
                 if left { self.grab = Grab::Shell(ShellTarget::Menu(i)); }
             }
             Hit::Launcher(LauncherHit::App(k)) if button == Button::Right => {
-                if let Some(&app) = self.launcher.matches.get(k) {
+                if let Some(&LauncherEntry::App(app)) = self.launcher.matches.get(k) {
                     self.open_menu(MenuAnchor::Quick(p, app, self.pins.contains(&self.apps[app].command)));
                 }
             }
@@ -626,7 +626,7 @@ impl Engine {
             b += dy;
         }
         let d = self.wins[i].decor(&self.look);
-        let want = vibe_gfx::Size::new(r - l - 2 * d.border, b - t - d.title - d.border);
+        let want = yarixos_gfx::Size::new(r - l - 2 * d.border, b - t - d.title - d.border);
         let mut c = self.wins[i].clamp_content(want);
         c.w = c.w.clamp(self.look.px(MIN_CONTENT.0), crate::MAX_WINDOW_DIM);
         c.h = c.h.clamp(self.look.px(MIN_CONTENT.1), crate::MAX_WINDOW_DIM);
@@ -688,8 +688,8 @@ impl Engine {
                 }
             }
             ShellTarget::Panel(PanelHit::Layout) => {
-                let l = self.kbd.layout().next();
-                self.change_setting(vibe_proto::Setting::Layout(l.code().into()));
+                let l = self.kbd.next_enabled();
+                self.change_setting(yarixos_proto::Setting::Layout(l.code().into()));
             }
             ShellTarget::Panel(PanelHit::Network) => {
                 self.actions.push_back(HostAction::Launch { command: "/bin/monitor --network".into() });
@@ -721,11 +721,28 @@ impl Engine {
     }
 
     fn launch(&mut self, k: usize) {
-        if let Some(&app) = self.launcher.matches.get(k)
-            && let Some(a) = self.apps.get(app) {
-                self.actions.push_back(HostAction::Launch { command: a.command.clone() });
+        match self.launcher.matches.get(k).copied() {
+            Some(LauncherEntry::App(i)) => {
+                self.actions.push_back(HostAction::Launch { command: self.apps[i].command.clone() });
+                self.close_launcher();
             }
-        self.close_launcher();
+            Some(LauncherEntry::Folder(category)) => self.browse_category(Some(category)),
+            Some(LauncherEntry::Back) => self.browse_category(None),
+            None => {}
+        }
+    }
+
+    fn browse_category(&mut self, category: Option<crate::shell::Category>) {
+        let previous = self.launcher.category;
+        self.launcher.category = category;
+        self.launcher.query.clear();
+        self.launcher.sel = 0;
+        self.launcher.hover = None;
+        self.launcher.filter(&self.apps);
+        if category.is_none() && let Some(old) = previous {
+            self.launcher.sel = self.launcher.matches.iter().position(|entry| *entry == LauncherEntry::Folder(old)).unwrap_or(0);
+        }
+        self.dirty_launcher();
     }
 
     fn menu_activate(&mut self, i: usize) {
@@ -768,15 +785,15 @@ impl Engine {
             }
             Some(MenuItem::Dark) => {
                 let d = !self.look.dark;
-                self.change_setting(vibe_proto::Setting::Dark(d));
+                self.change_setting(yarixos_proto::Setting::Dark(d));
             }
             Some(MenuItem::Layout) => {
-                let l = self.kbd.layout().next();
-                self.change_setting(vibe_proto::Setting::Layout(l.code().into()));
+                let l = self.kbd.next_enabled();
+                self.change_setting(yarixos_proto::Setting::Layout(l.code().into()));
             }
             Some(MenuItem::Motion) => {
                 let m = !self.reduce_motion;
-                self.change_setting(vibe_proto::Setting::ReduceMotion(m));
+                self.change_setting(yarixos_proto::Setting::ReduceMotion(m));
             }
             Some(MenuItem::DisplaySettings) => {
                 self.close_menu();
@@ -785,7 +802,7 @@ impl Engine {
             Some(MenuItem::Settings) => {
                 self.close_menu();
                 // The launcher's app with the settings icon (none: the item does nothing).
-                if let Some(a) = self.apps.iter().find(|a| a.icon == vibe_ui::Icon::Settings) {
+                if let Some(a) = self.apps.iter().find(|a| a.icon == yarixos_ui::Icon::Settings) {
                     self.actions.push_back(HostAction::Launch { command: a.command.clone() });
                 }
             }
@@ -809,6 +826,17 @@ impl Engine {
         self.now = self.now.max(now);
         if let Some(ev) = self.kbd.key(code, pressed, self.now) {
             self.key_event(ev);
+            if core::mem::take(&mut self.kbd.switched) {
+                let next = self.kbd.next_enabled();
+                self.change_setting(yarixos_proto::Setting::Layout(next.code().into()));
+            }
+        }
+    }
+
+    pub(crate) fn clear_pinyin(&mut self) {
+        if self.kbd.pinyin.active() {
+            self.kbd.pinyin = Default::default();
+            self.dirty_panel();
         }
     }
 
@@ -899,6 +927,25 @@ impl Engine {
         }
         let Some(i) = self.focus.and_then(|f| self.idx(f)) else { return };
         let (c, cid) = (self.wins[i].client, self.wins[i].cid);
+        if self.kbd.layout() == crate::Layout::Zh && pressed && !modifier {
+            match self.kbd.pinyin.input(&ev) {
+                crate::pinyin::Input::Pass => {}
+                result => {
+                    self.consume(ev.code);
+                    self.kbd.cancel_repeat();
+                    self.dirty_panel();
+                    if let crate::pinyin::Input::Commit(text) = result {
+                        for ch in text.chars() {
+                            for state in [KeyState::Pressed, KeyState::Released] {
+                                self.send(c, Event::Key { window: cid, key: Key::Char(ch), mods: Modifiers::NONE,
+                                    state, text: (state == KeyState::Pressed).then_some(ch) });
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         self.send(c, Event::Key { window: cid, key: ev.key, mods: ev.mods, state: ev.state, text: ev.text });
     }
 
@@ -956,12 +1003,8 @@ impl Engine {
                 }
                 true
             }
-            Key::Escape if self.launcher_active() || self.menu.open => {
-                if self.menu.open {
-                    self.close_menu();
-                } else {
-                    self.close_launcher();
-                }
+            Key::Escape if self.menu.open => {
+                self.close_menu();
                 true
             }
             _ => false,
@@ -971,6 +1014,7 @@ impl Engine {
     fn launcher_key(&mut self, ev: &KeyEvent) {
         if self.launcher.classic { self.launcher.hover = None; }
         match ev.key {
+            Key::Escape if self.launcher.category.is_some() => self.browse_category(None),
             Key::Escape => self.close_launcher(),
             Key::Enter => {
                 let k = self.launcher.sel;
@@ -978,6 +1022,8 @@ impl Engine {
                     self.launch(k);
                 }
             }
+            Key::Left if self.launcher.classic && self.launcher.category.is_some() => self.browse_category(None),
+            Key::Right if self.launcher.classic && matches!(self.launcher.matches.get(self.launcher.sel), Some(LauncherEntry::Folder(_))) => self.launch(self.launcher.sel),
             Key::Left => self.launcher.nav(-1, 0),
             Key::Right | Key::Tab => self.launcher.nav(1, 0),
             Key::Up => self.launcher.nav(0, -1),
@@ -986,6 +1032,8 @@ impl Engine {
                 if self.launcher.query.pop().is_some() {
                     self.launcher.sel = 0;
                     self.launcher.filter(&self.apps);
+                } else if self.launcher.category.is_some() {
+                    self.browse_category(None);
                 }
             }
             _ => {

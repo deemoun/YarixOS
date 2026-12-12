@@ -41,7 +41,7 @@ extern crate alloc;
 mod cli;
 
 #[cfg(target_os = "none")]
-vibe_rt::entry!(cli::main);
+yarixos_rt::entry!(cli::main);
 
 /// Host builds (`cargo test -p web`) only exercise the library.
 #[cfg(not(target_os = "none"))]

@@ -20,7 +20,7 @@
 //!   erased, and the closure's frames are inside the scrubbed region.
 //! * AEAD keys keyed **in place** — `Aes128Gcm`/`Aes256Gcm`/`ChaCha20Poly1305::unkeyed()` (and
 //!   `ChaCha20Poly1305OpenSsh::unkeyed()`) put where the key will live (e.g. a boxed
-//!   `SealingKey`/`OpeningKey`, a boxed slot of vibe-ssh's transport), then keyed there with
+//!   `SealingKey`/`OpeningKey`, a boxed slot of yarixos-ssh's transport), then keyed there with
 //!   `set_key` — exist in that one place: AES round keys and GCM's `H` are written straight
 //!   into it, the expansion's temporaries are erased and its dead stack scrubbed, GHASH keeps
 //!   `H` only in the key (each message has its own erased accumulator). `tests/stack_residue.rs`
@@ -41,7 +41,7 @@
 //! * Stack residue of the other operations (HMAC, HKDF, Poly1305 and ChaCha20 used directly,
 //!   AES used directly, the CSPRNG): they erase their own states and buffers (counter blocks,
 //!   keystream, the bitsliced state, `Y`), but compiler spills in their frames are not
-//!   scrubbed; callers that need it scrub after them (vibe-tls does after deriving record
+//!   scrubbed; callers that need it scrub after them (yarixos-tls does after deriving record
 //!   keys).
 //! * Callee-saved registers and stack beyond `STACK_SCRUB_BYTES` (a computation deeper than
 //!   that fails the `stack_depth` unit test); memory the OS copied (swap, core dumps — vibeOS
@@ -101,7 +101,7 @@ where
 /// computation here (Ed25519 signing) uses about 4.4 KB in the dev profile and 4 KB in release
 /// (aarch64, measured by the `stack_depth` unit test, which fails if one ever needs more than
 /// two thirds of this; `t_crypto` measures the target too). A thread that signs therefore needs
-/// about 13 KB of stack, within `vibe_rt`'s 16 KiB minimum.
+/// about 13 KB of stack, within `yarixos_rt`'s 16 KiB minimum.
 pub const STACK_SCRUB_BYTES: usize = 8 * 1024;
 
 /// Overwrites [`STACK_SCRUB_BYTES`] of the stack below the caller's frame with zeros: the

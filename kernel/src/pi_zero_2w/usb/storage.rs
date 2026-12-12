@@ -8,7 +8,7 @@ use crate::{
     sync::Mutex,
 };
 use alloc::{format, sync::Arc};
-use vibe_abi::{
+use yarixos_abi::{
     DirEntry,
     fs::{KIND_DIR, KIND_FILE},
 };
@@ -266,7 +266,7 @@ impl FileSystem for Mount {
     fn root(&self) -> Arc<dyn Node> {
         Arc::new(self.0.snapshot())
     }
-    fn statfs(&self) -> KResult<vibe_abi::StatFs> {
+    fn statfs(&self) -> KResult<yarixos_abi::StatFs> {
         let v = self.0.snapshot();
         let label = if v.0.blocks == 0 {
             "No media"
@@ -275,10 +275,10 @@ impl FileSystem for Mount {
         } else {
             "USB storage"
         };
-        let mut s = vibe_abi::StatFs {
+        let mut s = yarixos_abi::StatFs {
             block_size: v.0.block_size as u32,
             total_blocks: v.0.blocks,
-            flags: vibe_abi::fs::FLAG_READ_ONLY,
+            flags: yarixos_abi::fs::FLAG_READ_ONLY,
             ..Default::default()
         };
         s.name[..label.len()].copy_from_slice(label.as_bytes());

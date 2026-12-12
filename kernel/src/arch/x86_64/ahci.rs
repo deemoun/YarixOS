@@ -6,7 +6,7 @@ use core::{
     cell::Cell,
     sync::atomic::{AtomicUsize, Ordering, fence},
 };
-use vibe_fs::{BlockDevice, Error, Result};
+use yarix_fs::{BlockDevice, Error, Result};
 const BASE: usize = 0xffff_c000_0000_0000;
 static HBA: Once<(Function, usize, u8)> = Once::new();
 static PORT: AtomicUsize = AtomicUsize::new(0);

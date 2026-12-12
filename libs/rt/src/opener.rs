@@ -16,7 +16,9 @@ enum Handler {
     Calculator,
     Player,
     Dos,
+    Installer,
     Apk,
+    Archive,
     Unavailable(Error),
 }
 
@@ -42,7 +44,9 @@ impl Decision {
             Handler::Player => "Player (libmpv)",
             Handler::Linux => "Linux Shell (linuxrun)",
             Handler::Dos => "DOSBox Pure",
+            Handler::Installer => "Application Installer",
             Handler::Apk => "APK Inspector",
+            Handler::Archive => "Archive Viewer",
             Handler::Unavailable(_) => "none",
         };
         format!(
@@ -57,9 +61,11 @@ impl Decision {
     pub fn open(self) -> Result<Process> {
         let path = self.target.as_str();
         match self.handler {
+            Handler::Archive => Command::new("/bin/archive").arg(path).spawn(),
             Handler::Web => Command::new("/bin/browser").arg(path).spawn(),
             Handler::Desktop(k) => k.open(path),
             Handler::Dos => launch::open_with("com.yarixos.dosbox", path),
+            Handler::Installer => Command::new("/bin/terminal").args(["/bin/appctl", "prompt", path]).spawn(),
             Handler::Apk => Command::new("/bin/apk")
                 .args(["inspect", "--gui", "--", path])
                 .spawn(),
@@ -149,7 +155,7 @@ fn executable_entry(file: &fs::File, head: &[u8], size: u64) -> Result<bool> {
 }
 
 fn apk(file: &fs::File, size: u64) -> Result<bool> {
-    use vibe_archive::zip;
+    use yarixos_archive::zip;
     let mut tail = vec![0; size.min(zip::TAIL as u64) as usize];
     bytes_at(file, size - tail.len() as u64, &mut tail)?;
     let mut d = zip::find_directory(&tail, size).map_err(|_| Error::INVALID)?;
@@ -244,7 +250,11 @@ pub fn recognize(input: &str) -> Result<Decision> {
             && core::str::from_utf8(head)
                 .err()
                 .is_none_or(|e| e.error_len().is_none() && meta.size > head.len() as u64);
-        if head.starts_with(b"\x7fELF") {
+        let mut descriptor = [0; 7];
+        if meta.size >= 17 * 2048 && bytes_at(&file, 16 * 2048, &mut descriptor).is_ok()
+            && &descriptor[1..] == b"CD001\x01" && descriptor[0] <= 3 {
+            ("ISO 9660 disc image", Handler::Archive, "ISO 9660 volume descriptor")
+        } else if head.starts_with(b"\x7fELF") {
             if head.len() < 64
                 || head[4..7] != [2, 1, 1]
                 || !matches!(u16::from_le_bytes([head[16], head[17]]), 2 | 3)
@@ -302,6 +312,8 @@ pub fn recognize(input: &str) -> Result<Decision> {
                     (format, Handler::Linux, "Linux ABI assumed for external ELF")
                 }
             }
+        } else if head.starts_with(b"!<arch>\ndebian-binary") {
+            ("Debian package", Handler::Installer, "Debian ar header")
         } else if is_mp4(head, meta.size) {
             if fs::metadata("/bin/player").is_ok_and(|m| m.is_file()) {
                 ("MP4 media", Handler::Player, "ISO media file-type box")
@@ -312,7 +324,7 @@ pub fn recognize(input: &str) -> Result<Decision> {
                     "Player is unavailable in this image",
                 )
             }
-        } else if head.starts_with(b"PK\x03\x04") {
+        } else if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
             if apk(&file, meta.size)? {
                 (
                     "Android APK",
@@ -322,8 +334,8 @@ pub fn recognize(input: &str) -> Result<Decision> {
             } else {
                 (
                     "ZIP archive",
-                    unavailable,
-                    "no Android manifest or archive association",
+                    Handler::Archive,
+                    "ZIP central directory",
                 )
             }
         } else if head.starts_with(b"MZ") && head.len() >= 28 {

@@ -22,8 +22,8 @@ mod paths;
 mod terminal;
 use alloc::{ffi::CString, sync::Arc, vec::Vec};
 use core::ffi::c_char;
-use vibe_abi::{fs, limits, obj};
-use vibe_rt::{Error, env, handle::Handle, io::Stream, process, sync::Mutex, sys};
+use yarixos_abi::{fs, limits, obj};
+use yarixos_rt::{Error, env, handle::Handle, io::Stream, process, sync::Mutex, sys};
 
 const MAX_FDS: usize = 128;
 struct Description {
@@ -80,7 +80,7 @@ fn errno(e: Error) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn __yarix_errno() -> *mut i32 {
     #[cfg(target_arch="x86_64")]
-    let ptr=vibe_rt::sys::syscall(vibe_abi::sys::THREAD_LOCAL_PTR,[0;6]) as *mut i32;
+    let ptr=yarixos_rt::sys::syscall(yarixos_abi::sys::THREAD_LOCAL_PTR,[0;6]) as *mut i32;
     #[cfg(target_arch="aarch64")]
     let ptr;
     // SAFETY: the runtime installs one live errno cell per thread before entry.
@@ -195,7 +195,7 @@ extern "C" fn yarix_local_connect(name: *const u8, len: usize) -> i32 {
         if name.is_null() || !(1..=107).contains(&len) { return Err(22); }
         // SAFETY: the C caller supplies len readable bytes.
         let name = unsafe { core::slice::from_raw_parts(name,len) };
-        let stream = vibe_rt::channel::Channel::connect_local(name).map_err(errno)?;
+        let stream = yarixos_rt::channel::Channel::connect_local(name).map_err(errno)?;
         let file = description(stream.into_handle(),true,true)?;
         let mut table=TABLE.lock();
         let fd=vacant(&table[..])?;
@@ -330,9 +330,56 @@ extern "C" fn yarix_exit(code:i32)->! { process::exit(code as i64) }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yarix_debug_write(bytes: *const u8, len: usize) {
-    if bytes.is_null() || len == 0 || len > vibe_abi::limits::DEBUG_WRITE_MAX {
+    if bytes.is_null() || len == 0 || len > yarixos_abi::limits::DEBUG_WRITE_MAX {
         return;
     }
     // SAFETY: the C caller provides a readable buffer of the specified length.
     let _ = sys::debug_write(unsafe { core::slice::from_raw_parts(bytes, len) });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_local_send_file(socket: i32, byte: u8, file: i32) -> i32 {
+    finish((|| {
+        let sock = get(socket)?;
+        let file = get(file)?;
+        if sock.kind != obj::CHANNEL || file.kind != obj::FILE { return Err(95) }
+        let copy = file.stream.lock().handle().duplicate(yarixos_abi::rights::SAME).map_err(errno)?;
+        sys::channel_write(sock.raw, &[byte], &[copy.raw()]).map_err(errno)?;
+        // The kernel consumed the duplicate. The sender keeps the original.
+        let _ = copy.into_raw();
+        Ok(1)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn yarix_local_receive(socket: i32, bytes: *mut u8, capacity: usize, out: *mut i32) -> i32 {
+    finish((|| {
+        let sock = get(socket)?;
+        if sock.kind != obj::CHANNEL || bytes.is_null() || out.is_null() { return Err(22) }
+        let mut buf = [0;4096];
+        let mut handles = Vec::new();
+        let n = sock.stream.lock().try_read_handles(&mut buf[..capacity.min(4096)], &mut handles).map_err(errno)?;
+        let mut fd = -1;
+        if let Some(handle) = handles.pop() {
+            let info = handle.info().map_err(errno)?;
+            if !handles.is_empty() || info.obj_type != obj::FILE { return Err(95) }
+            let file = description(handle, info.rights & yarixos_abi::rights::READ != 0, info.rights & yarixos_abi::rights::WRITE != 0)?;
+            let mut table = TABLE.lock();
+            let slot = vacant(&table[..])?;
+            table[slot] = Some(Slot{file,cloexec:true});
+            fd = slot as i32;
+        }
+        // SAFETY: the caller provides capacity writable bytes and a separate fd output.
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(),bytes,n); *out = fd; }
+        Ok(n as i64)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_file_path(fd: i32, buffer: *mut u8, capacity: usize) -> i32 {
+    finish((|| {
+        let file = get(fd)?;
+        if !file.readable { return Err(13) }
+        sys::object_info(file.raw, yarixos_abi::info::FILE_PATH, buffer, capacity).map(|v|v as i64).map_err(errno)
+    })()) as i32
 }

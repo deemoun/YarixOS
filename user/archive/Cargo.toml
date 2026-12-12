@@ -1,0 +1,17 @@
+[package]
+name = "archive"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "archive"
+test = false
+bench = false
+
+[dependencies]
+yarix-fs.workspace = true
+yarixos-archive.workspace = true
+yarixos-rt.workspace = true
+yarixos-ui.workspace = true
+yarixos-app.workspace = true
+gzip = { path = "../gzip" }

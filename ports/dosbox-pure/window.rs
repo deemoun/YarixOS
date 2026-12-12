@@ -1,11 +1,11 @@
 //! Guest compositor frontend. The UI owns the window and consumes the newest frame.
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
-use vibe_app::{Connection, Event, WindowOptions};
-use vibe_gfx::{Color, Filter, Rect, Region, View};
-use vibe_proto::{Button, Key, KeyState};
-use vibe_rt::{Result, channel::Channel, handle::wait_item, abi::signals, sync::Mutex, thread};
-use vibe_ui::Icon;
+use yarixos_app::{Connection, Event, WindowOptions};
+use yarixos_gfx::{Color, Filter, Rect, Region, View};
+use yarixos_proto::{Button, Key, KeyState};
+use yarixos_rt::{Result, channel::Channel, handle::wait_item, abi::signals, sync::Mutex, thread};
+use yarixos_ui::Icon;
 
 #[derive(Default)]
 struct Frame {

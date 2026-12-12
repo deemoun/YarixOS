@@ -27,7 +27,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use vibe_proto::{Resolution, Setting, Settings, MAX_MODE_SIDE, SCALES, TZ_MAX_MINUTES, TZ_MIN_MINUTES};
+use yarixos_proto::{Resolution, Setting, Settings, MAX_MODE_SIDE, SCALES, TZ_MAX_MINUTES, TZ_MIN_MINUTES};
 
 use crate::keymap::Layout;
 
@@ -294,6 +294,8 @@ pub fn entry(s: &Setting) -> (&'static str, String) {
     match s {
         Setting::Classic => (KEY_THEME, String::from("classic")),
         Setting::Dark(d) => (KEY_THEME, String::from(if *d { "dark" } else { "light" })),
+        Setting::Layouts(v) => ("layouts", v.to_string()),
+        Setting::Shortcut(v) => ("layout_shortcut", v.to_string()),
         Setting::Layout(l) => (KEY_KEYBOARD, l.to_ascii_lowercase()),
         Setting::TzMinutes(m) => (KEY_TIMEZONE, format_offset(*m)),
         Setting::ReduceMotion(v) => (KEY_REDUCE_MOTION, b(*v)),
@@ -314,6 +316,11 @@ pub fn store(p: &mut Prefs, s: &Setting) {
 /// the setting unchanged.
 pub fn apply_file(p: &Prefs, s: &mut Settings, warnings: &mut Vec<String>) {
     let mut bad = |k: &str, v: &str| warnings.push(format!("bad value '{}' for '{}'", v, k));
+    for (key, slot, range) in [("layouts", &mut s.layouts, 1..=((1 << Layout::ALL.len()) - 1)), ("layout_shortcut", &mut s.shortcut, 0..=2)] {
+        if let Some(v) = p.get(key) {
+            if let Some(n) = v.parse::<u8>().ok().filter(|n| range.contains(n)) { *slot = n; } else { bad(key, v); }
+        }
+    }
     if let Some(v) = p.get(KEY_THEME) {
         match v.to_ascii_lowercase().as_str() {
             "classic" => s.apply(&Setting::Classic),
@@ -360,7 +367,7 @@ pub fn apply_file(p: &Prefs, s: &mut Settings, warnings: &mut Vec<String>) {
     }
 }
 
-/// Parses a UI scale: one of [`vibe_proto::SCALES`], with an optional `%`.
+/// Parses a UI scale: one of [`yarixos_proto::SCALES`], with an optional `%`.
 pub fn parse_scale(v: &str) -> Option<u16> {
     let v = v.trim();
     let v = v.strip_suffix('%').unwrap_or(v).trim_end();
@@ -369,7 +376,7 @@ pub fn parse_scale(v: &str) -> Option<u16> {
 }
 
 /// Parses a screen mode `WIDTHxHEIGHT` within the protocol's limits (at least 320x240, at
-/// most [`vibe_proto::MAX_MODE_SIDE`] a side).
+/// most [`yarixos_proto::MAX_MODE_SIDE`] a side).
 pub fn parse_resolution(v: &str) -> Option<Resolution> {
     Resolution::parse(v).filter(|r| r.width >= 320 && r.height >= 240 && r.width <= MAX_MODE_SIDE && r.height <= MAX_MODE_SIDE)
 }

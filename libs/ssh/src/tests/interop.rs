@@ -2,7 +2,7 @@
 //! listener on 127.0.0.1, with a small fake "program" per channel. Ignored by default:
 //!
 //! ```sh
-//! cargo test -p vibe-ssh --release -- --ignored --nocapture
+//! cargo test -p yarixos-ssh --release -- --ignored --nocapture
 //! ```
 //!
 //! Hermetic: throw-away keys and known_hosts under `target/ssh-interop/`; every `ssh` runs

@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Disk Partitioner</title><h1>Disk Partitioner</h1>
+<p>Current storage shows the disks reported by guest drivers, recognized GPT or primary MBR entries, and mounted filesystems with available space. A whole-disk filesystem can appear under Mounted volumes even when the disk has no partition table. Refresh reloads the guest inventory.</p>
+<p>Open Disk image planner to create or inspect an image file. Add partitions to the layout, select an unused image path and choose Create GPT image. Sizes are in MiB. The resulting image includes a protective MBR and two verified GPT copies. Inspect GPT reads an existing image without changing it.</p>
+<p>yarix-fs, FAT32, exFAT, ext2 and ext3 create empty filesystems. For Btrfs, provide an existing, single-device raw Btrfs volume of the selected size or leave the source blank to reserve unformatted space. Imported volumes keep their filesystem identity. Source images for FAT32, exFAT and ext2/3 are also supported.</p>
+<p>For a backup, open Disk Partitioner from the desktop menu, select a disk in Current storage and open Backup. You can also browse to a disk image. Full disk copies every byte, including unallocated space. MBR copies the first 512 bytes, including the partition entries and boot signature. EFI copies the entire EFI System Partition from a 512-byte-sector GPT or primary MBR (type EF) disk. The destination must be a new file. Use another writable volume for a full backup of a physical disk and keep its contents idle while copying.</p>
+<p>Mount support: yarix-fs provides the writable data volume. The removable-media FAT driver reads FAT16/32 on supported devices. exFAT, ext2, ext3 and Btrfs do not have guest mount drivers. There is no general user mount/unmount command.</p>
+<pre>partitioner --backup full /data/home/source.img /data/home/copy.img
+partitioner --backup mbr /data/home/source.img /data/home/mbr.bin
+partitioner --backup efi /data/home/source.img /data/home/esp.img
+partitioner --storage
+partitioner --create /data/home/test.img ext2:8 FAT32:36
+partitioner --inspect /data/home/test.img</pre>

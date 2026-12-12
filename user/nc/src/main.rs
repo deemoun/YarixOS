@@ -15,15 +15,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_rt::abi::signals;
-use vibe_rt::cli::Io;
-use vibe_rt::handle::{wait_item, wait_many};
-use vibe_rt::io::Stream;
-use vibe_rt::net::{self, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::{AsHandle, Error, process};
+use yarixos_rt::abi::signals;
+use yarixos_rt::cli::Io;
+use yarixos_rt::handle::{wait_item, wait_many};
+use yarixos_rt::io::Stream;
+use yarixos_rt::net::{self, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::{AsHandle, Error, process};
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 const USAGE: &str =
     "usage: nc [-6] [-u] [-v] [-w SECS] HOST PORT\n       nc -l [-6] [-u] [-v] PORT\n";
@@ -229,7 +229,7 @@ fn main() -> i32 {
 fn run(io: &mut Io, mut sock: Sock) -> i32 {
     let mut input: Option<Stream> = io.input.take();
     let cooked = input.as_ref().is_some_and(|s| {
-        vibe_rt::handle::object_info::<u32>(s.handle().raw(), vibe_rt::abi::info::IS_TERMINAL)
+        yarixos_rt::handle::object_info::<u32>(s.handle().raw(), yarixos_rt::abi::info::IS_TERMINAL)
             .is_ok_and(|mark| mark != 0)
     });
     let mut lin = LineIn {

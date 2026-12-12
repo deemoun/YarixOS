@@ -85,10 +85,10 @@ impl Firmware {
             _ => Input::Timer,
         })
     }
-    pub fn present(&self, source: &[u32], damage: &[vibe_gfx::Rect]) {
+    pub fn present(&self, source: &[u32], damage: &[yarixos_gfx::Rect]) {
         assert_eq!(source.len(), 1024 * 768);
         for rect in damage {
-            let r = rect.intersect(&vibe_gfx::Rect::new(0, 0, 1024, 768));
+            let r = rect.intersect(&yarixos_gfx::Rect::new(0, 0, 1024, 768));
             if r.w <= 0 {
                 continue;
             }

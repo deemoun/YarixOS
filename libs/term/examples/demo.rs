@@ -1,14 +1,14 @@
 //! Renders terminal scenes from handwritten byte streams to PNGs in `target/term-demo/`.
 //!
-//! `cargo run -p vibe-term --example demo --release`
+//! `cargo run -p yarixos-term --example demo --release`
 
 #[path = "common/png.rs"]
 mod png;
 
 use std::fmt::Write as _;
 
-use vibe_gfx::{BlitMode, Color, GlyphCache, Point, Rect, Surface};
-use vibe_term::{Config, Key, Mods, Scheme, SelectionKind, Terminal};
+use yarixos_gfx::{BlitMode, Color, GlyphCache, Point, Rect, Surface};
+use yarixos_term::{Config, Key, Mods, Scheme, SelectionKind, Terminal};
 
 const OUT: &str = "target/term-demo";
 
@@ -84,7 +84,7 @@ fn shell_session() -> String {
     s += &prompt("~/projects/vibeOS");
     s += "cargo build\r\n";
     s +=
-        "\x1b[1;32m   Compiling\x1b[0m vibe-term v0.1.0 (/Users/df0/projects/vibeOS/libs/term)\r\n";
+        "\x1b[1;32m   Compiling\x1b[0m yarixos-term v0.1.0 (/Users/df0/projects/vibeOS/libs/term)\r\n";
     s += "\x1b[1;31merror[E0382]\x1b[0m\x1b[1m: borrow of moved value: `buf`\x1b[0m\r\n";
     s += "\x1b[1;34m  --> \x1b[0msrc/main.rs:14:20\r\n";
     s += "\x1b[1;34m   |\x1b[0m\r\n";
@@ -297,7 +297,7 @@ fn htop() -> String {
             0.4,
             "/usr/lib/vibeos/compositor --vsync",
         ),
-        (232, "df0", "R", 48.6, 2.3, "vibe-term --scheme lagoon-dark"),
+        (232, "df0", "R", 48.6, 2.3, "yarixos-term --scheme lagoon-dark"),
         (240, "df0", "S", 1.4, 0.8, "/bin/sh -l"),
         (
             377,
@@ -305,7 +305,7 @@ fn htop() -> String {
             "R",
             91.0,
             12.2,
-            "cargo build --release -p vibe-kernel",
+            "cargo build --release -p yarixos-kernel",
         ),
         (
             378,
@@ -313,7 +313,7 @@ fn htop() -> String {
             "S",
             0.3,
             0.2,
-            "rustc --crate-name vibe_gfx --edition=2024",
+            "rustc --crate-name yarixos_gfx --edition=2024",
         ),
         (401, "df0", "S", 0.0, 0.1, "less AGENTS.md"),
         (402, "df0", "S", 0.7, 0.3, "vim libs/term/src/render.rs"),
@@ -391,7 +391,7 @@ fn vim() -> String {
         ("\x1b[35m", "use \x1b[0malloc::vec::Vec;"),
         (
             "\x1b[35m",
-            "use \x1b[0mvibe_gfx::{Canvas, Color, Rect, Region};",
+            "use \x1b[0myarixos_gfx::{Canvas, Color, Rect, Region};",
         ),
         ("", ""),
         ("\x1b[38;5;244m", "/// What one cell shows."),
@@ -631,6 +631,6 @@ fn main() {
     let mut big = Surface::new(crop.w * 3, crop.h * 3);
     let dst = big.bounds();
     big.canvas()
-        .blit_scaled(&s.view(), crop, dst, vibe_gfx::Filter::Nearest);
+        .blit_scaled(&s.view(), crop, dst, yarixos_gfx::Filter::Nearest);
     write("detail-3x", &big);
 }

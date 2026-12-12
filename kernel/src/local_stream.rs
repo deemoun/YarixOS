@@ -56,7 +56,7 @@ pub fn message_span(
     let mut h = [0u8; 56];
     read(header, &mut h)?;
     let word = |i| usize::from_ne_bytes(h[i..i + 8].try_into().unwrap());
-    if send && (word(40) != 0 || word(0) != 0) {
+    if send && word(0) != 0 {
         return Err(-95);
     }
     if !send {
@@ -75,4 +75,68 @@ pub fn message_span(
         }
     }
     Ok((0, 0))
+}
+
+/// Linux LP64 ancillary data. The guest session bus allows one file per message.
+/// Keep the descriptor attached to the first byte even across short reads.
+pub struct Control {
+    header: usize,
+    ptr: usize,
+    space: usize,
+    pub file: Option<u32>,
+}
+
+impl Control {
+    pub fn parse(
+        header: usize,
+        send: bool,
+        mut read: impl FnMut(usize, &mut [u8]) -> Result<(), i64>,
+    ) -> Result<Self, i64> {
+        let mut words = [0; 16];
+        read(header.checked_add(32).ok_or(-14)?, &mut words)?;
+        let ptr = usize::from_ne_bytes(words[..8].try_into().unwrap());
+        let space = usize::from_ne_bytes(words[8..].try_into().unwrap());
+        let mut file = None;
+        if send && space != 0 {
+            if !(20..=24).contains(&space) {
+                return Err(-22);
+            }
+            let mut bytes = [0; 20];
+            read(ptr, &mut bytes)?;
+            if bytes[..8] != 20usize.to_ne_bytes()
+                || bytes[8..12] != 1u32.to_ne_bytes()
+                || bytes[12..16] != 1u32.to_ne_bytes()
+            {
+                return Err(-22);
+            }
+            file = Some(u32::from_ne_bytes(bytes[16..].try_into().unwrap()));
+        }
+        Ok(Self {
+            header,
+            ptr,
+            space,
+            file,
+        })
+    }
+    pub fn fits(&self) -> bool {
+        self.ptr != 0 && self.space >= 20
+    }
+    pub fn deliver(
+        &self,
+        file: Option<u32>,
+        mut write: impl FnMut(usize, &[u8]) -> Result<(), i64>,
+    ) -> Result<(), i64> {
+        if let Some(fd) = file {
+            let mut bytes = [0; 24];
+            bytes[..8].copy_from_slice(&20usize.to_ne_bytes());
+            bytes[8..12].copy_from_slice(&1u32.to_ne_bytes());
+            bytes[12..16].copy_from_slice(&1u32.to_ne_bytes());
+            bytes[16..20].copy_from_slice(&fd.to_ne_bytes());
+            let n = self.space.min(24);
+            write(self.ptr, &bytes[..n])?;
+            write(self.header.checked_add(40).ok_or(-14)?, &n.to_ne_bytes())
+        } else {
+            write(self.header.checked_add(48).ok_or(-14)?, &8u32.to_ne_bytes())
+        }
+    }
 }

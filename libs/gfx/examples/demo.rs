@@ -1,6 +1,6 @@
 //! Renders a mock vibeOS desktop frame (1280×800) to a PNG.
 //!
-//! `cargo run -p vibe-gfx --example demo --release -- out.png [crops-dir]`
+//! `cargo run -p yarixos-gfx --example demo --release -- out.png [crops-dir]`
 //!
 //! With `crops-dir`, 3× nearest-neighbour zooms of text areas are written there too, for
 //! close inspection of glyph quality.
@@ -10,7 +10,7 @@ mod icons;
 #[path = "common/png.rs"]
 mod png;
 
-use vibe_gfx::*;
+use yarixos_gfx::*;
 
 const W: i32 = 1280;
 const H: i32 = 800;
@@ -267,10 +267,10 @@ fn terminal_window(ctx: &mut Ctx<'_>) -> Surface<'static> {
         x += ctx.text(t, mono, 13.0, x as i32, y, "$ ", fg);
         ctx.text(t, mono, 13.0, x as i32, y, cmd, fg);
     };
-    prompt(ctx, &mut t, y, "cargo test -p vibe-gfx");
+    prompt(ctx, &mut t, y, "cargo test -p yarixos-gfx");
     y += lh;
     let lines: &[(&str, Color)] = &[
-        ("   Compiling vibe-gfx v0.1.0 (libs/gfx)", fg),
+        ("   Compiling yarixos-gfx v0.1.0 (libs/gfx)", fg),
         ("    Finished `test` profile [optimized] in 2.31s", fg),
         ("running 42 tests", fg),
         ("test font::parse_all_fonts ... ok", green),

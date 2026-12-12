@@ -1,0 +1,12 @@
+[package]
+name = "chmod"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "chmod"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

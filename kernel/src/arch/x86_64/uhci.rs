@@ -207,7 +207,7 @@ impl Bus {
                     pipes[(d[2] >> 7) as usize] = (d[2], len);
                     if pipes.iter().all(|p| p.1 != 0) {
                         self.control(addr, [0, 9, b[5], 0, 0, 0, 0, 0], &mut [])?;
-                        if super::removable::attach(*self, addr, pipes) {
+                        if !crate::platform::try_mode() && super::removable::attach(*self, addr, pipes) {
                             return Some((0, 0, false, false));
                         }
                         return None;

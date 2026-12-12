@@ -20,8 +20,8 @@ extern crate std;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_fdt::DtbError;
-use vibe_fdt::tree::{Tree, reg};
+use yarixos_fdt::DtbError;
+use yarixos_fdt::tree::{Tree, reg};
 
 #[cfg(test)]
 mod tests;

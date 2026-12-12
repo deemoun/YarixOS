@@ -17,6 +17,7 @@ pub struct Bundle {
     root: String,
     settings: String,
     terminal: bool,
+    linux: bool,
     pub open_functions: bool,
 }
 
@@ -38,7 +39,7 @@ impl Bundle {
         }
         let mut bytes = alloc::vec![0; len as usize];
         file.read_exact(&mut bytes)?;
-        let json = vibe_json::parse(&bytes).map_err(|_| Error::INVALID)?;
+        let json = yarixos_json::parse(&bytes).map_err(|_| Error::INVALID)?;
         let get = |key| {
             json.get(key)
                 .and_then(|v| v.as_str())
@@ -55,7 +56,7 @@ impl Bundle {
         }
         let terminal = match get("kind")? {
             "gui" => false,
-            "terminal" => true,
+            "terminal" | "linux" => true,
             _ => return Err(Error::INVALID),
         };
         let settings = if fs::metadata(root)?.read_only() {
@@ -77,6 +78,7 @@ impl Bundle {
             root: root.into(),
             settings,
             terminal,
+            linux: get("kind")? == "linux",
         })
     }
 
@@ -85,11 +87,48 @@ impl Bundle {
     }
 
     pub fn launch(&self) -> Result<Process> {
+        if self.linux {
+            let (mode, args) = self.launch_options();
+            match mode.as_str() {
+                "interactive" => return self.launch_with_args(args.lines()),
+                "file" => return Command::new("/bin/appctl").args(["pick-file", &self.root]).spawn(),
+                _ => return Command::new("/bin/appctl").args(["launch-options", &self.root]).spawn(),
+            }
+        }
         self.command().spawn()
     }
 
+    /// A missing preference opens the configuration window on first desktop launch.
+    pub fn launch_options(&self) -> (String, String) {
+        let data = fs::read_to_string(&fs::path::join(&self.settings, "linux-launch")).unwrap_or_default();
+        let (mode, args) = data.split_once('\n').unwrap_or(("", ""));
+        (mode.into(), args.into())
+    }
+
+    pub fn save_launch_options(&self, mode: &str, args: &str) -> Result<()> {
+        if !self.linux || !matches!(mode, "interactive" | "file" | "arguments") || args.len() > 4096 || args.contains('\0') {
+            return Err(Error::INVALID);
+        }
+        fs::write_atomic(&fs::path::join(&self.settings, "linux-launch"), format!("{mode}\n{args}"))
+    }
+
+    pub fn open_document(&self, path: &str) -> Result<Process> {
+        let (_, args) = self.launch_options();
+        self.launch_with_args(args.lines().chain(core::iter::once(path)))
+    }
+
+    /// Launch with arguments following the manifest entry point.
+    pub fn launch_with_args<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<Process> {
+        self.command().args(args).spawn()
+    }
+
     pub(crate) fn command(&self) -> Command<'_> {
-        let command = if self.terminal {
+        let command = if self.linux {
+            Command::new("/bin/terminal")
+                .args(["--hold", "/bin/linuxrun", "/linux/bin/env"])
+                .arg(&format!("LD_LIBRARY_PATH={}/lib:/linux/lib", self.root))
+                .arg(&self.entry)
+        } else if self.terminal {
             Command::new("/bin/terminal").arg(&self.entry)
         } else {
             Command::new(&self.entry)

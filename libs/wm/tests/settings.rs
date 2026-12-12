@@ -17,9 +17,9 @@ mod settings_app;
 mod sim;
 
 use raw::Raw;
-use vibe_proto::{ErrorCode, Event, Key, Request, Setting, Settings};
-use vibe_wm::keymap::evdev::*;
-use vibe_wm::*;
+use yarixos_proto::{ErrorCode, Event, Key, Request, Setting, Settings};
+use yarixos_wm::keymap::evdev::*;
+use yarixos_wm::*;
 
 fn settings_events(evs: &[Event]) -> Vec<Settings> {
     evs.iter()
@@ -78,7 +78,7 @@ fn get_subscribes_and_set_applies_validates_and_broadcasts() {
         },
     );
     assert_eq!(r.eng.layout(), Layout::Fr);
-    assert_eq!(changed(&mut r), vec![Setting::Layout("fr".into())]);
+    assert_eq!(changed(&mut r), vec![Setting::Layouts(7), Setting::Layout("fr".into())]);
     assert_eq!(
         settings_events(&r.take(sub))
             .last()
@@ -137,9 +137,10 @@ fn get_subscribes_and_set_applies_validates_and_broadcasts() {
             reduce_motion: true,
             clock_24h: false,
             scale: 100,
-            resolution: vibe_proto::Resolution::new(1280, 800),
-            boot_resolution: vibe_proto::Resolution::new(1280, 800),
+            resolution: yarixos_proto::Resolution::new(1280, 800),
+            boot_resolution: yarixos_proto::Resolution::new(1280, 800),
             fixed_resolution: false,
+            layouts: 7, shortcut: 0,
         }
     );
 
@@ -212,7 +213,7 @@ fn shell_switches_are_user_changes() {
         changed(&mut r),
         vec![
             Setting::Dark(true),
-            Setting::Layout("fr".into()),
+            Setting::Layout("ru".into()),
             Setting::ReduceMotion(true)
         ]
     );

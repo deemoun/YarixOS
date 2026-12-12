@@ -1,6 +1,6 @@
 //! Host simulator: plays the compositor glue *and* the client processes, in memory.
 //!
-//! Clients are real vibe-ui apps (or a hand-drawn terminal) that speak **encoded** vibe-proto
+//! Clients are real yarixos-ui apps (or a hand-drawn terminal) that speak **encoded** yarixos-proto
 //! messages through byte queues; their "shared memory" buffers are plain vectors the engine
 //! reads through [`ClientMemory`]. The client side (`Client::handle`, `to_ui_event`) is the
 //! reference for the real client glue.
@@ -10,17 +10,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
-use vibe_gfx::{BlitMode, Canvas, Color, Surface, TextStyle};
-use vibe_proto::{Damage, Event as PEvent, Key as PKey, KeyState, Modifiers as PMods, Request, WindowFlags, WindowKind};
-use vibe_ui::{App, Event as UEvent, Icon, Key as UKey, Modifiers as UMods, MouseButton, Request as UReq, Size, Theme, Ui};
-use vibe_wm::keymap::evdev::*;
-use vibe_wm::*;
+use yarixos_gfx::{BlitMode, Canvas, Color, Surface, TextStyle};
+use yarixos_proto::{Damage, Event as PEvent, Key as PKey, KeyState, Modifiers as PMods, Request, WindowFlags, WindowKind};
+use yarixos_ui::{App, Event as UEvent, Icon, Key as UKey, Modifiers as UMods, MouseButton, Request as UReq, Size, Theme, Ui};
+use yarixos_wm::keymap::evdev::*;
+use yarixos_wm::*;
 
 #[path = "png.rs"]
 mod png;
 
 // ---------------------------------------------------------------------------------------------
-// Client-side glue: compositor events → vibe-ui events
+// Client-side glue: compositor events → yarixos-ui events
 
 pub fn ui_key(k: PKey) -> Option<UKey> {
     Some(match k {
@@ -53,18 +53,18 @@ pub fn ui_mods(m: PMods) -> UMods {
     }
 }
 
-fn ui_button(b: vibe_proto::Button) -> Option<MouseButton> {
+fn ui_button(b: yarixos_proto::Button) -> Option<MouseButton> {
     match b {
-        vibe_proto::Button::Left => Some(MouseButton::Left),
-        vibe_proto::Button::Right => Some(MouseButton::Right),
-        vibe_proto::Button::Middle => Some(MouseButton::Middle),
+        yarixos_proto::Button::Left => Some(MouseButton::Left),
+        yarixos_proto::Button::Right => Some(MouseButton::Right),
+        yarixos_proto::Button::Middle => Some(MouseButton::Middle),
         _ => None,
     }
 }
 
-/// Maps one compositor event to vibe-ui events (a key press may give `KeyDown` + `Text`).
+/// Maps one compositor event to yarixos-ui events (a key press may give `KeyDown` + `Text`).
 pub fn to_ui_events(ev: &PEvent, out: &mut Vec<UEvent>) {
-    use vibe_gfx::Point;
+    use yarixos_gfx::Point;
     match *ev {
         PEvent::PointerEnter { x, y, .. } => out.push(UEvent::PointerEnter(Point::new(x, y))),
         PEvent::PointerLeave { .. } => out.push(UEvent::PointerLeave),
@@ -110,7 +110,7 @@ pub trait ClientApp {
     fn resize(&mut self, w: i32, h: i32, now: u64);
     fn event(&mut self, ev: UEvent, now: u64);
     fn needs_paint(&self) -> bool;
-    fn paint(&mut self, c: &mut Canvas<'_>) -> vibe_gfx::Region;
+    fn paint(&mut self, c: &mut Canvas<'_>) -> yarixos_gfx::Region;
     fn deadline(&self) -> Option<u64>;
     fn requests(&mut self) -> Vec<UReq>;
     fn set_dark(&mut self, dark: bool);
@@ -123,7 +123,7 @@ pub trait ClientApp {
 pub struct Painter {
     size: (i32, i32),
     full: bool,
-    todo: Vec<(vibe_gfx::Rect, u32)>,
+    todo: Vec<(yarixos_gfx::Rect, u32)>,
     color: u32,
 }
 
@@ -152,17 +152,17 @@ impl ClientApp for Painter {
     }
     fn event(&mut self, ev: UEvent, _now: u64) {
         if let UEvent::PointerDown { pos, .. } = ev {
-            self.todo.push((vibe_gfx::Rect::new(pos.x - 4, pos.y - 4, 9, 9), 0xFF20_2020));
+            self.todo.push((yarixos_gfx::Rect::new(pos.x - 4, pos.y - 4, 9, 9), 0xFF20_2020));
         }
     }
     fn needs_paint(&self) -> bool {
         self.full || !self.todo.is_empty()
     }
-    fn paint(&mut self, c: &mut Canvas<'_>) -> vibe_gfx::Region {
-        let mut d = vibe_gfx::Region::new();
+    fn paint(&mut self, c: &mut Canvas<'_>) -> yarixos_gfx::Region {
+        let mut d = yarixos_gfx::Region::new();
         if self.full {
             c.clear(Color(self.color | 0xFF00_0000));
-            d.add(vibe_gfx::Rect::new(0, 0, self.size.0, self.size.1));
+            d.add(yarixos_gfx::Rect::new(0, 0, self.size.0, self.size.1));
             self.full = false;
         }
         for (r, col) in self.todo.drain(..) {
@@ -190,7 +190,7 @@ impl ClientApp for Painter {
         for _ in 0..1 + rnd() % 4 {
             let (w, h) = (self.size.0.max(1), self.size.1.max(1));
             // Rects may stick out of the buffer: commits must clip them.
-            let r = vibe_gfx::Rect::new(rnd() as i32 % (w + 40) - 20, rnd() as i32 % (h + 40) - 20, 1 + (rnd() % 200) as i32, 1 + (rnd() % 80) as i32);
+            let r = yarixos_gfx::Rect::new(rnd() as i32 % (w + 40) - 20, rnd() as i32 % (h + 40) - 20, 1 + (rnd() % 200) as i32, 1 + (rnd() % 80) as i32);
             let a = [0xFFu32, 0x80, 0x00, 0xFF][(rnd() % 4) as usize];
             let col = Color::rgba(rnd() as u8, rnd() as u8, rnd() as u8, a as u8).0;
             self.todo.push((r, col));
@@ -198,7 +198,7 @@ impl ClientApp for Painter {
     }
 }
 
-/// Any vibe-ui app.
+/// Any yarixos-ui app.
 pub struct UiApp<A: App> {
     pub ui: Ui<A::Msg>,
     pub app: A,
@@ -246,7 +246,7 @@ impl<A: App> ClientApp for UiApp<A> {
     fn needs_paint(&self) -> bool {
         self.ui.needs_paint()
     }
-    fn paint(&mut self, c: &mut Canvas<'_>) -> vibe_gfx::Region {
+    fn paint(&mut self, c: &mut Canvas<'_>) -> yarixos_gfx::Region {
         self.ui.paint(c)
     }
     fn deadline(&self) -> Option<u64> {
@@ -336,15 +336,15 @@ impl ClientApp for Term {
     fn needs_paint(&self) -> bool {
         self.full || self.dirty_line
     }
-    fn paint(&mut self, c: &mut Canvas<'_>) -> vibe_gfx::Region {
-        let mut g = vibe_gfx::GlyphCache::new(128 * 1024);
+    fn paint(&mut self, c: &mut Canvas<'_>) -> yarixos_gfx::Region {
+        let mut g = yarixos_gfx::GlyphCache::new(128 * 1024);
         let mono = fonts().mono;
         let (w, h) = self.size;
         let lh = Term::line_h();
         let rows = ((h - 16) / lh).max(1) as usize;
         let total = self.lines.len() + 1;
         let first = total.saturating_sub(rows);
-        let mut damage = vibe_gfx::Region::new();
+        let mut damage = yarixos_gfx::Region::new();
         let bg = Color::hex(0x0F1517);
         let prompt_row = (total - 1 - first) as i32;
         if self.full {
@@ -359,24 +359,24 @@ impl ClientApp for Term {
                 if *kind == 1
                     && let Some((p, rest)) = s.split_once('$') {
                         let st = TextStyle::new(mono, 13.0, col);
-                        let x = vibe_gfx::draw_text(c, &mut g, &st, vibe_gfx::Point::new(12, y), &format!("{p}$"));
+                        let x = yarixos_gfx::draw_text(c, &mut g, &st, yarixos_gfx::Point::new(12, y), &format!("{p}$"));
                         let st2 = TextStyle::new(mono, 13.0, Color::hex(0xEDF2F2));
-                        vibe_gfx::draw_text(c, &mut g, &st2, vibe_gfx::Point::new(12 + x as i32, y), rest);
+                        yarixos_gfx::draw_text(c, &mut g, &st2, yarixos_gfx::Point::new(12 + x as i32, y), rest);
                         continue;
                     }
-                vibe_gfx::draw_text(c, &mut g, &TextStyle::new(mono, 13.0, col), vibe_gfx::Point::new(12, y), s);
+                yarixos_gfx::draw_text(c, &mut g, &TextStyle::new(mono, 13.0, col), yarixos_gfx::Point::new(12, y), s);
             }
-            damage.add(vibe_gfx::Rect::new(0, 0, w, h));
+            damage.add(yarixos_gfx::Rect::new(0, 0, w, h));
         }
         // Prompt line.
         let y0 = 10 + prompt_row * lh;
-        let r = vibe_gfx::Rect::new(0, y0, w, lh);
+        let r = yarixos_gfx::Rect::new(0, y0, w, lh);
         c.fill_rect(r, bg);
         let st = TextStyle::new(mono, 13.0, Color::hex(0x5FD3C3));
-        let x = vibe_gfx::draw_text(c, &mut g, &st, vibe_gfx::Point::new(12, y0 + 14), "ada@vibe:~$ ");
+        let x = yarixos_gfx::draw_text(c, &mut g, &st, yarixos_gfx::Point::new(12, y0 + 14), "ada@vibe:~$ ");
         let st2 = TextStyle::new(mono, 13.0, Color::hex(0xEDF2F2));
-        let x2 = vibe_gfx::draw_text(c, &mut g, &st2, vibe_gfx::Point::new(12 + x as i32, y0 + 14), &self.input);
-        c.fill_rect(vibe_gfx::Rect::new(12 + (x + x2) as i32, y0 + 2, 8, 16), Color::hex(0x5FD3C3));
+        let x2 = yarixos_gfx::draw_text(c, &mut g, &st2, yarixos_gfx::Point::new(12 + x as i32, y0 + 14), &self.input);
+        c.fill_rect(yarixos_gfx::Rect::new(12 + (x + x2) as i32, y0 + 2, 8, 16), Color::hex(0x5FD3C3));
         damage.add(r);
         self.full = false;
         self.dirty_line = false;
@@ -394,7 +394,7 @@ impl ClientApp for Term {
 // ---------------------------------------------------------------------------------------------
 // Fonts
 
-pub fn fonts() -> vibe_ui::Fonts {
+pub fn fonts() -> yarixos_ui::Fonts {
     crate::harness::fonts()
 }
 
@@ -477,8 +477,8 @@ impl Client {
                     self.alive = false;
                 }
                 UReq::SetCursor(s) => {
-                    use vibe_proto::CursorShape as C;
-                    use vibe_ui::CursorShape as U;
+                    use yarixos_proto::CursorShape as C;
+                    use yarixos_ui::CursorShape as U;
                     let shape = match s {
                         U::Default => C::Default,
                         U::Pointer => C::Pointer,
@@ -505,7 +505,7 @@ impl Client {
                 let region = self.app.paint(&mut c);
                 let mut damage = Damage::new();
                 for r in region.iter() {
-                    damage.push(vibe_proto::Rect::new(r.x, r.y, r.w, r.h));
+                    damage.push(yarixos_proto::Rect::new(r.x, r.y, r.w, r.h));
                 }
                 self.send(Request::Commit { window: 1, damage });
                 self.awaiting_frame = true;
@@ -607,7 +607,7 @@ impl Sim {
             frames: 0,
             next_handle: 100 + id.0 * 1000,
         };
-        c.send(Request::Hello { version: vibe_proto::VERSION, app_name: title.clone(), icon });
+        c.send(Request::Hello { version: yarixos_proto::VERSION, app_name: title.clone(), icon });
         c.send(Request::CreateWindow {
             window: 1,
             kind: WindowKind::Normal,
@@ -696,18 +696,18 @@ impl Sim {
         self.checks += 1;
         if full.pixels() != self.fb.pixels() {
             let w = size.w as usize;
-            let mut bad = vibe_gfx::Rect::EMPTY;
+            let mut bad = yarixos_gfx::Rect::EMPTY;
             for (k, (a, b)) in full.pixels().iter().zip(self.fb.pixels()).enumerate() {
                 if a != b {
-                    bad = bad.union(&vibe_gfx::Rect::new((k % w) as i32, (k / w) as i32, 1, 1));
+                    bad = bad.union(&yarixos_gfx::Rect::new((k % w) as i32, (k / w) as i32, 1, 1));
                 }
             }
             let dir = std::env::temp_dir();
             for w in self.eng.windows() {
                 eprintln!("  win {:?} {} frame={:?} mode={:?} min={} focus={}", w.client, w.title, w.frame, w.mode, w.minimized, w.focused);
             }
-            let _ = png::write_surface(dir.join("vibe-wm-incremental.png"), &self.fb);
-            let _ = png::write_surface(dir.join("vibe-wm-full.png"), &full);
+            let _ = png::write_surface(dir.join("yarixos-wm-incremental.png"), &self.fb);
+            let _ = png::write_surface(dir.join("yarixos-wm-full.png"), &full);
             panic!("{}: incremental frame differs from full repaint in {:?} (check {}), see {:?}", self.prefix, bad, self.checks, dir);
         }
     }
@@ -748,7 +748,7 @@ impl Sim {
         }
     }
 
-    pub fn button(&mut self, b: vibe_proto::Button, down: bool) {
+    pub fn button(&mut self, b: yarixos_proto::Button, down: bool) {
         self.now += 30;
         self.eng.pointer_button(self.now, b, down);
         self.pump();
@@ -757,8 +757,8 @@ impl Sim {
 
     pub fn click(&mut self, x: i32, y: i32) {
         self.move_to(x, y);
-        self.button(vibe_proto::Button::Left, true);
-        self.button(vibe_proto::Button::Left, false);
+        self.button(yarixos_proto::Button::Left, true);
+        self.button(yarixos_proto::Button::Left, false);
     }
 
     pub fn double_click(&mut self, x: i32, y: i32) {
@@ -769,10 +769,10 @@ impl Sim {
     /// Press at `from`, move in `steps` to `to`, optionally release.
     pub fn drag(&mut self, from: (i32, i32), to: (i32, i32), steps: i32, release: bool) {
         self.move_to(from.0, from.1);
-        self.button(vibe_proto::Button::Left, true);
+        self.button(yarixos_proto::Button::Left, true);
         self.glide(to.0, to.1, steps);
         if release {
-            self.button(vibe_proto::Button::Left, false);
+            self.button(yarixos_proto::Button::Left, false);
         }
     }
 
@@ -853,12 +853,12 @@ impl Sim {
         self.shots += 1;
         let Some(dir) = &self.out else { return };
         let mut s = Surface::new(self.fb.width(), self.fb.height());
-        s.canvas().blit(&self.fb.view(), self.fb.bounds(), vibe_gfx::Point::ZERO, BlitMode::Copy);
+        s.canvas().blit(&self.fb.view(), self.fb.bounds(), yarixos_gfx::Point::ZERO, BlitMode::Copy);
         if let Some(k) = self.eng.cursor() {
             let img = self.eng.cursor_image(k);
             let p = self.eng.pointer();
-            let at = vibe_gfx::Point::new(p.x - img.hotspot.x, p.y - img.hotspot.y);
-            s.canvas().blit(&img.view(), vibe_gfx::Rect::new(0, 0, img.width, img.height), at, BlitMode::Over);
+            let at = yarixos_gfx::Point::new(p.x - img.hotspot.x, p.y - img.hotspot.y);
+            s.canvas().blit(&img.view(), yarixos_gfx::Rect::new(0, 0, img.width, img.height), at, BlitMode::Over);
         }
         let path = dir.join(format!("{}-{:02}-{}.png", self.prefix, self.shots, name));
         png::write_surface(&path, &s).expect("png");
@@ -866,11 +866,11 @@ impl Sim {
     }
 
     /// Writes a nearest-neighbour zoom of a screen area.
-    pub fn zoom(&self, name: &str, r: vibe_gfx::Rect, scale: i32) {
+    pub fn zoom(&self, name: &str, r: yarixos_gfx::Rect, scale: i32) {
         let Some(dir) = &self.out else { return };
         let mut z = Surface::new(r.w * scale, r.h * scale);
         let zb = z.bounds();
-        z.canvas().blit_scaled(&self.fb.view(), r, zb, vibe_gfx::Filter::Nearest);
+        z.canvas().blit_scaled(&self.fb.view(), r, zb, yarixos_gfx::Filter::Nearest);
         let path = dir.join(format!("{}-zoom-{}.png", self.prefix, name));
         png::write_surface(&path, &z).expect("png");
         println!("wrote {}", path.display());

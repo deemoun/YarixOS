@@ -9,5 +9,5 @@ test = false
 bench = false
 
 [dependencies]
-vibe-rt = { workspace = true }
+yarixos-rt = { workspace = true }
 eawk = { path = "../../ports/eawk" }

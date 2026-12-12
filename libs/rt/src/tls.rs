@@ -1,8 +1,8 @@
-//! TLS 1.3 client connections over TCP: [`TlsStream`], the `vibe-tls` state machine driven
+//! TLS 1.3 client connections over TCP: [`TlsStream`], the `yarixos-tls` state machine driven
 //! by a [`TcpStream`], with the system trust store, the kernel CSPRNG and the wall clock.
 //!
 //! ```ignore
-//! use vibe_rt::tls::TlsStream;
+//! use yarixos_rt::tls::TlsStream;
 //! let mut s = TlsStream::connect("example.org", 443, None)?;
 //! s.write_all(b"GET / HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n")?;
 //! let mut page = alloc::vec::Vec::new();
@@ -33,10 +33,10 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
-use vibe_crypto::rand::Csprng;
-use vibe_crypto::zeroize::Zeroize;
-use vibe_tls::roots::RootStore;
-use vibe_tls::{Client, Config};
+use yarixos_crypto::rand::Csprng;
+use yarixos_crypto::zeroize::Zeroize;
+use yarixos_tls::roots::RootStore;
+use yarixos_tls::{Client, Config};
 
 use crate::error::Error;
 use crate::handle::{AsHandle, Handle};
@@ -44,8 +44,8 @@ use crate::net::{HttpNetError, Resolver, SocketAddr, TcpStream};
 use crate::sync::Once;
 use crate::time::{Duration, Instant};
 
-pub use vibe_tls::Error as ProtocolError;
-pub use vibe_tls::x509::CertError;
+pub use yarixos_tls::Error as ProtocolError;
+pub use yarixos_tls::x509::CertError;
 
 /// The system trust store file (in the read-only image).
 pub const ROOTS_FILE: &str = "/etc/ssl/roots.bin";
@@ -126,7 +126,7 @@ pub enum Problem {
 
 /// Classifies a protocol error.
 pub fn problem(e: &ProtocolError) -> Problem {
-    use vibe_tls::error::alert;
+    use yarixos_tls::error::alert;
     match e {
         ProtocolError::Certificate(c) => match c {
             CertError::UnknownIssuer => Problem::Untrusted,
@@ -224,7 +224,7 @@ fn load_roots() -> RootStore {
             let path = alloc::format!("{USER_ROOTS_DIR}/{}", e.name);
             let shown_path = alloc::format!(
                 "{USER_ROOTS_DIR}/{}",
-                vibe_tls::x509::name::escape_for_log(e.name.as_bytes(), NAME_MAX)
+                yarixos_tls::x509::name::escape_for_log(e.name.as_bytes(), NAME_MAX)
             );
             let mut here = 0;
             let Ok(text) = crate::fs::read(&path) else {
@@ -242,16 +242,16 @@ fn load_roots() -> RootStore {
                 );
             }
             for a in added {
-                let subject = vibe_tls::x509::cert::subject_of(&a.der)
-                    .map(vibe_tls::x509::name::describe)
+                let subject = yarixos_tls::x509::cert::subject_of(&a.der)
+                    .map(yarixos_tls::x509::name::describe)
                     .unwrap_or_else(|| alloc::string::String::from("<unreadable subject>"));
                 let fp = fingerprint(&a.der);
                 let text = match a.outcome {
-                    Ok(vibe_tls::roots::UserCert::Ca) => {
+                    Ok(yarixos_tls::roots::UserCert::Ca) => {
                         ca += 1;
                         alloc::format!("tls: {shown_path}: trusting CA {subject} (SHA-256 {fp})")
                     }
-                    Ok(vibe_tls::roots::UserCert::Pinned) => {
+                    Ok(yarixos_tls::roots::UserCert::Pinned) => {
                         pinned += 1;
                         alloc::format!(
                             "tls: {shown_path}: trusting pinned server certificate {subject} \
@@ -292,7 +292,7 @@ fn log(line: &str) {
 /// `ab:cd:...` SHA-256 of a certificate.
 fn fingerprint(der: &[u8]) -> alloc::string::String {
     use core::fmt::Write;
-    use vibe_crypto::hash::{Hash, Sha256};
+    use yarixos_crypto::hash::{Hash, Sha256};
     let mut s = alloc::string::String::new();
     for (i, b) in Sha256::digest(der).iter().enumerate() {
         let _ = write!(s, "{}{b:02x}", if i > 0 { ":" } else { "" });
@@ -628,7 +628,7 @@ impl fmt::Debug for TlsStream {
     }
 }
 
-// ---- HTTP glue (`vibe_http` over TCP or TLS) -------------------------------------------------
+// ---- HTTP glue (`yarixos_http` over TCP or TLS) -------------------------------------------------
 
 /// A connection to an HTTP server: plain TCP for `http://`, TLS for `https://`.
 pub enum HttpsConn {
@@ -655,8 +655,8 @@ fn http_error(e: TlsError) -> HttpNetError {
     }
 }
 
-impl vibe_http::http::Conn for HttpsConn {
-    fn inspect(method: &str, url: &vibe_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
+impl yarixos_http::http::Conn for HttpsConn {
+    fn inspect(method: &str, url: &yarixos_http::url::Url) -> u64 { crate::net::begin_http_inspection(method, url) }
     fn inspect_bytes(id: u64, response: bool, bytes: &[u8]) {
         crate::sys::http_append(id, response, bytes);
     }
@@ -704,17 +704,17 @@ impl HttpsConnector {
     }
 }
 
-impl vibe_http::http::Connector for HttpsConnector {
-    fn activity(&self, method: &str, url: &vibe_http::url::Url, state: &str) {
+impl yarixos_http::http::Connector for HttpsConnector {
+    fn activity(&self, method: &str, url: &yarixos_http::url::Url, state: &str) {
         crate::net::record_http(method, url, state);
     }
     type Error = HttpNetError;
     type Conn = HttpsConn;
     fn connect(
         &mut self,
-        url: &vibe_http::url::Url,
+        url: &yarixos_http::url::Url,
     ) -> core::result::Result<HttpsConn, HttpNetError> {
-        let https = url.scheme == vibe_http::url::Scheme::Https;
+        let https = url.scheme == yarixos_http::url::Scheme::Https;
         // Fail closed before any traffic: no keys without entropy, no validity without time.
         if https {
             if !crate::random::available() {

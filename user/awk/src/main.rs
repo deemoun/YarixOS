@@ -7,8 +7,8 @@ use alloc::{
     vec::Vec,
 };
 use eawk::{Engine, Error, Value};
-use vibe_rt::{fs, io::Stream, process};
-vibe_rt::entry!(main);
+use yarixos_rt::{fs, io::Stream, process};
+yarixos_rt::entry!(main);
 
 fn assignment(s: &str) -> Option<(&str, &str)> {
     let (k, v) = s.split_once('=')?;
@@ -92,8 +92,8 @@ fn run(out: Stream, err: &Stream) -> Result<(), Error> {
             .to_string();
     }
     let mut awk = Engine::new(&src)?;
-    let input = process::take_startup_handle(0).ok_or(vibe_rt::Error::BAD_HANDLE)?;
-    let duplicate = |h: &vibe_rt::Handle| h.duplicate(vibe_rt::abi::rights::SAME);
+    let input = process::take_startup_handle(0).ok_or(yarixos_rt::Error::BAD_HANDLE)?;
+    let duplicate = |h: &yarixos_rt::Handle| h.duplicate(yarixos_rt::abi::rights::SAME);
     awk.set_command_streams([
         duplicate(&input)?,
         duplicate(out.handle())?,
@@ -103,7 +103,7 @@ fn run(out: Stream, err: &Stream) -> Result<(), Error> {
     for (k, v) in vars {
         awk.set_var(k, value(v));
     }
-    for (k, v) in vibe_rt::env::vars() {
+    for (k, v) in yarixos_rt::env::vars() {
         awk.set_elem("ENVIRON", k.as_str(), v.as_str());
     }
     let files: Vec<_> = args.collect();
@@ -133,7 +133,7 @@ fn main() -> i32 {
         return 2;
     };
     let err = process::take_stderr()
-        .or_else(|| h.duplicate(vibe_rt::abi::rights::SAME).ok())
+        .or_else(|| h.duplicate(yarixos_rt::abi::rights::SAME).ok())
         .and_then(|h| Stream::new(h).ok());
     let Ok(out) = Stream::new(h) else { return 2 };
     let Some(mut err) = err else { return 2 };

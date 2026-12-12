@@ -1,4 +1,4 @@
-//! Network syscalls (`vibe_abi::sys::NET_FIRST..=NET_LAST`): sockets and the interface.
+//! Network syscalls (`yarixos_abi::sys::NET_FIRST..=NET_LAST`): sockets and the interface.
 //!
 //! Every call copies user memory in or out *outside* the stack lock (`net::with` runs only
 //! kernel-memory work), so a faulting or paged-out user buffer never stalls the network.
@@ -8,11 +8,11 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use vibe_abi::{
+use yarixos_abi::{
     DEADLINE_INFINITE, DatagramInfo, NetConfig, NetInfo, NetSocket, SockAddr, SocketInfo,
     net as nabi, rights, signals, sys,
 };
-use vibe_net::{Error as NErr, IpAddr, Ipv4Addr, Kind, Shutdown, SocketAddr, Stack, tcp};
+use yarixos_net::{Error as NErr, IpAddr, Ipv4Addr, Kind, Shutdown, SocketAddr, Stack, tcp};
 
 use super::SysResult;
 use crate::net::{self, NetWatch, Socket};
@@ -25,7 +25,7 @@ use crate::proc::usercopy::{
 use crate::time::Instant;
 
 // SAFETY: repr(C) structs of integers and byte arrays without implicit padding (sizes
-// asserted in vibe-abi), so every byte is initialised and any bit pattern is valid.
+// asserted in yarixos-abi), so every byte is initialised and any bit pattern is valid.
 unsafe impl Pod for SockAddr {}
 // SAFETY: as above.
 unsafe impl Pod for DatagramInfo {}
@@ -34,7 +34,7 @@ unsafe impl Pod for SocketInfo {}
 // SAFETY: as above.
 unsafe impl Pod for NetInfo {}
 // SAFETY: a padding-free NetInfo followed by three SockAddr values.
-unsafe impl Pod for vibe_abi::NetInfoV2 {}
+unsafe impl Pod for yarixos_abi::NetInfoV2 {}
 // SAFETY: as above.
 unsafe impl Pod for NetConfig {}
 // SAFETY: as above.
@@ -591,8 +591,8 @@ pub fn info() -> NetInfo {
     info_v2().base
 }
 
-fn info_v2() -> vibe_abi::NetInfoV2 {
-    let mut snap = vibe_abi::NetInfoV2::default();
+fn info_v2() -> yarixos_abi::NetInfoV2 {
+    let mut snap = yarixos_abi::NetInfoV2::default();
     let ni = &mut snap.base;
     let Some(n) = net::get() else { return snap };
     let Some(i) = net::with(|st, _| st.info()) else {
@@ -624,7 +624,7 @@ fn info_v2() -> vibe_abi::NetInfoV2 {
         }
     }
     if let Some(s) = i.dhcp {
-        use vibe_net::dhcp::State as D;
+        use yarixos_net::dhcp::State as D;
         ni.flags |= nabi::FLAG_DHCP;
         ni.dhcp_state = match s {
             D::Init | D::Selecting => nabi::DHCP_SELECTING,
@@ -679,9 +679,9 @@ fn net_info(out: u64, len: u64, watch: u32) -> SysResult {
             .get::<NetWatch>(watch, rights::READ)?
             .clear();
     }
-    if len as usize >= core::mem::size_of::<vibe_abi::NetInfoV2>() {
+    if len as usize >= core::mem::size_of::<yarixos_abi::NetInfoV2>() {
         write_user(out as usize, &info_v2())?;
-        return Ok(core::mem::size_of::<vibe_abi::NetInfoV2>() as u64);
+        return Ok(core::mem::size_of::<yarixos_abi::NetInfoV2>() as u64);
     }
     write_user(out as usize, &info())?;
     Ok(core::mem::size_of::<NetInfo>() as u64)
@@ -766,7 +766,7 @@ fn net_sockets(out: u64, cap: u64) -> SysResult {
     let owners = n.owners();
     // A page of records at a time (a thousand sockets would need a block of over 100 KiB),
     // the stack locked only while a batch is taken.
-    let per = (PIECE / rec).min(PIECE / core::mem::size_of::<vibe_net::SocketSummary>());
+    let per = (PIECE / rec).min(PIECE / core::mem::size_of::<yarixos_net::SocketSummary>());
     let mut batch = alloc::vec::Vec::new();
     batch.try_reserve_exact(per).map_err(|_| Error::NO_MEMORY)?;
     let mut recs: alloc::vec::Vec<NetSocket> = alloc::vec::Vec::new();

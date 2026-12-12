@@ -1,8 +1,8 @@
 //! Static SVG subset. No scripting, external references, fonts or nested documents.
 use crate::{css::color, image::Image};
 use alloc::{vec, vec::Vec};
-use vibe_gfx::{Canvas, Color, Path, Rasterizer, Transform};
-use vibe_html::tokenizer::{Sink, Tag, Tokenizer};
+use yarixos_gfx::{Canvas, Color, Path, Rasterizer, Transform};
+use yarixos_html::tokenizer::{Sink, Tag, Tokenizer};
 
 fn value(s: &str) -> Option<f32> {
     let n = s.trim().trim_end_matches("px").parse::<f32>().ok()?;

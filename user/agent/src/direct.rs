@@ -1,14 +1,14 @@
 //! The direct path: the stored key, sent over HTTPS to the origin it is bound to (no relay).
 //!
 //! * The key is read from the secret store at each request (never kept between requests),
-//!   parsed in place (`vibe_agent::keystore`), checked against the origin chosen at start,
+//!   parsed in place (`yarixos_agent::keystore`), checked against the origin chosen at start,
 //!   and copied exactly once, into a pre-sized buffer holding the request ([`SecretBuf`],
 //!   erased when dropped, right after sending). The record's buffer lives until the response
 //!   is handled, so that a server echoing the key is redacted from every message.
 //! * The destination is the record's origin and nothing else: `agent.conf`, the command line
 //!   and the environment are not consulted. Certificates are checked against the system trust
 //!   store only (`/etc/ssl/roots.bin`: never `/data/etc/ssl/certs`, which any program can
-//!   write). No redirect is followed: a 3xx is a failure (`vibe_agent::Agent`).
+//!   write). No redirect is followed: a 3xx is a failure (`yarixos_agent::Agent`).
 //! * Like the relay path, everything waits on the socket together with the terminal: Ctrl-C
 //!   cancels at any moment, during the handshake too; nothing polls.
 
@@ -16,18 +16,18 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
-use vibe_agent::direct::{self as d, TlsFailure};
-use vibe_agent::keystore::{self, Origin};
-use vibe_agent::{Agent, ProviderId, Step, Transport, provider};
-use vibe_http::http::Request;
-use vibe_http::url::Url;
-use vibe_rt::abi::signals;
-use vibe_rt::handle::wait_item;
-use vibe_rt::net::{self, SocketAddr, TcpStream};
-use vibe_rt::secret::{self, SecretBuf, SecretKeeper};
-use vibe_rt::time::{Duration, Instant};
-use vibe_rt::tls::{self, Problem, TlsError, TlsStream};
-use vibe_rt::{Error, random, time};
+use yarixos_agent::direct::{self as d, TlsFailure};
+use yarixos_agent::keystore::{self, Origin};
+use yarixos_agent::{Agent, ProviderId, Step, Transport, provider};
+use yarixos_http::http::Request;
+use yarixos_http::url::Url;
+use yarixos_rt::abi::signals;
+use yarixos_rt::handle::wait_item;
+use yarixos_rt::net::{self, SocketAddr, TcpStream};
+use yarixos_rt::secret::{self, SecretBuf, SecretKeeper};
+use yarixos_rt::time::{Duration, Instant};
+use yarixos_rt::tls::{self, Problem, TlsError, TlsStream};
+use yarixos_rt::{Error, random, time};
 
 use crate::term::{In, Wake};
 use crate::ui::Ui;
@@ -197,7 +197,7 @@ pub fn exchange(agent: &mut Agent, dir: &Direct, input: &mut In, ui: &mut Ui) {
     };
     // Send. The TLS layer copies plaintext into its output buffer and seals it there, room
     // for each whole record reserved first, so no copy of the key is left in a freed block
-    // (`vibe-tls` tests/record_heap.rs).
+    // (`yarixos-tls` tests/record_heap.rs).
     let mut sent = 0;
     while sent < wire.len() {
         match s.try_write(&wire.as_slice()[sent..]) {
@@ -234,14 +234,14 @@ pub fn exchange(agent: &mut Agent, dir: &Direct, input: &mut In, ui: &mut Ui) {
     drop(wire);
     // Receive; every message the agent makes from this response is redacted below.
     let key = rec.key;
-    let mut sink = |e: vibe_agent::Event| match e {
-        vibe_agent::Event::Retrying {
+    let mut sink = |e: yarixos_agent::Event| match e {
+        yarixos_agent::Event::Retrying {
             attempt,
             delay_ms,
             reason,
         } => {
             let r = keystore::redact(reason, key);
-            ui.event(vibe_agent::Event::Retrying {
+            ui.event(yarixos_agent::Event::Retrying {
                 attempt,
                 delay_ms,
                 reason: &r,

@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use vibe_gfx::{draw_text, draw_text_at, measure, Color, Font, Point, Rect, Size, TextStyle};
+use yarixos_gfx::{draw_text, draw_text_at, measure, Color, Font, Point, Rect, Size, TextStyle};
 
 use super::scroll::BAR_W;
 use super::textfield::blink_on;
@@ -308,7 +308,7 @@ impl TextArea {
 
     fn style(&self, t: &Theme, c: Color) -> TextStyle<'static> {
         let (f, s) = self.font(t);
-        TextStyle::new(f, s, c)
+        TextStyle::new(f, s, c).with_fallback(t.fonts.mono)
     }
 
     fn line_height(&self, t: &Theme) -> i32 {

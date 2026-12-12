@@ -14,8 +14,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use vibe_http::push::ResponseDecoder;
-use vibe_http::sse;
+use yarixos_http::push::ResponseDecoder;
+use yarixos_http::sse;
 
 use crate::Event;
 use crate::message::{Block, Conversation, Message, Role, ToolUse};

@@ -3,7 +3,7 @@
 //! `svc #0` from EL0 lands in [`dispatch`] with the caller's registers in `tf` (number in x8,
 //! arguments x0..x5; the result goes to x0, negative = -errno). IRQs are enabled; handlers may
 //! block. Every argument is validated: pointers through `proc::usercopy`, handles through the
-//! process handle table (type + rights). Numbers live in `vibe_abi::sys`.
+//! process handle table (type + rights). Numbers live in `yarixos_abi::sys`.
 //!
 //! Handlers never exit the calling thread themselves: exits are requested and carried out in
 //! `proc::return_to_user_hook`, so no handler frame holding references is abandoned.
@@ -16,7 +16,7 @@ pub mod net;
 
 use crate::arch::TrapFrame;
 use crate::object::Error;
-use vibe_abi::sys;
+use yarixos_abi::sys;
 
 pub type SysResult = Result<u64, Error>;
 
@@ -85,6 +85,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::FUTEX_WAKE => "futex_wake",
         sys::TIMER_CREATE => "timer_create",
         sys::TIMER_SET => "timer_set",
+        sys::DISK_READ => "disk_read",
         sys::FS_ACTIVITY => "fs_activity",
         sys::FS_OPEN => "fs_open",
         sys::FILE_READ => "file_read",
@@ -108,6 +109,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::CLOCK_WALL => "clock_wall",
         sys::CLOCK_TIMEZONE => "clock_timezone",
         sys::CLOCK_SET_TIMEZONE => "clock_set_timezone",
+        sys::FS_CHMOD => "fs_chmod",
         sys::FS_MKDIR => "fs_mkdir",
         sys::FS_UNLINK => "fs_unlink",
         sys::FS_RMDIR => "fs_rmdir",

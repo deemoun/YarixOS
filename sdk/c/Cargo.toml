@@ -9,16 +9,16 @@ test = false
 bench = false
 
 [features]
-window = ["dep:vibe-app", "dep:vibe-gfx", "dep:vibe-proto"]
-dosbox = ["dep:vibe-app", "dep:vibe-gfx", "dep:vibe-proto", "dep:vibe-ui"]
+window = ["dep:yarixos-app", "dep:yarixos-gfx", "dep:yarixos-proto"]
+dosbox = ["dep:yarixos-app", "dep:yarixos-gfx", "dep:yarixos-proto", "dep:yarixos-ui"]
 
 [dependencies]
-vibe-app = { workspace = true, optional = true }
-vibe-gfx = { workspace = true, optional = true }
-vibe-proto = { workspace = true, optional = true }
-vibe-ui = { workspace = true, optional = true }
-vibe-rt = { workspace = true, features = ["c-sdk"] }
-vibe-abi.workspace = true
+yarixos-app = { workspace = true, optional = true }
+yarixos-gfx = { workspace = true, optional = true }
+yarixos-proto = { workspace = true, optional = true }
+yarixos-ui = { workspace = true, optional = true }
+yarixos-rt = { workspace = true, features = ["c-sdk"] }
+yarixos-abi.workspace = true
 
 [[example]]
 name = "tty-probe"

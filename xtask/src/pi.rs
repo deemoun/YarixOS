@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use vibe_abi::card;
+use yarixos_abi::card;
 struct Board {
     id: &'static str,
     dtb: &'static str,

@@ -87,7 +87,7 @@ commands:
   relay                 the agent's relay to the model providers on 127.0.0.1:8787 (plain HTTP
                         from the guest, HTTPS upstream through the host's curl; keys from
                         ANTHROPIC_API_KEY / DEEPSEEK_API_KEY; `--port N`, `--upstream URL`)
-  disk <cmd> [args]     inspect/modify the persistent disk image from the host (`vibefs`
+  disk <cmd> [args]     inspect/modify the persistent disk image from the host (`yarix-fs`
                         tool: ls, cat, put, get, fsck, mkfs, ...; `cargo xtask disk help`)
 
 options:
@@ -102,7 +102,7 @@ options:
   --mem MB              RAM size in MiB (default 512)
   --gic 2|3             GIC version (default 3; HVF supports only 3)
   --append ARGS         extra kernel command line
-  --kbd us|fr           desktop keyboard layout (kernel cmdline `kbd=`)
+  --kbd us|ru|fr           desktop keyboard layout (kernel cmdline `kbd=`)
   --theme light|dark    desktop theme (`theme=`)
   --swcursor            desktop draws the pointer itself (visible in screenshots)
   --res WxH             screen resolution: the virtio-gpu boots in this mode (default
@@ -354,7 +354,7 @@ fn kernel_image(o: &Opts, pi_target: Option<&Path>) -> Result<Vec<u8>, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(&root)
-        .args(["build", "-p", "vibe-kernel", "--target", KERNEL_TARGET]);
+        .args(["build", "-p", "yarixos-kernel", "--target", KERNEL_TARGET]);
     if let Some(dir) = pi_target {
         cmd.arg("--target-dir").arg(dir).args(["--features", "pi-zero-2w"]);
     }
@@ -373,7 +373,7 @@ fn kernel_image(o: &Opts, pi_target: Option<&Path>) -> Result<Vec<u8>, String> {
         .unwrap_or_else(|| root.join("target"))
         .join(KERNEL_TARGET)
         .join(profile(o))
-        .join("vibe-kernel");
+        .join("yarixos-kernel");
     let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
     image::elf_to_flat(&elf)
 }
@@ -407,9 +407,9 @@ fn build_loader() -> Result<Vec<u8>, String> {
         .args([
             "build",
             "-p",
-            "vibe-efi",
+            "yarixos-efi",
             "--bin",
-            "vibe-efi",
+            "yarixos-efi",
             "--target",
             "aarch64-unknown-uefi",
             "--release",
@@ -419,7 +419,7 @@ fn build_loader() -> Result<Vec<u8>, String> {
     if !st.success() {
         return Err("UEFI loader build failed".into());
     }
-    let p = root.join("target/aarch64-unknown-uefi/release/vibe-efi.efi");
+    let p = root.join("target/aarch64-unknown-uefi/release/yarixos-efi.efi");
     std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
@@ -615,7 +615,7 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
         eprintln!("xtask: (authorize a key once with --ssh-key FILE.pub)");
     }
     if let Some(p) = &o.agent_key {
-        let p = vibe_agent::ProviderId::parse(p)
+        let p = yarixos_agent::ProviderId::parse(p)
             .filter(|_| p == "anthropic" || p == "deepseek")
             .ok_or("--agent-key takes anthropic or deepseek")?;
         let disk = o.disk.as_ref().ok_or("--agent-key needs a data disk")?;
@@ -785,10 +785,10 @@ fn test(o: &Opts) -> Result<ExitCode, String> {
     let origin = front
         .as_ref()
         .map_or_else(|| String::from("https://tls.test:1"), |f| f.origin());
-    let origin = vibe_agent::keystore::Origin::parse(&origin).map_err(|e| e.to_string())?;
+    let origin = yarixos_agent::keystore::Origin::parse(&origin).map_err(|e| e.to_string())?;
     for (p, k) in [
-        (vibe_agent::ProviderId::Anthropic, &key_a),
-        (vibe_agent::ProviderId::DeepSeek, &key_d),
+        (yarixos_agent::ProviderId::Anthropic, &key_a),
+        (yarixos_agent::ProviderId::DeepSeek, &key_d),
     ] {
         agentkey::store_record(&test_fs, 0, p, &origin, k.as_bytes())?;
     }
@@ -797,7 +797,7 @@ fn test(o: &Opts) -> Result<ExitCode, String> {
         && let Some(certs) = tlsserve::test_certs(&root())
     {
         let pem = std::fs::read(certs.join("untrusted.chain.pem")).map_err(|e| e.to_string())?;
-        let mut fs = vibe_fs::host::open_image(&test_fs, false)?;
+        let mut fs = yarix_fs::host::open_image(&test_fs, false)?;
         ssh::write_file(&mut fs, "/agenttest-ca2.pem", &pem)?;
         fs.sync().map_err(|e| e.to_string())?;
     }

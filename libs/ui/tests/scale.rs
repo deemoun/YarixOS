@@ -12,8 +12,8 @@ mod harness;
 mod settings;
 
 use harness::{Harness, Mode, fonts};
-use vibe_gfx::Surface;
-use vibe_ui::*;
+use yarixos_gfx::Surface;
+use yarixos_ui::*;
 
 fn scales() -> impl Iterator<Item = Scale> {
     Scale::STEPS.iter().map(|&p| Scale::new(p).unwrap())

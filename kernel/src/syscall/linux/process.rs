@@ -6,7 +6,7 @@ use crate::{
         usercopy::{copy_from_user, copy_to_user},
     },
 };
-use vibe_abi::limits;
+use yarixos_abi::limits;
 
 pub(super) fn fork(tf: &crate::arch::TrapFrame, a: [u64; 6]) -> KResult<u64> {
     let parent = proc::current();
@@ -171,7 +171,7 @@ pub(super) fn wait(state: &proc::LinuxState, a: [u64; 6]) -> KResult<u64> {
         }
         let pairs: alloc::vec::Vec<_> = children
             .iter()
-            .map(|c| (c.signals().unwrap(), vibe_abi::signals::TERMINATED))
+            .map(|c| (c.signals().unwrap(), yarixos_abi::signals::TERMINATED))
             .collect();
         if !matches!(
             signal::wait(&pairs, None, proc::current_should_stop),

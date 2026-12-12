@@ -1,13 +1,13 @@
 //! Throughput and latency benchmarks of the terminal core.
 //!
-//! `cargo run -p vibe-term --example bench --release`
+//! `cargo run -p yarixos-term --example bench --release`
 
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use vibe_gfx::{GlyphCache, Surface};
-use vibe_term::{Config, Key, Mods, Terminal};
+use yarixos_gfx::{GlyphCache, Surface};
+use yarixos_term::{Config, Key, Mods, Terminal};
 
 /// Runs `f` repeatedly for ~0.4 s; returns the time per call.
 fn time(mut f: impl FnMut()) -> Duration {

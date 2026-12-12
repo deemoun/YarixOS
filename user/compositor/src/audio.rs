@@ -7,9 +7,9 @@ pub fn preview() {
     if PLAYING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let worker = vibe_rt::thread::spawn(|| {
-        if let Err(e) = vibe_rt::audio::test_chime() {
-            vibe_rt::println!("compositor: test sound: {:?}", e);
+    let worker = yarixos_rt::thread::spawn(|| {
+        if let Err(e) = yarixos_rt::audio::test_chime() {
+            yarixos_rt::println!("compositor: test sound: {:?}", e);
         }
         PLAYING.store(false, Ordering::Release);
     });

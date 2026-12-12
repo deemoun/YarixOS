@@ -10,4 +10,4 @@ bench = false
 
 [dependencies]
 yarix-sdk.workspace = true
-vibe-rt.workspace = true
+yarixos-rt.workspace = true

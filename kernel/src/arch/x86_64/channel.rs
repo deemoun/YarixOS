@@ -24,7 +24,7 @@ impl Drop for Message {
         CHARGED.fetch_sub(self.charge(), Ordering::Relaxed);
     }
 }
-use vibe_abi::{limits, signals};
+use yarixos_abi::{limits, signals};
 
 type Queue = RefCell<VecDeque<Message>>;
 pub(super) enum Local { New(Endpoint), Bound(Vec<u8>), Connected(u64) }
@@ -42,7 +42,7 @@ impl Endpoint {
         Self { local: Default::default(), inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true }
     }
     pub fn pair() -> (Self, Self) {
-        use vibe_abi::rights;
+        use yarixos_abi::rights;
         let inbox = Rc::new(Queue::default());
         let other = Rc::new(Queue::default());
         let rights = rights::BASIC | rights::READ | rights::WRITE;
@@ -86,7 +86,7 @@ impl Endpoint {
         s
     }
     pub fn send(&self, data: Vec<u8>, objects: Vec<Object>) -> Result<(), i64> {
-        use vibe_abi::err;
+        use yarixos_abi::err;
         let other = self.peer.upgrade().ok_or(err::PEER_CLOSED)?;
         // A transferred endpoint owns its inbox. Refuse ownership cycles across
         // multiple channel pairs as well as direct self-transfers.
@@ -128,7 +128,7 @@ impl Endpoint {
         Ok(())
     }
     pub fn read_bytes(&self, len:usize, copy: impl Fn(&[u8])->Result<(),i64>) -> Result<usize,i64> {
-        use vibe_abi::{err,rights};
+        use yarixos_abi::{err,rights};
         if self.rights & rights::READ == 0 {return Err(err::ACCESS)}
         if len==0 {return Ok(0)}
         let mut q=self.inbox.borrow_mut();
@@ -142,12 +142,15 @@ impl Endpoint {
         }
         if self.peer.strong_count()==0 {Ok(0)} else {Err(err::SHOULD_WAIT)}
     }
+    pub fn has_file(&self) -> bool {
+        self.inbox.borrow().front().is_some_and(|msg| !msg.1.is_empty())
+    }
     pub fn front<T>(&self, f: impl FnOnce(&[u8], &[Object]) -> Result<T, i64>) -> Result<T, i64> {
         let mut q = self.inbox.borrow_mut();
         let Message(data, handles, consumed) = q.front().ok_or(if self.peer.strong_count() == 0 {
-            vibe_abi::err::PEER_CLOSED
+            yarixos_abi::err::PEER_CLOSED
         } else {
-            vibe_abi::err::SHOULD_WAIT
+            yarixos_abi::err::SHOULD_WAIT
         })?;
         let r = f(&data[*consumed..], handles)?;
         q.pop_front();

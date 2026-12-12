@@ -1,19 +1,19 @@
 //! Host throughput numbers (not a pass/fail test):
 //!
 //! ```sh
-//! cargo test -p vibe-crypto --release --test bench -- --ignored --nocapture
+//! cargo test -p yarixos-crypto --release --test bench -- --ignored --nocapture
 //! ```
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use vibe_crypto::aead::{Aes128Gcm, Aes256Gcm, ChaCha20Poly1305};
-use vibe_crypto::cipher::ChaCha20;
-use vibe_crypto::ed25519::SigningKey;
-use vibe_crypto::hash::{Hash, Sha256, Sha512};
-use vibe_crypto::mac::{HmacSha256, Poly1305};
-use vibe_crypto::rand::Csprng;
-use vibe_crypto::x25519;
+use yarixos_crypto::aead::{Aes128Gcm, Aes256Gcm, ChaCha20Poly1305};
+use yarixos_crypto::cipher::ChaCha20;
+use yarixos_crypto::ed25519::SigningKey;
+use yarixos_crypto::hash::{Hash, Sha256, Sha512};
+use yarixos_crypto::mac::{HmacSha256, Poly1305};
+use yarixos_crypto::rand::Csprng;
+use yarixos_crypto::x25519;
 
 /// Runs `f` until `min` has elapsed; returns calls per second.
 fn rate(min: Duration, mut f: impl FnMut()) -> f64 {

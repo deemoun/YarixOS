@@ -126,7 +126,7 @@ pub(super) fn call(n: u64, a: [u64; 6]) -> Result<u64, i64> {
                         };
                         if matches!(
                             wait(
-                                &[(listener.signals().unwrap(), vibe_abi::signals::READABLE)],
+                                &[(listener.signals().unwrap(), yarixos_abi::signals::READABLE)],
                                 None,
                                 proc::current_should_stop
                             ),

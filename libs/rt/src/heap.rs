@@ -13,7 +13,7 @@ use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use vibe_abi::vm;
+use yarixos_abi::vm;
 
 use crate::sync::RawMutex;
 use crate::sys;

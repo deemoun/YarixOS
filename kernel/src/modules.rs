@@ -1,6 +1,6 @@
 //! Lookup shared by native process loaders. Only verified bytes reach the ELF loader.
 use alloc::{format, vec::Vec};
-use vibe_crypto::ed25519::VerifyingKey;
+use yarixos_crypto::ed25519::VerifyingKey;
 use yarix_update::{Arch, MAX_PAYLOAD, OVERHEAD};
 
 pub fn executable(

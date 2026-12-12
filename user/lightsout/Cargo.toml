@@ -1,0 +1,12 @@
+[package]
+name = "lightsout"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "lightsout"
+test = false
+bench = false
+
+[dependencies]
+yarix-sdk.workspace = true

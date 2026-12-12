@@ -1,7 +1,7 @@
 //! Walk the HTML5 tree built by the isolated NetSurf DOM worker.
 use alloc::{format, string::String, vec::Vec};
-use vibe_html::tokenizer::{Attr, MAX_ATTRS, MAX_NAME, MAX_VALUE, Sink, Tag};
-use vibe_rt::{
+use yarixos_html::tokenizer::{Attr, MAX_ATTRS, MAX_NAME, MAX_VALUE, Sink, Tag};
+use yarixos_rt::{
     process::Command,
     session,
     time::{Duration, Instant},
@@ -65,7 +65,7 @@ pub fn parse(html: &str, sink: &mut impl Sink) -> Result<(), String> {
     let capture = session::capture(
         Command::new("/bin/netsurf-dom"),
         html.as_bytes(),
-        8 * vibe_webclient::LIMIT,
+        8 * yarixos_webclient::LIMIT,
         Some(Instant::after(Duration::from_secs(15))),
     )
     .map_err(|e| format!("Starting NetSurf HTML parser failed ({e:?})"))?;

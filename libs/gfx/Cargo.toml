@@ -1,5 +1,5 @@
 [package]
-name = "vibe-gfx"
+name = "yarixos-gfx"
 version.workspace = true
 edition.workspace = true
 

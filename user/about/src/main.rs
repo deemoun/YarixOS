@@ -10,11 +10,11 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 
-use vibe_app::{Context, WindowOptions};
-use vibe_rt::sysinfo;
-use vibe_ui::*;
+use yarixos_app::{Context, WindowOptions};
+use yarixos_rt::sysinfo;
+use yarixos_ui::*;
 
-vibe_rt::entry!(main);
+yarixos_rt::entry!(main);
 
 #[derive(Clone)]
 enum Msg {
@@ -217,7 +217,7 @@ impl App for About {
 }
 
 fn main() -> i32 {
-    vibe_app::run(
+    yarixos_app::run(
         WindowOptions::new("About YarixOS", 460, 440)
             .app("About", Icon::Yarix)
             .min_size(380, 400)

@@ -13,15 +13,15 @@
 
 use alloc::vec::Vec;
 
-use vibe_abi::obj;
+use yarixos_abi::obj;
 
 use crate::error::{Error, Result};
 use crate::handle::{AsHandle, Handle};
 use crate::process;
 use crate::sys;
 
-pub use vibe_abi::input::*;
-pub use vibe_abi::{AbsAxis, InputDeviceInfo, InputEvent, InputQueueInfo};
+pub use yarixos_abi::input::*;
+pub use yarixos_abi::{AbsAxis, InputDeviceInfo, InputEvent, InputQueueInfo};
 
 /// An input queue handle (`obj::INPUT_QUEUE`). Wait for `signals::READABLE`.
 #[derive(Debug)]

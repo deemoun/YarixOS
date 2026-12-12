@@ -23,6 +23,8 @@ pub const SUBPIXEL_STEPS: u32 = 4;
 pub struct TextStyle<'f> {
     /// The font.
     pub font: &'f Font<'f>,
+    /// Secondary font for characters absent from the primary face.
+    pub fallback: Option<&'f Font<'f>>,
     /// Size in pixels per em.
     pub size: f32,
     /// Text color (premultiplied).
@@ -34,7 +36,13 @@ pub struct TextStyle<'f> {
 impl<'f> TextStyle<'f> {
     /// A style with kerning enabled.
     pub fn new(font: &'f Font<'f>, size: f32, color: Color) -> TextStyle<'f> {
-        TextStyle { font, size, color, kerning: true }
+        TextStyle { font, size, color, kerning: true, fallback: None }
+    }
+
+    /// Uses a second face for missing glyphs.
+    pub fn with_fallback(mut self, font: &'f Font<'f>) -> Self {
+        self.fallback = Some(font);
+        self
     }
 
     /// Line metrics of the font at this size.
@@ -53,6 +61,7 @@ impl<'f> TextStyle<'f> {
 struct Placed {
     /// `None` for a character the font lacks (drawn as a box).
     glyph: Option<GlyphId>,
+    fallback: bool,
     /// Pen position (pixels from the start of the line).
     x: f32,
     /// Advance in pixels.
@@ -69,7 +78,12 @@ fn layout(style: &TextStyle<'_>, text: &str, f: &mut dyn FnMut(usize, Placed) ->
     }
     let mut pen = 0.0f32;
     let mut prev: Option<GlyphId> = None;
+    let mut prev_fallback = false;
     for (byte, ch) in text.char_indices() {
+        let primary = font.glyph_index(ch);
+        let fallback = primary.is_none() && style.fallback.is_some();
+        let face = if fallback { style.fallback.unwrap_or(font) } else { font };
+        let scale = if fallback { face.scale(style.size) } else { s };
         let (glyph, advance) = if ch == '\t' {
             let sp = font.glyph_index(' ').map(|g| font.advance(g)).unwrap_or(font.units_per_em() / 4);
             prev = None;
@@ -77,23 +91,24 @@ fn layout(style: &TextStyle<'_>, text: &str, f: &mut dyn FnMut(usize, Placed) ->
         } else if ch.is_control() {
             continue;
         } else {
-            match font.glyph_index(ch) {
+            match primary.or_else(|| if fallback { face.glyph_index(ch) } else { None }) {
                 Some(g) => {
-                    if style.kerning
+                    if style.kerning && fallback == prev_fallback
                         && let Some(p) = prev
                     {
-                        pen += font.kerning(p, g) as f32 * s;
+                        pen += face.kerning(p, g) as f32 * scale;
                     }
                     prev = Some(g);
-                    (Some(g), font.advance(g) as f32 * s)
+                    (Some(g), face.advance(g) as f32 * scale)
                 }
                 None => {
                     prev = None;
-                    (None, font.advance(0) as f32 * s)
+                    (None, if crate::han::has_glyph(ch) { style.size } else { font.advance(0) as f32 * s })
                 }
             }
         };
-        let placed = Placed { glyph, x: pen, advance };
+        prev_fallback = fallback;
+        let placed = Placed { glyph, fallback, x: pen, advance };
         if ch != '\t' && !f(byte, placed) {
             return pen;
         }
@@ -183,7 +198,7 @@ fn draw_run(canvas: &mut Canvas<'_>, cache: &mut GlyphCache, style: &TextStyle<'
     let steps = SUBPIXEL_STEPS as f32;
     let lut = *cache.lut_for(color);
     let mut visible_end = true;
-    let width = layout(style, text, &mut |_, p| {
+    let width = layout(style, text, &mut |byte, p| {
         let x = base_x + p.x;
         if x > clip.right() as f32 + 1.0 {
             visible_end = false;
@@ -197,12 +212,17 @@ fn draw_run(canvas: &mut Canvas<'_>, cache: &mut GlyphCache, style: &TextStyle<'
         let (xi, sub) = if q >= SUBPIXEL_STEPS { (fx as i32 + 1, 0) } else { (fx as i32, q) };
         match p.glyph {
             Some(g) => {
-                if let Some(e) = cache.get(font, g, size, sub) {
+                let face = if p.fallback { style.fallback.unwrap_or(font) } else { font };
+                if let Some(e) = cache.get(face, g, size, sub) {
                     let at = Point::new(xi + e.left, y + e.top);
                     canvas.fill_coverage_lut(&e.data, e.w as i32, e.h as i32, at, color, Some(&lut));
                 }
             }
             None if p.advance >= 3.0 => {
+                let em = round(size).max(1.0) as i32;
+                let rect = Rect::new(xi, y - em * 14 / 16, em, em);
+                if let Some(ch) = text[byte..].chars().next()
+                    && crate::han::draw(canvas, ch, rect, color) { return true; }
                 // Missing glyph: an outlined box of cap height.
                 let h = (round(cap) as i32).max(3);
                 let r = Rect::new(round(x + p.advance * 0.1) as i32, y - h, (p.advance * 0.8) as i32, h);

@@ -9,8 +9,8 @@ pub mod svg;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vibe_gfx::Color;
-    use vibe_html::tokenizer::{Attr, Tag};
+    use yarixos_gfx::Color;
+    use yarixos_html::tokenizer::{Attr, Tag};
 
     #[test]
     fn responsive_theme_and_nested_selectors() {
@@ -108,8 +108,8 @@ mod tests {
 #[cfg(test)]
 mod boxes {
     use crate::css::{Justify, Sheet, Size};
-    use vibe_gfx::{Color, Rect, Surface};
-    use vibe_html::tokenizer::Tag;
+    use yarixos_gfx::{Color, Rect, Surface};
+    use yarixos_html::tokenizer::Tag;
     #[test]
     fn card_edges_and_pixels() {
         let mut sheet = Sheet::default();

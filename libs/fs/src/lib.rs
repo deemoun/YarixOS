@@ -1,12 +1,12 @@
-//! # vibe-fs — the persistent filesystem of vibeOS
+//! # yarix-fs — the persistent filesystem of vibeOS
 //!
 //! A small copy-on-write filesystem for a virtio-blk disk, as a pure library: `no_std` +
 //! `alloc`, no globals, no clock (timestamps come from a caller-supplied [`Clock`]), generic
 //! over a [`BlockDevice`] that mirrors the kernel's. The same code builds and checks disk
-//! images on the host ([`host`], feature `std`, and the `vibefs` example).
+//! images on the host ([`host`], feature `std`, and the `yarix-fs` example).
 //!
 //! ```
-//! use vibe_fs::{format, FormatOptions, Fs, Kind, MemDevice, MountOptions, ROOT_INO};
+//! use yarix_fs::{format, FormatOptions, Fs, Kind, MemDevice, MountOptions, ROOT_INO};
 //!
 //! let dev = MemDevice::new(8 << 20);
 //! format(&dev, &FormatOptions::default()).unwrap();
@@ -183,6 +183,8 @@ pub trait SectorReader: Send + Sync {
     /// Read exactly one logical block.
     fn read_sector(&self,lba:u64,out:&mut[u8])->Result<()>;
 }
+pub mod gpt;
+pub mod fat32_layout;
 mod file;
 mod fs;
 mod fsck;

@@ -10,10 +10,10 @@ mod inspector;
 mod platform;
 use alloc::{format, vec, vec::Vec};
 use platform::{Firmware, Input};
-use vibe_gfx::{Canvas, Color, GlyphCache, Point, Size, TextStyle, draw_text};
-use vibe_proto::{Button, Damage, Event, Rect, Request, WindowFlags, WindowKind};
-use vibe_ui::{Fonts, leak_font};
-use vibe_wm::{ClientId, ClientMemory, Config, Engine, HostAction};
+use yarixos_gfx::{Canvas, Color, GlyphCache, Point, Size, TextStyle, draw_text};
+use yarixos_proto::{Button, Damage, Event, Rect, Request, WindowFlags, WindowKind};
+use yarixos_ui::{Fonts, leak_font};
+use yarixos_wm::{ClientId, ClientMemory, Config, Engine, HostAction};
 
 struct Pixels(Vec<u32>);
 impl ClientMemory for Pixels {
@@ -86,7 +86,7 @@ fn window(
     let (w, h) = (w as u32, h as u32);
     for request in [
         Request::Hello {
-            version: vibe_proto::VERSION,
+            version: yarixos_proto::VERSION,
             app_name: title.into(),
             icon: 0,
         },
@@ -129,7 +129,7 @@ fn desktop(fw: &mut Firmware) -> Option<()> {
     };
     let (w, h) = fw.size;
     let mut hardware = inspector::Inspector::scan(fw);
-    let apps = vibe_wm::apps::parse(
+    let apps = yarixos_wm::apps::parse(
         "Hardware Inspector,settings,/hardware\nAbout YarixOS,info,/about\nSwitch theme,settings,/theme\nShut down,power,/off",
     )
     .entries;

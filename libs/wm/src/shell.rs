@@ -9,11 +9,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use vibe_gfx::{
+use yarixos_gfx::{
     draw_text, draw_text_elided, measure, BlitMode, Canvas, Color, Filter, GlyphCache, Point, Rect, Size, Surface,
     TextStyle,
 };
-use vibe_ui::{Icon, IconCache, Scale};
+use yarixos_ui::{Icon, IconCache, Scale};
 
 use crate::keymap::Layout;
 use crate::look::{Look, PANEL_H, PANEL_MARGIN};
@@ -55,7 +55,7 @@ impl<const N: usize> Write for Buf<N> {
 
 /// A UI-font style; `size` is logical (scaled here).
 fn style(look: &Look, size: f32, color: Color) -> TextStyle<'static> {
-    TextStyle::new(look.ui.fonts.ui, look.pxf(size), color)
+    TextStyle::new(look.ui.fonts.ui, look.pxf(size), color).with_fallback(look.ui.fonts.mono)
 }
 
 /// Baseline that vertically centres a line of `st` in a box of height `h` starting at `y`.
@@ -85,7 +85,7 @@ pub(crate) fn desktop_tile(item: &AppEntry, look: &Look, g: &mut GlyphCache, ico
 }
 
 fn text_centered(c: &mut Canvas<'_>, g: &mut GlyphCache, st: &TextStyle<'_>, r: Rect, s: &str) {
-    let e = vibe_gfx::elide(st, s, r.w as f32);
+    let e = yarixos_gfx::elide(st, s, r.w as f32);
     let x = r.x + ((r.w as f32 - e.width) / 2.0) as i32;
     draw_text_elided(c, g, st, Point::new(x, baseline(st, r.y, r.h)), s, r.w as f32);
 }
@@ -105,7 +105,7 @@ fn app_badge(c: &mut Canvas<'_>, look: &Look, badge: Rect, accent: Color) {
 // ---------------------------------------------------------------------------------------------
 // Clock
 
-use vibe_ui::calendar::{civil, Month};
+use yarixos_ui::calendar::{civil, Month};
 
 /// What the clock shows for a given time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,6 +349,7 @@ impl Panel {
 
 /// Everything the panel shows, gathered by the engine.
 pub(crate) struct PanelState<'a> {
+    pub pinyin: &'a crate::pinyin::Pinyin,
     pub wins: &'a [Window],
     pub focus: Option<u32>,
     pub launcher_open: bool,
@@ -493,6 +494,11 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     let chip = Rect::new(lr.x + cx5, lr.y + cy9, lr.w - 2 * cx5, lr.h - 2 * cy9);
     c.stroke_rounded_rect(chip, pxf(5.0), l as f32, colors.border_strong);
     text_centered(&mut c, g, &style(look, 11.5, colors.text_dim), chip, st.layout.short_name());
+    if st.pinyin.active() {
+        let area = Rect::new(lb.right() + px(4), lr.y, lr.x - lb.right() - px(8), lr.h);
+        c.fill_rect(area, colors.surface);
+        text_centered(&mut c, g, &style(look, 15.0, colors.text), area, &st.pinyin.label());
+    }
     // Clock.
     if let Some(bg) = bg_for(PanelHit::Clock, false) {
         c.fill_rounded_rect(cr, pxf(10.0), bg);
@@ -522,13 +528,63 @@ pub(crate) enum LauncherHit {
     Inside,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Category { Accessories, Files, Internet, Media, Games, Development, System, Other }
+
+impl Category {
+    const ALL: [Self; 8] = [Self::Accessories, Self::Files, Self::Internet, Self::Media,
+        Self::Games, Self::Development, Self::System, Self::Other];
+
+    fn of(app: &AppEntry) -> Self {
+        match app.name.as_str() {
+            "Help" | "About YarixOS" | "System Log" | "Application Installer" => Self::System,
+            "DOSBox Pure" | "Game 3D" | "Lights Out" => Self::Games,
+            "Gemini Commander" => Self::Files,
+            "FeatherPad" => Self::Accessories,
+            "Player" => Self::Media,
+            "Widgets" | "APK Inspector" => Self::Development,
+            _ => match app.icon {
+                Icon::Folder | Icon::Navigator => Self::Files,
+                Icon::Browser | Icon::Wifi | Icon::Network => Self::Internet,
+                Icon::Play | Icon::Volume | Icon::Image => Self::Media,
+                Icon::Terminal | Icon::Agent => Self::Development,
+                Icon::Settings | Icon::Monitor | Icon::Drive | Icon::Cpu | Icon::Eye => Self::System,
+                Icon::Edit | Icon::Calculator | Icon::Clock | Icon::Counter | Icon::Note => Self::Accessories,
+                _ => Self::Other,
+            }
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Accessories => "Accessories", Self::Files => "File managers",
+            Self::Internet => "Internet", Self::Media => "Multimedia", Self::Games => "Games",
+            Self::Development => "Developer tools", Self::System => "System", Self::Other => "Other apps",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LauncherEntry { App(usize), Folder(Category), Back }
+
+impl LauncherEntry {
+    fn presentation(self, apps: &[AppEntry]) -> (&str, Icon) {
+        match self {
+            Self::App(i) => (&apps[i].name, apps[i].icon),
+            Self::Folder(category) => (category.name(), Icon::Folder),
+            Self::Back => ("Back to categories", Icon::ArrowLeft),
+        }
+    }
+}
+
 pub(crate) struct Launcher {
     pub open: bool,
     /// Open/close fade: (start, opening).
     pub anim: Option<(u64, bool)>,
     pub rect: Rect,
     pub query: String,
-    pub matches: Vec<usize>,
+    pub matches: Vec<LauncherEntry>,
+    pub category: Option<Category>,
     pub sel: usize,
     pub hover: Option<LauncherHit>,
     pub cache: Surface<'static>,
@@ -557,6 +613,7 @@ impl Launcher {
             rect: Rect::EMPTY,
             query: String::new(),
             matches: Vec::new(),
+            category: None,
             sel: 0,
             hover: None,
             cache: Surface::new(0, 0),
@@ -596,10 +653,16 @@ impl Launcher {
     pub fn filter(&mut self, apps: &[AppEntry]) {
         self.matches.clear();
         let q = self.query.as_str();
-        for (i, a) in apps.iter().enumerate() {
-            if q.is_empty() || contains_ci(&a.name, q) {
-                self.matches.push(i);
-            }
+        if !q.is_empty() {
+            self.matches.extend(apps.iter().enumerate().filter(|(_, a)| contains_ci(&a.name, q))
+                .map(|(i, _)| LauncherEntry::App(i)));
+        } else if let Some(category) = self.category {
+            self.matches.extend(apps.iter().enumerate().filter(|(_, a)| Category::of(a) == category)
+                .map(|(i, _)| LauncherEntry::App(i)));
+            self.matches.push(LauncherEntry::Back);
+        } else {
+            self.matches.extend(Category::ALL.into_iter().filter(|category| apps.iter().any(|a| Category::of(a) == *category))
+                .map(LauncherEntry::Folder));
         }
         self.sel = self.sel.min(self.matches.len().saturating_sub(1));
         self.reveal_selection();
@@ -769,7 +832,7 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
     c.fill_rect(Rect::new(tx + w as i32 + lw, field.y + m12, px(2), field.h - 2 * m12), colors.accent);
     // Section caption.
     let cap = style(look, 12.0, colors.text_dim);
-    let caption = if l.query.is_empty() { "Applications" } else { "Results" };
+    let caption = if l.query.is_empty() { l.category.map_or("Categories", Category::name) } else { "Results" };
     draw_text(&mut c, g, &cap, Point::new(px(L_PAD + 2), px(98)), caption);
     // Grid.
     if matches.is_empty() {
@@ -779,7 +842,7 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         text_centered(&mut c, g, &style(look, 14.0, colors.text_dim), r, msg.as_str());
     }
     for (k, (&app, t)) in matches.iter().zip(&tiles).enumerate() {
-        let Some(a) = apps.get(app) else { continue };
+        let (label, icon) = app.presentation(apps);
         let i4 = px(4);
         let cell = t.inset(i4, i4);
         let k = start + k;
@@ -791,11 +854,11 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look, 
         }
         let bs = px(52);
         let badge = Rect::new(cell.x + (cell.w - bs) / 2, cell.y + px(10), bs, bs);
-        let accent = a.icon.app_accent(look.dark);
+        let accent = icon.app_accent(look.dark);
         app_badge(&mut c, look, badge, accent);
-        icons.draw_centered(&mut c, a.icon, badge, px(32), accent);
+        icons.draw_centered(&mut c, icon, badge, px(32), accent);
         let name = Rect::new(cell.x + i4, badge.bottom() + px(6), cell.w - 2 * i4, px(20));
-        text_centered(&mut c, g, &style(look, 13.0, colors.text), name, &a.name);
+        text_centered(&mut c, g, &style(look, 13.0, colors.text), name, label);
     }
     // Footer.
     let foot = px(L_FOOT);
@@ -845,11 +908,11 @@ fn render_classic_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look,
     let search = Rect::new(px(5), px(5), rect.w - px(10), px(26));
     c.fill_rect(search, colors.input);
     look.ui.bevel(&mut c, search, true);
-    let caption = if l.query.is_empty() { "Search apps" } else { &l.query };
+    let caption = if l.query.is_empty() { l.category.map_or("Search apps", Category::name) } else { &l.query };
     draw_text_elided(&mut c, glyphs, &style(look, 13.0, colors.text),
                      Point::new(px(12), px(23)), caption, (search.w - px(14)) as f32);
     for (index, row) in entries {
-        let app = &apps[l.matches[index]];
+        let (label, icon) = l.matches[index].presentation(apps);
         let selected = match l.hover {
             Some(LauncherHit::App(hover)) => hover == index,
             _ => l.sel == index,
@@ -857,10 +920,10 @@ fn render_classic_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look,
         if selected { c.fill_rect(row, colors.accent); }
         let ink = if selected { colors.on_accent } else { colors.text };
         let badge = Rect::new(row.x + px(5), row.y, px(25), row.h);
-        icons.draw_centered(&mut c, app.icon, badge, px(17), if selected { ink } else { app.icon.app_accent(false) });
+        icons.draw_centered(&mut c, icon, badge, px(17), if selected { ink } else { icon.app_accent(false) });
         let text = style(look, 14.0, ink);
         draw_text_elided(&mut c, glyphs, &text, Point::new(badge.right() + px(6), baseline(&text, row.y, row.h)),
-                         &app.name, (row.w - px(42)) as f32);
+                         label, (row.w - px(42)) as f32);
     }
     for (next, button, enabled) in arrows {
         look.ui.bevel(&mut c, button, l.hover == Some(LauncherHit::Page(next)));
@@ -1052,13 +1115,13 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
         };
         let month = Month::containing(days);
         let mut label = Buf::<32>::new();
-        let _ = write!(label, "{} {}", vibe_ui::calendar::MONTHS[month.number as usize - 1], month.year);
+        let _ = write!(label, "{} {}", yarixos_ui::calendar::MONTHS[month.number as usize - 1], month.year);
         text_centered(&mut c, g, &title, header, label.as_str());
         let body = style(look, 13.0, colors.text);
         for i in 0..49 {
             let cell = Rect::new(px(12 + (i % 7) as i32 * 32), px(36 + (i / 7) as i32 * 24), px(32), px(24));
             if i < 7 {
-                text_centered(&mut c, g, &body, cell, vibe_ui::calendar::WEEK[i]);
+                text_centered(&mut c, g, &body, cell, yarixos_ui::calendar::WEEK[i]);
             } else if let Some(day) = month.cell(i - 7) {
                 if month.first + i64::from(day - 1) == days {
                     c.fill_rounded_rect(cell, pxf(6.0), look.btn_hover);
@@ -1126,7 +1189,7 @@ pub(crate) fn render_menu(m: &mut Menu, st: &MenuState, look: &Look, g: &mut Gly
             _ => None,
         };
         if let Some(on) = toggle {
-            // A miniature switch, matching vibe-ui's.
+            // A miniature switch, matching yarixos-ui's.
             let (tw, th) = (px(32), px(18));
             let t = Rect::new(r.right() - px(10) - tw, r.y + (r.h - th) / 2, tw, th);
             let half = th / 2;

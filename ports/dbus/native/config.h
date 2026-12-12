@@ -30,3 +30,4 @@
 #define DBUS_RUNSTATEDIR "/run"
 #define DBUS_SESSION_SOCKET_DIR "/tmp"
 #define DBUS_DAEMON_NAME "dbus-daemon"
+#define HAVE_UNIX_FD_PASSING 1

@@ -3,14 +3,14 @@
 //! Every crate under `user/` is a program: it is built for `aarch64-unknown-none`, stripped
 //! (only what the loader needs: ELF header, program headers, loadable segments) and installed
 //! as `/bin/<name>`. Files under `assets/` (except `*.md`) are installed at the same relative
-//! path (e.g. `/fonts/Lato-Regular.ttf`). The image format is `vibe_abi::image`. The test
+//! path (e.g. `/fonts/Lato-Regular.ttf`). The image format is `yarixos_abi::image`. The test
 //! suite (`user/tests`, `/bin/tests`) is only built and installed in the test configuration
 //! (`crate::selftest()`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vibe_abi::image::{ALIGN, ENTRY_SIZE, Entry, HEADER_SIZE, Header, MAGIC, VERSION};
+use yarixos_abi::image::{ALIGN, ENTRY_SIZE, Entry, HEADER_SIZE, Header, MAGIC, VERSION};
 
 pub const USER_TARGET: &str = "aarch64-unknown-none";
 
@@ -183,7 +183,7 @@ pub fn add_programs(
             continue;
         }
         let bytes = std::fs::read(dir.join("app.json")).map_err(|e| e.to_string())?;
-        let manifest = vibe_json::parse(&bytes)
+        let manifest = yarixos_json::parse(&bytes)
             .map_err(|_| format!("invalid manifest in {}", dir.display()))?;
         let entry = manifest
             .get("entry")
@@ -371,7 +371,7 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
     ] {
         let path = dbus.join(format!("{name}.gz"));
         let compressed = std::fs::read(&path).map_err(|e| e.to_string())?;
-        let elf = vibe_flate::gzip::decompress(&compressed, if name == "desktop-services" { 32 << 20 } else { 8 << 20 }).map_err(|e| format!("{name}: {e:?}"))?;
+        let elf = yarixos_flate::gzip::decompress(&compressed, if name == "desktop-services" { 32 << 20 } else { 8 << 20 }).map_err(|e| format!("{name}: {e:?}"))?;
         let dest = match name {
             "qt-dbus-echo" => "examples/dbus",
             "desktop-services" => "bin",
@@ -387,7 +387,7 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
     let player_package = root.join("ports/mpv/packages").join(format!("player-{arch}.gz"));
     let packed = std::fs::read(&player_package)
         .map_err(|e| format!("reading {}: {e}", player_package.display()))?;
-    let player = vibe_flate::gzip::decompress(&packed, 32 << 20)
+    let player = yarixos_flate::gzip::decompress(&packed, 32 << 20)
         .map_err(|e| format!("unpacking {arch} Player: {e:?}"))?;
     if !player.starts_with(b"\x7fELF") || player.get(18..20) != Some(&machine.to_le_bytes()) {
         return Err(format!("invalid {arch} Player executable"));
@@ -395,7 +395,7 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
     files.push(("bin/player".into(), player));
     let package = root.join(format!("ports/gemini/packages/gemini-{arch}.gz"));
     let compressed = std::fs::read(&package).map_err(|e| format!("reading {}: {e}", package.display()))?;
-    let gemini = vibe_flate::gzip::decompress(&compressed, 48 << 20)
+    let gemini = yarixos_flate::gzip::decompress(&compressed, 48 << 20)
         .map_err(|e| format!("unpacking Gemini Commander for {arch}: {e:?}"))?;
     if !gemini.starts_with(b"\x7fELF") || gemini.get(18..20) != Some(&machine.to_le_bytes()) {
         return Err(format!("invalid Gemini Commander executable for {arch}"));
@@ -405,13 +405,16 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
     if clock.is_file() {
         files.push(("examples/linux/QtClock.tar.gz".into(), std::fs::read(clock).map_err(|e| e.to_string())?));
     }
+    if arch == "x86_64" {
+        files.push(("linux/app-command".into(),std::fs::read(root.join("ports/linux-runtime/x86_64/app-command")).map_err(|e|e.to_string())?));
+    }
     let opener = std::fs::read(root.join("ports/linux-runtime").join(arch).join("open-cli")).map_err(|e| e.to_string())?;
     for name in ["open", "xdg-open"] {
         files.push((format!("linux/bin/{name}"), opener.clone()));
     }
     let busybox = std::fs::read(root.join("ports/linux-runtime").join(arch).join("bin/busybox")).map_err(|e| e.to_string())?;
     // The image packer shares identical data pages for these multicall entries.
-    for applet in ["sh", "wc", "cat", "ls", "grep", "sort", "head", "tail", "tr", "mkdir", "cp", "mv", "rm", "uname", "env", "printf", "true", "false", "touch", "pwd", "echo", "sleep"] {
+    for applet in ["sh", "wc", "cat", "ls", "grep", "sort", "head", "tail", "tr", "mkdir", "chmod", "cp", "mv", "rm", "uname", "env", "printf", "true", "false", "touch", "pwd", "echo", "sleep"] {
         files.push((format!("linux/bin/{applet}"), busybox.clone()));
     }
     if arch == "x86_64" {

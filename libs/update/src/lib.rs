@@ -1,6 +1,6 @@
 //! Signed userspace executable packages for the YarixOS base image.
 #![no_std]
-use vibe_crypto::{
+use yarixos_crypto::{
     ed25519::{Signature, SigningKey, VerifyingKey},
     hash::{Hash, Sha256},
 };
