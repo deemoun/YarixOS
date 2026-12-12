@@ -1,4 +1,6 @@
 //! A single writable data volume. Probe existing yarix-fs media; formatting is a host operation.
+#[path = "data_partition.rs"]
+mod data_partition;
 use super::{
     memory,
     virtio::{self, Device, Queue},
@@ -195,7 +197,7 @@ pub fn mount() {
         let dev: &'static dyn BlockDevice = alloc::boxed::Box::leak(dev);
         // SAFETY: boot owns this slot until userspace starts.
         unsafe { *RAW.0.get() = Some(dev); }
-        match Fs::mount(alloc::boxed::Box::new(dev) as alloc::boxed::Box<dyn BlockDevice>, options) {
+        match data_partition::data_device(dev).and_then(|data|Fs::mount(data, options)) {
             Ok(fs) => {
                 // SAFETY: one-time installation before init starts.
                 unsafe {

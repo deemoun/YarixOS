@@ -7,6 +7,7 @@ mod resize;
 mod formats;
 mod eject;
 mod image;
+mod installer;
 use alloc::{format, string::String, vec::Vec};
 use image::{Spec, TYPES};
 use yarix_sdk::{
@@ -826,6 +827,7 @@ fn current_storage() -> Storage {
 fn main() -> i32 {
     let args: Vec<_> = yarixos_rt::process::args().skip(1).collect();
     if args.as_slice()==["--eject"]{return eject::run_picker()}
+    if args.as_slice() == ["--installer"] { return installer::show(); }
     if args.is_empty() {
         return run(
             WindowOptions::new("Disk Partitioner", 780, 520)
@@ -839,6 +841,10 @@ fn main() -> i32 {
     use core::fmt::Write;
     let result = (|| -> image::Result<Vec<String>> {
         match args.as_slice() {
+            ["--install-image", mode, source, dest] => {
+                let bios = match *mode { "bios" => true, "uefi" => false, _ => return Err("Choose bios or uefi".into()) };
+                Ok(alloc::vec![installer::install_image(source, dest, bios)?])
+            }
             ["--backup", mode, source, dest] => {
                 let kind = ["full","mbr","efi"].iter().position(|k|k==mode).ok_or("Use full, mbr or efi")?;
                 let cap=yarixos_rt::process::take_startup_handle_of_type(yarixos_rt::abi::obj::RESOURCE);

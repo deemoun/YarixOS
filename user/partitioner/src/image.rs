@@ -43,7 +43,7 @@ pub fn check(s: &Spec) -> Result<()> {
     }
     Ok(())
 }
-fn guid() -> Result<Guid> {
+pub(super) fn guid() -> Result<Guid> {
     let mut bytes = [0u8; 16];
     if yarixos_rt::sys::random(&mut bytes).map_err(err)? != 16 {
         return Err("Random identifier unavailable".into());
