@@ -112,7 +112,7 @@ unsafe extern "C" {
     fn native_enter(root: usize, frame: *const Frame, fp: *const FpState);
     fn keyboard_irq();
     fn mouse_irq();
-    fn pci_irq();
+    fn xhci_irq(); fn spurious_irq(); fn pci_irq();
     fn pci_master_irq();
     fn serial_irq();
     fn legacy_irq();
@@ -312,7 +312,7 @@ pub fn boot(image: usize) -> ! {
                 36 => serial_irq,
                 35 | 37..=39 => pci_master_irq,
                 40..=43 | 45..=47 => pci_irq,
-                128 => syscall_gate,
+                48 => xhci_irq, 255 => spurious_irq, 128 => syscall_gate,
                 _ => default_fault,
             } as *const () as usize;
             let gate = (idt + i * 16) as *mut u64;
@@ -365,6 +365,8 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     let s = unsafe { (&mut *CPU.0.get()).as_mut().unwrap() };
     s.ticks += NESTED_TICKS.swap(0, Ordering::Relaxed);
     ENTRY_TICKS.store(s.ticks, Ordering::Relaxed);
+    crate::xhci::changes();
+    crate::battery::update(s.ticks);
     drop(s.retired.take());
     let mut exited = false;
     let mut parked = false;
@@ -505,7 +507,9 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         crate::screen::milestone(4, b"System image ready - starting input");
         crate::console::init();
         crate::uhci::init();
-        crate::ac97::init();
+        crate::xhci::init();
+        crate::audio::init();
+        crate::battery::init();
         crate::console::output(
             concat!(
                 "YarixOS ",
@@ -519,13 +523,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         if crate::platform::base_system() {
             crate::console::output(b"Boot base system: modules disabled\n");
         }
-        crate::screen::milestone(5, if crate::ps2::active() || crate::uhci::keyboard() { b"Keyboard detected - preparing data" } else { b"No supported keyboard - preparing data" });
+        crate::screen::milestone(5, if crate::ps2::active() || crate::uhci::keyboard() || crate::xhci::keyboard() { b"Keyboard detected - preparing data" } else { b"No supported keyboard - preparing data" });
         crate::disk::mount();
         if !crate::platform::try_mode() { crate::shared::mount(); }
         crate::screen::milestone(6, if crate::platform::try_mode() { b"Temporary /data ready - starting desktop" } else if crate::disk::stats().is_ok() { b"Disk /data ready - starting desktop" } else { b"No writable /data - starting desktop" });
         let mut handles = alloc::vec![Object::Console, Object::Input];
         if !crate::platform::base_system()
-            && (crate::ps2::active() || crate::uhci::keyboard())
+            && (crate::ps2::active() || crate::uhci::keyboard() || crate::xhci::keyboard())
             && let Some(mode) = crate::screen::info()
         {
             let pages = mode.fb_size as usize / 4096;
@@ -554,10 +558,12 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     }
     userspace::wake(s);
     while s.queue.is_empty() && !s.parked.is_empty() {
-        crate::console::idle(s.parked.iter().any(|t| userspace::has_deadline(t)));
+        crate::console::idle(crate::battery::active() || s.parked.iter().any(|t| userspace::has_deadline(t)));
+        crate::xhci::changes();
         let idle = NESTED_TICKS.swap(0, Ordering::Relaxed);
         s.idle_ticks += idle;
         s.ticks += idle;
+        crate::battery::update(s.ticks);
         userspace::wake(s);
     }
     if let Some(next) = s.queue.pop_front() {

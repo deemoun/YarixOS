@@ -10,6 +10,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def data_controller(nvme):
+    if nvme:
+        return "nvme,drive=userdata,serial=YARIX-DATA"
+    return "virtio-blk-pci,drive=userdata,disable-legacy=on"
+
+
 def default_image():
     if sys.platform == "darwin":
         state = Path.home() / "Library/Application Support"

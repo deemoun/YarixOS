@@ -16,6 +16,7 @@ fn notch(eng: &Engine) -> i32 {
 /// Pointer state accumulated between `SYN_REPORT`s.
 #[derive(Default)]
 pub struct Decoder {
+    pads: alloc::collections::BTreeMap<u8, yarixos_wm::gamepad::Pad>,
     x: Option<i32>,
     y: Option<i32>,
     dx: i32,
@@ -31,6 +32,23 @@ pub struct Decoder {
 impl Decoder {
     pub fn feed(&mut self, eng: &mut Engine, now: u64, evs: &[InputEvent]) {
         for e in evs {
+            if e.kind == input::KIND_GAMEPAD {
+                self.pads.entry(e.device).or_default().feed(
+                    e.ev_type,
+                    e.code,
+                    e.value,
+                    |code, down| {
+                        if code == input::BTN_LEFT {
+                            if let Some(b) = yarixos_wm::button_from_evdev(code) {
+                                eng.pointer_button(now, b, down);
+                            }
+                        } else {
+                            eng.key(now, code, down);
+                        }
+                    },
+                );
+                continue;
+            }
             match (e.ev_type, e.code) {
                 (input::EV_ABS, input::ABS_X) => self.x = Some(e.value),
                 (input::EV_ABS, input::ABS_Y) => self.y = Some(e.value),

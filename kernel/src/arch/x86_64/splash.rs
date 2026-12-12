@@ -182,7 +182,7 @@ pub fn console_fallback() {
     if crate::platform::base_system() {
         milestone(6, b"Base system - recovery console active");
         finish();
-    } else if !crate::ps2::active() && !crate::uhci::keyboard() {
+    } else if !crate::ps2::active() && !crate::uhci::keyboard() && !crate::xhci::keyboard() {
         milestone(6, b"No supported keyboard - serial console active");
     } else {
         milestone(6, b"Display unavailable - console active");

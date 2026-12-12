@@ -25,8 +25,12 @@ mod bootinfo;
 mod rq;
 use tasks::Thread;
 mod acpi;
+mod battery;
 mod ac97;
+mod audio;
+mod hda;
 mod ahci;
+mod nvme;
 #[path = "../../modules.rs"]
 mod modules;
 mod screen;
@@ -52,6 +56,8 @@ mod rtc;
 mod pci;
 mod ps2;
 mod uhci;
+mod pcio;
+mod xhci;
 mod removable;
 mod shared;
 mod virtio;
@@ -96,6 +102,13 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
     let info = bootinfo::publish(info);
     warn!("YarixOS native x86-64 kernel base={image:#x}");
     if let Some(t) = acpi {
+        for cell in t.batteries.iter(){
+            match cell.percent() {
+                Some(p) => warn!("ACPI battery {}: boot charge {p}%", cell.name()),
+                None => warn!("ACPI battery {}: boot charge unknown", cell.name()),
+            }
+        }
+        let _=battery::BATTERIES.set(t.batteries);
         if let Some(sleep) = t.sleep { platform::SLEEP.call_once(|| sleep); }
         warn!(
             "ACPI MADT={} CPUs={} local APIC={:#x}",

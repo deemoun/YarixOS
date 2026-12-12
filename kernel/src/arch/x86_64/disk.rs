@@ -183,7 +183,8 @@ pub fn mount() {
     }
     let dev = Blk::new()
         .map(|d| {let parent=d.dev.bdf();(alloc::boxed::Box::new(d) as alloc::boxed::Box<dyn BlockDevice>,Some(parent),"virtio-blk")})
-        .or_else(|| super::ahci::Disk::new().map(|d| (alloc::boxed::Box::new(d) as _,super::ahci::bdf(),"SATA AHCI")));
+        .or_else(|| super::ahci::Disk::new().map(|d| (alloc::boxed::Box::new(d) as _,super::ahci::bdf(),"SATA AHCI")))
+        .or_else(|| super::nvme::Disk::new().map(|d| (alloc::boxed::Box::new(d) as _,super::nvme::bdf(),"NVMe")));
     if let Some((dev,parent,driver)) = dev {
         use yarixos_abi::hardware as hw;
         let mut disk=hw::Device{category:hw::DISK,first:dev.block_size() as u32,second:dev.read_only() as u32,blocks:dev.num_blocks(),..hw::Device::EMPTY};

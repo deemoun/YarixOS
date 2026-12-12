@@ -189,7 +189,11 @@ handles to start the desktop. Base-system mode preserves the framebuffer console
 Use bootlog for recent startup diagnostics. The native firmware surface uses a supervisor-only
 mapping and a separate userspace shadow VMO. Keep the standalone live desktop independent.
 Native x86 accepts a boot-protocol USB keyboard alongside a USB boot mouse or QEMU tablet on the two root ports of a UHCI controller. The controller uses PCI INTx for reports. Both ARM and x86 use the FAT16/32 and ISO 9660 readers in libs/fs, the read-only logical block interface, the kernel filesystem adapter, shared bulk-only SCSI commands and HID boot-report decoding. Device transitions notify inventory and log watchers. Native Settings uses standard VGA modes when available and scaled firmware scanout otherwise. Boot-attached UHCI bulk-only storage mounts read-only under /media/usbN. Flash media use FAT16/32 on a whole device or MBR primary partition. Data CDs use primary ISO 9660 directories and 2048-byte sectors. Native x86 also accepts i8042 input and mounts an existing whole-disk yarix-fs volume
-at /data through VirtIO PCI block or SATA AHCI. Writable-handle close, mkdir and rename sync the data volume. The interactive native launcher reuses a personal disk outside the build directory. Keep automated tests isolated from it.
+at /data through VirtIO PCI block, SATA AHCI or PCI NVMe, in that priority order.
+NVMe supports namespace 1 with 512-byte logical blocks and legacy INTx. Keep
+DMA pages pinned after a timeout. Run `python3 xtask/tests/x86_persistence.py --nvme`
+against the native ISO after changing storage or PCI interrupt handling.
+Try mode skips persistent disk initialization. Writable-handle close, mkdir and rename sync the data volume. The interactive native launcher reuses a personal disk outside the build directory. Keep automated tests isolated from it.
 Place register access, inline assembly, cache maintenance, page-table encoding,
 interrupt controllers, timer discovery, secondary CPU startup, power and
 context switch mechanics under `kernel/src/arch/<target_arch>/`.
@@ -811,7 +815,16 @@ to bypass installed modules. See `libs/update/README.md` for build commands.
 
 System Log (/bin/eventlog) follows kernel and session diagnostics, with a warning/error filter and a recent-file view. Init appends to /data/log/system.log when /data is writable and replaces it atomically when the next batch would exceed 4 MiB. Editor offers a Markdown reading view for the current buffer; saves always use the source document.
 
-Native x86 AC97 PCM playback shares the desktop sound API with ARM. Keep the
+Native x86 xHCI uses MSI-X vector 48 with INTx fallback. Keep external USB
+hub notifications deferred, single-level USB 2.0 topology and the 16-packet
+UAC1 isochronous OUT queue separate from synchronous control transfers.
+Invalidate media handles before reusing mount slots. Test with --hub --hda
+--test-battery, --hub --mic, --intx and --hub --usb-audio in x86_live.py.
+See boot/x86-live/README.md for the complete commands and host Rust tests.
+Keep dynamic _BST interpretation bounded and EC access read-only and SCI
+driven. Distinguish live, static and unavailable battery measurements.
+HDA capture is a 100 ms MANAGE-only operation. HDA mixer/selector routing
+and AC97 playback share the desktop sound API with ARM. Keep the
 48 kHz stereo format, interrupt completion, bounded playback timeout and
 display-handle check for native volume changes. The native QEMU boot test
 captures `sound-test` to a WAV file and checks its stereo samples.

@@ -63,3 +63,23 @@ fn scanline_respects_subcanvas_origin_and_clip() {
         &[0, 0xff00ff00, 0xff00ff00, 0xff00ff00, 0]
     );
 }
+
+#[test]
+fn camera_and_scaled_world_keep_the_destination_size() {
+    use yarixos_gfx::game::{GridCamera, WorldBuffer};
+    let camera = GridCamera {
+        origin: [2., 3.],
+        forward: [0., 1.],
+    };
+    assert_eq!(camera.project([5., 7.]), (4., -3.));
+    let mut world = WorldBuffer::default();
+    let mut dst = Surface::new(13, 9);
+    for (scale, w, h) in [(50, 6, 4), (75, 9, 6), (100, 13, 9), (50, 6, 4)] {
+        let color = Color(0xff000000 | u32::from(scale));
+        world.draw(&mut dst.canvas(), scale, |c| {
+            assert_eq!(c.bounds(), Rect::new(0, 0, w, h));
+            c.fill_rect_copy(c.bounds(), color);
+        });
+        assert!(dst.pixels().iter().all(|&p| p == color.0));
+    }
+}

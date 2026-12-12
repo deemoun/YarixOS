@@ -41,6 +41,16 @@ ps2_gate:
  push rdx
  lea rdx,[rip+ps2_interrupt]
  jmp device_gate
+.globl spurious_irq
+spurious_irq:
+ iretq
+.globl xhci_irq
+xhci_irq:
+ push rax
+ mov al,2
+ push rdx
+ lea rdx,[rip+xhci_interrupt]
+ jmp device_gate
 .globl pci_irq
 pci_irq:
  push rax
@@ -82,12 +92,14 @@ device_gate:
  pop rdx
  pop rcx
  pop rax
+ cmp al,2
+ je 7f
  test al,al
  mov al,0x20
  jz 6f
  out 0xa0,al
 6: out 0x20,al
- pop rdx
+7: pop rdx
  pop rax
  iretq
 .globl serial_irq

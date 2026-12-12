@@ -207,7 +207,7 @@ impl Bus {
                     pipes[(d[2] >> 7) as usize] = (d[2], len);
                     if pipes.iter().all(|p| p.1 != 0) {
                         self.control(addr, [0, 9, b[5], 0, 0, 0, 0, 0], &mut [])?;
-                        if !crate::platform::try_mode() && super::removable::attach(*self, addr, pipes) {
+                        if !crate::platform::try_mode() && super::removable::attach((*self).into(), addr, pipes) {
                             return Some((0, 0, false, false));
                         }
                         return None;
@@ -242,7 +242,7 @@ struct Endpoint {
     buttons: AtomicU8,
 }
 static PORTS: [Once<Endpoint>; 8] = [const { Once::new() }; 8];
-static CONTROLLERS: [Once<u16>; 4] = [const { Once::new() }; 4];
+static CONTROLLERS: [Once<(u16, u32)>; 4] = [const { Once::new() }; 4];
 pub fn keyboard() -> bool {
     PORTS.iter().filter_map(Once::get).any(|p| p.keyboard)
 }
@@ -259,8 +259,11 @@ impl Endpoint {
         )
     }
 }
+pub fn bound(bdf: u32) -> bool {
+    CONTROLLERS.iter().filter_map(Once::get).any(|&(_, id)| id == bdf)
+}
 pub fn irq() {
-    for io in CONTROLLERS.iter().filter_map(Once::get) {
+    for (io, _) in CONTROLLERS.iter().filter_map(Once::get) {
         let status = input(*io + 2) & 0x1f;
         if status != 0 {
             output(*io + 2, status);
@@ -404,7 +407,7 @@ pub fn init() {
             put(td + 4, 0);
         }
         if bound {
-            let _ = CONTROLLERS[index].set(io);
+            let _ = CONTROLLERS[index].set((io, dev.first));
             output(io + 2, 0x3f);
             output(io + 4, 4);
             let pic = if irq >= 8 { 0xa1 } else { 0x21 };

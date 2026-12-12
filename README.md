@@ -28,6 +28,9 @@ The native QEMU launcher keeps a 512 MiB personal disk across boots and image re
 Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
 The BIOS and UEFI images share the ARM desktop application catalog. Use
 `--standalone` for the older firmware desktop with the F3 hardware inspector.
+Native x86-64 supports xHCI input and storage, a single external USB hub,
+UAC1 speaker output, Intel HD Audio playback and short privileged input
+captures. Battery readings update on a limited subset of ACPI firmware.
 See the [live boot guide](boot/x86-live/README.md).
 
 ## Run a prebuilt image
@@ -105,6 +108,14 @@ test, supply DOS `DOOM.EXE` and `DOOM1.WAD` in one directory and run
 `python3 xtask/tests/dosbox_game_audio.py arm64 GAME_DIR OUTPUT_DIR`
 or substitute `x86_64`. It records the game's first demo with music, effects,
 both enabled, and both disabled.
+
+## Play Vibe Strike
+
+Open **Games → Vibe Strike** or run `vibestrike` in Terminal. Choose a map
+and start a local Deathmatch, try Elimination or explore without enemies.
+Press Escape for match setup. On slower QEMU hosts, try 50% render scale
+and a 30 FPS limit. See the [game guide](user/vibestrike/README.md) for
+controls, screenshots and guest tests.
 
 ## Inspect and compare Android APKs
 
@@ -261,7 +272,7 @@ the ABI, build commands and tests.
 
 This is a demonstration, not a product.
 
-- It runs on QEMU's `virt` machine only. No real hardware has been tried.
+- ARM64 on QEMU `virt` is the primary test target. The x86-64 and Raspberry Pi Zero 2 W builds have different hardware and driver support.
 - One IPv6 prefix and default router per interface. IPv6 fragmentation, extension headers and DHCPv6 are unsupported. TLS 1.3 client only; one user and no file permissions.
 - The cryptography follows the constructions of audited libraries and is heavily tested, but
   it has not been audited itself. Do not trust it with real secrets.
@@ -269,7 +280,9 @@ This is a demonstration, not a product.
 
 ## Licence
 
-The code is under the [MIT licence](LICENSE). The fonts baked into the image, Lato and Source
+YarixOS uses the [MIT licence](LICENSE). Third-party ports and bundled
+packages retain their own licences. See the [port sources](ports/) and
+[distribution notices](assets/licenses/). The fonts baked into the image, Lato and Source
 Code Pro, are under the SIL Open Font License 1.1 (see `assets/fonts`).
 
 ## Directory Navigator

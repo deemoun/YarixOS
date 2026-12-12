@@ -477,7 +477,9 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 171;
+    pub const COUNT: u64 = 172;
+    /// Native HDA input, MANAGE handle and a 100 ms stereo S16LE output buffer.
+    pub const AUDIO_CAPTURE: u64 = 171;
     pub const DISK_RESIZE: u64 = 170;
     /// Detach a mounted removable drive identified by one of its filesystem IDs.
     pub const MEDIA_EJECT: u64 = 169;
@@ -931,6 +933,8 @@ pub mod input {
     pub const KIND_TABLET: u8 = 2;
     /// Relative pointer.
     pub const KIND_MOUSE: u8 = 3;
+    /// Gamepad. ABS_X/Y values are normalized to -1000..1000.
+    pub const KIND_GAMEPAD: u8 = 4;
     /// Events buffered per queue before new ones are dropped.
     pub const QUEUE_CAPACITY: usize = 1024;
     /// `INPUT_READ` `cap` limit.
@@ -1350,6 +1354,10 @@ pub mod hardware {
     pub const INPUT: u32 = 4;
     pub const PCI: u32 = 5;
     pub const PARTITION: u32 = 6;
+    /// ACPI boot snapshot. first = charge percent, second = _BST state,
+    /// ids = millivolts, blocks = rate (high) and power unit (low).
+    /// Unknown 32-bit fields use u32::MAX.
+    pub const BATTERY: u32 = 7;
 
     #[repr(C)]
     #[derive(Clone, Copy)]

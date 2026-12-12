@@ -145,6 +145,7 @@ mod clients;
 mod cursor;
 mod engine;
 mod input;
+pub mod gamepad;
 pub mod keymap;
 mod pinyin;
 mod look;

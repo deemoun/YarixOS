@@ -131,6 +131,8 @@ pub enum DeviceState {
     Ready,
     NoMedia,
     MediaChanged,
+    #[cfg(target_arch="x86_64")]
+    Updated,
     Removed,
     Failed,
 }
@@ -140,6 +142,8 @@ impl DeviceState {
             Self::Attached => "Attached",
             Self::Ready => "Ready",
             Self::NoMedia => "No media",
+            #[cfg(target_arch="x86_64")]
+            Self::Updated => "Updated",
             Self::MediaChanged => "Media changed",
             Self::Removed => "Removed",
             Self::Failed => "Failed",

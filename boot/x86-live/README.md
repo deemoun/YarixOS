@@ -119,8 +119,9 @@ The native kernel starts the shared YarixOS init and shell from a read-only
 system image. Try `ls /bin`, `echo $((6*7))`, or `/bin/false; echo $?`.
 Type `svc` to see managed services. Init handles start, stop and restart
 requests. For example, run `svc start sshd` and then `svc status sshd`.
-The native image currently has no entropy or network driver. SSH startup
-reports the missing entropy source and keeps remote login closed.
+Native entropy uses RDRAND when available. Pass `--no-rdrand` to test
+startup without it. The native QEMU harness disables networking. In that
+configuration SSH cannot listen, even with entropy and writable storage.
 
 Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
 `--bios`. The tests enter commands through the serial port. The native image includes the shared userspace desktop, Terminal and Hardware Inspector.
@@ -150,9 +151,80 @@ regression test is `python3 xtask/tests/x86_try.py` (repeat with `--bios`).
 
 For Proxmox, decompress the release's `YarixOS-data.img.gz`, import the resulting raw disk into the VM, and attach it as a **VirtIO Block** disk. Keep the ISO mounted as the boot CD. The Files app uses `/data/home` and Disk Utility shows the writable `/data` volume. An empty disk image can also be created with `python3 xtask/tests/x86_data.py ./YarixOS-data.img`.
 
+### PCI storage and hardware inspection
+
+Native x86-64 selects one data disk. It tries VirtIO block first, then SATA
+AHCI, then NVMe. An existing yarix-fs volume can occupy the disk or a Yarix
+GPT data partition. The driver does not format a disk on mount failure.
+**Try YarixOS** uses RAM and skips persistent storage.
+
+Use `./run-x86.sh --native --nvme --data target/x86-native/nvme-test.img`
+to test with a separate image. The launcher provisions the file if missing.
+Omitting `--data` in interactive mode uses the usual personal disk.
+Boot still uses the optical image. The NVMe path currently requires a
+firmware-assigned BAR, legacy PCI INTx routing, namespace 1, and 512-byte
+logical sectors without metadata. It submits one command at a time with
+a 4 KiB DMA buffer. MSI-X, hotplug and 4Kn volumes are unsupported.
+
+After building the ISO, run `python3 xtask/tests/x86_persistence.py --nvme`.
+It uses a temporary disk, restarts QEMU after file operations and checks
+that presenting the same disk with unsupported 4 KiB sectors leaves it intact.
+
+Hardware Inspector shows PCI addresses, vendor and device IDs, controller
+names and driver bindings. Check the binding and bootlog to see which devices started.
+
+### Native xHCI, Intel HD Audio and ACPI batteries
+
+Build with `./build-x86.sh --native --both`. For a session without a data
+disk use `./run-x86.sh --native --no-build --live-only --hub --hda`.
+This disables PS/2, places the keyboard behind a USB hub and uses a tablet
+on a root port. Try `sound-test` and, from the privileged COM1 shell,
+`mic-test`. The latter measures peak input over 100 ms and saves no file.
+
+The native driver handles one controller, up to 32 root ports and a single
+external USB 1.x/2.0 hub with up to 15 downstream ports. Supported devices
+include boot keyboards and mice, the QEMU tablet and bulk-only storage.
+The driver uses MSI-X vector 48 with an xAPIC and a BAR0 table, falling
+back to PCI INTx when available. Nested and SuperSpeed hubs, UAS and
+arbitrary composite devices are unsupported.
+
+For USB sound use `--usb-audio` in place of `--hda`. The boot-attached
+full-speed UAC1 output must offer alternate setting 1 with a fixed 48 kHz,
+16-bit stereo format and a 192-byte OUT packet every millisecond. It is
+used if neither HDA nor AC97 is available. No isochronous IN or feedback
+endpoint is implemented.
+
+Hardware Inspector lists up to four PNP0C0A batteries. Static readings are
+marked **Battery (boot)**. For supported dynamic `_BST` methods, the kernel
+re-evaluates the method every second and signals inventory changes. The
+bounded AML subset handles local stores, package indexing, integer
+arithmetic, shifts, bitwise operations, Timer and reads of local aligned
+8/16/32-bit EmbeddedControl fields. It requires static capacity data from
+`_BIF` or `_BIX` for percentages. EC reads require ECDT ports 0x66/0x62,
+active ACPI mode, an unused GPE0 bit and SCI on IRQ9. Timeouts disable
+the transaction path. Other namespace references, general control flow,
+firmware query methods and EC writes are unsupported. Missing readings
+remain unknown. Check `bootlog` for live values.
+
+Run the following from the repository root. Use `--bios` for SeaBIOS.
+The tests reconnect the keyboard, swap two FAT16 images at /media/usb0
+and check pointer movement. The test SSDT includes a timer-driven battery
+alternating between 50% and 75%. WAV tests check the actual stereo samples.
+The separate microphone test uses QEMU's silent input backend.
+
+```sh
+python3 xtask/tests/x86_live.py --native --no-build --hub --hda --test-battery
+python3 xtask/tests/x86_live.py --native --no-build --bios --hub --usb-audio --test-battery
+python3 xtask/tests/x86_live.py --native --no-build --bios --hub --mic --test-battery
+python3 xtask/tests/x86_live.py --native --no-build --intx --hda --test-battery
+for name in x86_codec x86_aml x86_ec; do
+    rustc --edition 2024 --test xtask/tests/$name.rs -o target/$name && target/$name
+done
+```
+
 ### Native USB pointer in Proxmox
 
-Use the native ISO with an i440fx VM and a UHCI USB controller. Enable **Use tablet for pointer**, attach the ISO and fully stop and start the VM. In the guest, run `bootlog` and look for `UHCI USB tablet ready`. Move the noVNC pointer to opposite corners, click a window and test scrolling. The driver also supports a USB boot-protocol mouse with relative motion and three buttons. A boot-protocol USB keyboard can occupy the other root port. Both devices must be present at boot. Run `python3 xtask/tests/x86_live.py --native --usb-hid --bios` to exercise the keyboard and tablet together with PS/2 disabled. USB hubs, xHCI and runtime attachment are outside this driver.
+Use the native ISO with an i440fx VM and a UHCI USB controller. Enable **Use tablet for pointer**, attach the ISO and fully stop and start the VM. In the guest, run `bootlog` and look for `UHCI USB tablet ready`. Move the noVNC pointer to opposite corners, click a window and test scrolling. The driver also supports a USB boot-protocol mouse with relative motion and three buttons. A boot-protocol USB keyboard can occupy the other root port. Both devices must be present at boot. Run `python3 xtask/tests/x86_live.py --native --usb-hid --bios` to exercise the keyboard and tablet together with PS/2 disabled. For hotplug use the xHCI driver described above.
 
 ### Native USB flash drives and data CDs
 
@@ -167,5 +239,9 @@ ICH AC97 PCI controller (8086:2415). The graphical QEMU runner adds an AC97
 device. In Proxmox select **AC97** for the VM's audio device, choose a host
 audio backend that can deliver sound to the client, and fully stop and start
 the VM. Use the panel speaker menu's **Test Sound** or run `sound-test` in a
-shell. The menu volume applies to subsequent clips. Intel HD Audio and USB
-audio use different drivers and are currently unsupported by this x86 port.
+shell. The menu volume applies to subsequent clips. Use `--hda` for Intel HD Audio
+with QEMU hda-duplex. The analogue route search follows selectors and
+mixers and configures amps along the selected path. The first usable
+output wins. Automatic jack switching and vendor-specific routing are
+unsupported. AUDIO_CAPTURE requires a MANAGE resource and returns 4800
+interleaved stereo frames per call.

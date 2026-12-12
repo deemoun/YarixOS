@@ -872,3 +872,8 @@ pub(crate) fn audio_stream(display:u32,samples:&[i16])->Result<()> {
     #[cfg(target_arch="aarch64")]
     ret(raw(sys::AUDIO_PLAY,samples.as_ptr() as u64,core::mem::size_of_val(samples) as u64,display as u64,0,0,0)).map(|_|())
 }
+
+/// Record 100 ms of 48 kHz stereo PCM with a MANAGE resource.
+pub fn audio_capture(root: u32, pcm: &mut [u8; 19200]) -> Result<()> {
+    ret(raw(sys::AUDIO_CAPTURE, root as u64, pcm.as_mut_ptr() as u64, pcm.len() as u64, 0, 0, 0)).map(|_| ())
+}

@@ -60,6 +60,7 @@ pub enum DeviceKind {
     Tablet = 2,
     /// Relative pointer.
     Mouse = 3,
+    Gamepad = 4,
 }
 
 /// One input event (24 bytes, `repr(C)`: ready to be copied to userspace as is).
@@ -87,6 +88,7 @@ impl InputEvent {
             1 => DeviceKind::Keyboard,
             2 => DeviceKind::Tablet,
             3 => DeviceKind::Mouse,
+            4 => DeviceKind::Gamepad,
             _ => DeviceKind::Other,
         }
     }

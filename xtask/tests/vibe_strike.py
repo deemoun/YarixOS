@@ -32,6 +32,10 @@ def check(arch, directory):
 
         guest.stdin.write(b"vibestrike; echo closed-$((2+5))\n")
         guest.stdin.flush()
+        time.sleep(1.3)
+        for key in ("down", "left", "up", "ret"):  # Elimination
+            event(f"sendkey {key} 40")
+            time.sleep(.08)
         for _ in range(25):
             time.sleep(0.3)
             pixels, width = frame()
@@ -84,7 +88,10 @@ def check(arch, directory):
         event("sendkey f11")
         time.sleep(1)
         assert frame()[0].count(DOT) == 256
-        event("sendkey esc")
+        event("sendkey esc 40")
+        time.sleep(.3)
+        event("sendkey up 40")
+        event("sendkey ret 40")
         wait_for(guest, b"closed-7")
         event("quit")
 

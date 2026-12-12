@@ -97,6 +97,7 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
         (0, 0, 0, 0)
     };
     let n = query(&t, EV_BITS, ev::EV_KEY as u8, &mut b);
+    let gamepad = bit(&b, n, 0x130); // BTN_SOUTH
     let keys: u32 = b[..n].iter().map(|x| x.count_ones()).sum();
     let n = query(&t, EV_BITS, ev::EV_ABS as u8, &mut b);
     let has_abs = bit(&b, n, ev::ABS_X as usize) && bit(&b, n, ev::ABS_Y as usize);
@@ -107,7 +108,9 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
     } else {
         [None, None]
     };
-    let kind = if has_abs {
+    let kind = if gamepad {
+        DeviceKind::Gamepad
+    } else if has_abs {
         DeviceKind::Tablet
     } else if has_rel {
         DeviceKind::Mouse
@@ -175,9 +178,13 @@ fn input_irq(_intid: u32, ctx: usize) {
                 let mut value = raw;
                 if ty == ev::EV_ABS
                     && (code == ev::ABS_X || code == ev::ABS_Y)
-                    && let (Some(info), Some((w, h))) = (d.abs[code as usize], screen)
+                    && let Some(info) = d.abs[code as usize]
                 {
-                    value = input::scale_abs(raw, &info, if code == ev::ABS_X { w } else { h });
+                    if d.kind == DeviceKind::Gamepad {
+                        value = input::scale_abs(raw, &info, 2001).saturating_sub(1000);
+                    } else if let Some((w, h)) = screen {
+                        value = input::scale_abs(raw, &info, if code == ev::ABS_X { w } else { h });
+                    }
                 }
                 batch[n] = InputEvent {
                     time_ns: now,

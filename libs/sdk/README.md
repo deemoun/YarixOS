@@ -116,7 +116,8 @@ fn play() -> yarix_sdk::Result<()> {
 ```
 
 - Drain events before calling frame. F11 toggles fullscreen and Escape
-  requests close. Reset held inputs on focus loss. Games needing relative
+  requests close. Use poll_with_escape for a pause menu and toggle_fullscreen
+  for a menu action. Reset held inputs on focus loss. Games needing relative
   input can request capture on focus gain and release it on exit.
 - Pass false to frame for static scenes. Call redraw on state changes.
   The loop sleeps when idle and limits elapsed time to 75 ms after stalls.
@@ -126,6 +127,9 @@ fn play() -> yarix_sdk::Result<()> {
   shooter use cast_grid once per column and pass that depth slice to
   Sprite::billboard. Draw billboards back to front. For textured triangle
   meshes reuse Renderer and Vertex.
+- Use GridCamera::project for forward and lateral coordinates. WorldBuffer::draw
+  reuses a reduced-resolution surface and scales it to the window. At 100% it
+  draws directly. Draw HUD elements on the destination after the world.
 - Render to the supplied canvas and reuse buffers across frames. Keep file
   loading and audio playback on workers. Vibe Strike uses audio::Output.
 

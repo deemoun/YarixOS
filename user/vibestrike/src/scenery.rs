@@ -145,7 +145,7 @@ impl Scenery {
                 1.55 + noise((along * 64.) as i32, 13, 32) as f32 * 0.002
                     + noise((along * 64.) as i32, 7, 4) as f32 * 0.0005
             };
-            let foot = horizon + (unit * 0.5) as i32;
+            let foot = horizon + (unit * g.eye()) as i32;
             let top = foot - (unit * height) as i32;
             let wall = match (blocks, low) {
                 (false, false) => 0,
@@ -179,12 +179,21 @@ impl Scenery {
             };
         }
         let floor = if blocks { 4 * 65536 } else { 65536 };
+        // Roof over the eastern loading hall. Project the ceiling at wall height.
+        let hall = g.map == 2;
         for y in 0..h {
             let Some((start, row)) = c.scanline_mut(y) else {
                 continue;
             };
-            let sy = (127 - ((horizon - y) * 156 / h)).clamp(0, 127) as usize * 512;
-            let dist = 0.5 * focal / (y - horizon).max(1) as f32;
+            let sy = (127 - ((horizon - y) as f32 * 156. / (h as f32 * g.zoom)) as i32)
+                .clamp(0, 127) as usize
+                * 512;
+            let elevation = if hall && y < horizon {
+                3.65 - g.eye()
+            } else {
+                g.eye()
+            };
+            let dist = elevation * focal / (y - horizon).abs().max(1) as f32;
             let step = dist / focal;
             let scale = 32768.;
             let dx = (-g.dy * step * scale) as i32;
@@ -202,7 +211,23 @@ impl Scenery {
                     };
                     shade(self.tiles[floor + idx], k)
                 } else if y < col.top {
-                    self.sky[sy + col.sky]
+                    if hall
+                        && y < horizon
+                        && fx >= 12 * 32768
+                        && fx < 23 * 32768
+                        && (32768..12 * 32768).contains(&fy)
+                    {
+                        let (u, v) = ((fx >> 8) & 127, (fy >> 8) & 127);
+                        if u < 3 || v < 3 {
+                            0xff343d42
+                        } else if (52..76).contains(&u) && (20..108).contains(&v) {
+                            0xffffeac2
+                        } else {
+                            shade(0xff879299, light)
+                        }
+                    } else {
+                        self.sky[sy + col.sky]
+                    }
                 } else {
                     let (tile, v) = if y >= col.split {
                         (col.lower, (y - col.split) * 256 / (col.foot - col.split))

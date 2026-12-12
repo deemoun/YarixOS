@@ -79,7 +79,7 @@ impl Game {
                 self.mutants[i].bolt = if !self.level().pass(b.x, b.y) || b.life <= 0. {
                     None
                 } else if (b.x - self.x).abs() < 0.25 && (b.y - self.y).abs() < 0.25 {
-                    self.health = (self.health - 5).max(0);
+                    self.health = (self.health - if self.mode == 1 { 25 } else { 5 }).max(0);
                     self.pain = 0.25;
                     None
                 } else {

@@ -110,11 +110,24 @@ pub fn discover() {
                     (0x1af4, 0x1001 | 0x1042, _) => "virtio-blk",
                     (0x1af4, 0x1009 | 0x1049, _) => "virtio-9p",
                     (0x8086,0x2415,_) => "Intel AC97 audio",
+                    (_, _, 0x010802) => "NVMe",
+                    (_, _, 0x040300) => "HD Audio",
+                    (_, _, 0x0c0300) => "UHCI",
+                    (_, _, 0x0c0320) => "EHCI",
                     (_, _, 0x010601) => "AHCI",
                     (_, _, 0x0c0330) => "xHCI",
+                    (_, _, c) if c >> 8 == 0x0200 => "Ethernet",
+                    (_, _, c) if c >> 8 == 0x0280 => "Network",
+                    (_, _, c) if c >> 16 == 3 => "Display",
+                    (_, _, c) if c >> 8 == 0x0604 => "PCI bridge",
                     _ => "PCI function",
                 };
                 if id==0x1111_1234 && class>>8==0x0300{super::screen::probe_vga(Function(bus,slot,f).read(0x10));}
+                if kind == "HD Audio" { super::hda::probe(Function(bus, slot, f)); }
+                if kind == "xHCI" { super::xhci::probe(Function(bus, slot, f)); }
+                if kind == "NVMe" {
+                    super::nvme::probe(Function(bus, slot, f));
+                }
                 if kind == "AHCI" {
                     super::ahci::probe(Function(bus, slot, f));
                 }

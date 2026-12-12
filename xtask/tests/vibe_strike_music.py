@@ -43,6 +43,8 @@ def check(arch, tmp):
         move(lcd % width - 14 + 175, lcd // width - 14 + 139)
         guest.stdin.write(b"vibestrike; echo closed-$((2+5))\r")
         guest.stdin.flush()
+        time.sleep(1.3)
+        send("sendkey ret 50")
         time.sleep(1.5)
         move(640, 240)
         data = wav.read_bytes()
@@ -50,7 +52,10 @@ def check(arch, tmp):
         assert len(mix) == 48000
         for i in range(0, len(mix), 4800):
             assert amplitude(mix[i:i+4800], 1500) > 700, f"Music interrupted at {i}"
-        send("sendkey esc")
+        send("sendkey esc 40")
+        time.sleep(.3)
+        send("sendkey up 40")
+        send("sendkey ret 40")
         wait_for(guest, b"closed-7")
         time.sleep(.8)
         assert amplitude(array("h", wav.read_bytes()[-48000:])[::2], 1500) > 700

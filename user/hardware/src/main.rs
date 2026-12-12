@@ -47,6 +47,22 @@ fn snapshot() -> Rows {
                 let d = node.device;
                 let name = sysinfo::name_str(&d.name);
                 match d.category {
+                    hw::BATTERY => {
+                        let status=match d.second{
+                            u32::MAX=>"Status unavailable",
+                            v if v&4!=0=>"Critical",
+                            v if v&2!=0=>"Charging",
+                            v if v&1!=0=>"Discharging",
+                            _=>"Idle",
+                        };
+                        let mut reading=format!("{name} · {status}");
+                        if d.first<=100{reading.push_str(&format!(" · {}%",d.first));}
+                        if d.ids!=u32::MAX && d.ids!=0{reading.push_str(&format!(" · {} mV",d.ids));}
+                        let rate=(d.blocks>>32) as u32;
+                        let unit=d.blocks as u32;
+                        if rate!=u32::MAX && unit<=1{reading.push_str(&format!(" · {rate} {}",if unit==0{"mW"}else{"mA"}));}
+                        add(if sysinfo::name_str(&node.driver)=="ACPI live"{"Battery"}else{"Battery (boot)"},reading)
+                    }
                     hw::BOARD => add("Board", name.into()),
                     hw::DISPLAY => add("Display", format!("{name} · {} × {}", d.first, d.second)),
                     hw::DISK => add(
@@ -65,16 +81,16 @@ fn snapshot() -> Rows {
                     hw::PCI => add(
                         "PCI",
                         format!(
-                            "{:02x}:{:02x}.{} · {:04x}:{:04x} · {}",
+                            "{:02x}:{:02x}.{} · {:04x}:{:04x} · {name} · {}",
                             d.first >> 8,
                             (d.first >> 3) & 31,
                             d.first & 7,
                             d.ids >> 16,
                             d.ids & 65535,
                             if node.state == hw::BOUND {
-                                sysinfo::name_str(&node.driver)
+                                format!("Active ({})", sysinfo::name_str(&node.driver))
                             } else {
-                                "Detected, no bound driver"
+                                "No bound driver".into()
                             }
                         ),
                     ),

@@ -54,7 +54,31 @@ impl GameWindow {
 
     /// F11 toggles fullscreen. Escape requests close. Focus events still reach the game.
     pub fn poll(&mut self) -> Result<Option<Event>> {
-        let Some(mut e) = self.conn.poll()? else {
+        let mut event = self.poll_with_escape()?;
+        if let Some(Event::Key {
+            key: Key::Escape,
+            state: KeyState::Pressed,
+            ..
+        }) = event
+        {
+            event = Some(Event::CloseRequested {
+                window: self.win.id(),
+            });
+        }
+        Ok(event)
+    }
+
+    /// Switch between windowed and fullscreen presentation.
+    pub fn toggle_fullscreen(&mut self) -> Result<()> {
+        self.conn.send(&Request::SetFullscreen {
+            window: self.win.id(),
+            on: !self.win.states().has(WindowStates::FULLSCREEN),
+        })
+    }
+
+    /// Like poll, but let games with menus handle Escape themselves.
+    pub fn poll_with_escape(&mut self) -> Result<Option<Event>> {
+        let Some(e) = self.conn.poll()? else {
             return Ok(None);
         };
         self.win.handle(&e);
@@ -69,19 +93,7 @@ impl GameWindow {
                 state: KeyState::Pressed,
                 ..
             } => {
-                self.conn.send(&Request::SetFullscreen {
-                    window: self.win.id(),
-                    on: !self.win.states().has(WindowStates::FULLSCREEN),
-                })?;
-            }
-            Event::Key {
-                key: Key::Escape,
-                state: KeyState::Pressed,
-                ..
-            } => {
-                e = Event::CloseRequested {
-                    window: self.win.id(),
-                };
+                self.toggle_fullscreen()?;
             }
             _ => {}
         }

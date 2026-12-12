@@ -361,6 +361,20 @@ impl Shell {
                 self.out.push(s.as_bytes());
             }
             "kill" => self.kill(args.first().copied()),
+            "mic-test" => {
+                if !args.is_empty() || self.root.is_none() {
+                    err!(self, "mic-test requires a privileged shell and no arguments\n");
+                    return true;
+                }
+                let mut pcm = alloc::vec![0u8; 19200];
+                match yarixos_rt::sys::audio_capture(self.root.as_ref().unwrap().raw(), pcm.as_mut_slice().try_into().unwrap()) {
+                    Ok(()) => {
+                        let peak = pcm.chunks_exact(2).map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs()).max().unwrap_or(0);
+                        out!(self, "Mic capture complete: 4800 frames, peak {}\n", peak);
+                    }
+                    Err(e) => err!(self, "mic-test: {}\n", e),
+                }
+            }
             "poweroff" | "shutdown" | "reboot" => {
                 if !args.is_empty() && !(cmd == "shutdown" && args == ["now"]) {
                     err!(self, "{}: unexpected arguments\n", cmd);

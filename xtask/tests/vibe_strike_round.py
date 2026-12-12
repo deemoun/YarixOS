@@ -24,6 +24,10 @@ def check(arch):
 
         guest.stdin.write(b"vibestrike; echo exit-$((4+3))\n")
         guest.stdin.flush()
+        time.sleep(1.3)
+        for key in ("down", "left", "up", "ret"):  # Elimination
+            event(f"sendkey {key} 40")
+            time.sleep(.08)
         for _ in range(40):
             time.sleep(0.2)
             pixels, width = frame()
@@ -119,7 +123,10 @@ def check(arch):
         time.sleep(.8)
         pixels,_=frame()
         assert pixels.count(DOT)==320 and ammo()==[8,32]
-        event("sendkey esc")
+        event("sendkey esc 40")
+        time.sleep(.3)
+        event("sendkey up 40")
+        event("sendkey ret 40")
         wait_for(guest,b"exit-7")
         print(f"{arch}: enemy hit, pistol, automatic rifle, both reloads, five eliminations, restart passed")
 

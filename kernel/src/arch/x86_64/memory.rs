@@ -142,6 +142,9 @@ impl Root {
     pub fn kernel(image: usize) -> Self {
         let root = Self::new();
         crate::ahci::map(&root);
+        crate::nvme::map(&root);
+        crate::xhci::map(&root);
+        crate::hda::map(&root);
         crate::screen::map(&root);
         let &(start, end) = crate::bootinfo::get().ram.as_slice().first().unwrap();
         for p in (start..end).step_by(4096) {

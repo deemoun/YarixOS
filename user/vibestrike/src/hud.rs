@@ -128,7 +128,9 @@ impl Hands {
             w - width + 8
         };
         let y = h - height
-            + (height as f32 * (0.05 + bob * 0.034 + dip * 0.65 - g.flash * 0.32)) as i32;
+            + (height as f32
+                * (0.05 + (g.zoom - 1.) * 0.7 + bob * 0.034 + dip * 0.65 - g.flash * 0.32))
+                as i32;
         let dst = Rect::new(x + (bob * 6.) as i32, y, width, height);
         c.blit_scaled(
             &self.0.view(),

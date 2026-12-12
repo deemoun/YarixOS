@@ -170,9 +170,13 @@ pub fn net() -> Option<&'static Device> {
 }
 #[unsafe(no_mangle)]
 extern "sysv64" fn pci_interrupt() {
+    super::battery::ec::irq();
     super::ac97::irq();
+    super::hda::irq();
     super::uhci::irq();
+    super::xhci::irq();
     super::ahci::irq();
+    super::nvme::irq();
     for d in [block(), net(), share()].into_iter().flatten() {
         if d.get(d.isr, 0, 1) != 0 {
             INTERRUPTS.fetch_add(1, Ordering::Relaxed);

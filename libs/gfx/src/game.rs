@@ -352,3 +352,56 @@ impl Sprite {
         hit
     }
 }
+
+/// Reusable lower-resolution world buffer. Draw UI on the destination afterwards.
+#[derive(Default)]
+pub struct WorldBuffer(Option<Surface<'static>>);
+impl WorldBuffer {
+    /// Render at a percentage of each dimension, with a direct path at native size.
+    pub fn draw(
+        &mut self,
+        dst: &mut crate::Canvas,
+        percent: u8,
+        paint: impl FnOnce(&mut crate::Canvas),
+    ) {
+        let bounds = dst.bounds();
+        if percent >= 100 {
+            self.0 = None;
+            return paint(dst);
+        }
+        let size = |n: i32| (n * i32::from(percent) / 100).max(1);
+        let (w, h) = (size(bounds.w), size(bounds.h));
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|s| (s.width(), s.height()) != (w, h))
+        {
+            self.0 = Some(Surface::new(w, h));
+        }
+        let image = self.0.as_mut().unwrap();
+        paint(&mut image.canvas());
+        dst.blit_scaled(
+            &image.view(),
+            image.bounds(),
+            bounds,
+            crate::Filter::Nearest,
+        );
+    }
+}
+
+/// Ground-plane camera for grid worlds. Forward must be a unit vector.
+pub struct GridCamera {
+    /// World position.
+    pub origin: [f32; 2],
+    /// Facing direction.
+    pub forward: [f32; 2],
+}
+impl GridCamera {
+    /// Returns depth and signed horizontal displacement in camera space.
+    pub fn project(&self, point: [f32; 2]) -> (f32, f32) {
+        let [dx, dy] = self.forward;
+        let x = point[0] - self.origin[0];
+        let y = point[1] - self.origin[1];
+        (x * dx + y * dy, y * dx - x * dy)
+    }
+}

@@ -1,5 +1,13 @@
-//! Boot-attached USB bulk-only media, mounted read-only under /media.
-use super::uhci::Bus;
+//! USB bulk-only media, mounted read-only under /media.
+pub(super) enum Bus { Uhci(super::uhci::Bus), Xhci(super::xhci::Bus) }
+impl From<super::uhci::Bus> for Bus {fn from(b:super::uhci::Bus)->Self{Self::Uhci(b)}}
+impl From<super::xhci::Bus> for Bus {fn from(b:super::xhci::Bus)->Self{Self::Xhci(b)}}
+impl Bus {
+    fn connected(&self,addr:u8)->bool {match self{Self::Uhci(bus)=>bus.connected(addr),Self::Xhci(bus)=>bus.connected(addr)}}
+    fn bulk(&self,addr:u8,ep:u8,toggle:bool,buf:&mut[u8])->Option<usize>{
+        match self{Self::Uhci(bus)=>bus.bulk(addr,ep,toggle,buf),Self::Xhci(bus)=>bus.bulk(addr,ep,buf)}
+    }
+}
 use alloc::{format, sync::Arc};
 use core::cell::{Cell, RefCell};
 use yarixos_abi::{
@@ -180,7 +188,11 @@ fn refresh(slot: usize, d: &Arc<Drive>) {
     let lost=if !transport.bus.connected(transport.addr){Some(crate::bootlog::DeviceState::Removed)}else if transport.failed{Some(crate::bootlog::DeviceState::Failed)}else{None};
     drop(transport);
     if let Some(event)=lost{
-        if !d.roots.borrow().is_empty(){d.roots.borrow_mut().clear();d.epoch.set(d.epoch.get()+1)}
+        if d.state.get() != Some(event) {
+            d.roots.borrow_mut().clear();
+            d.partitions.borrow_mut().clear();
+            d.epoch.set(d.epoch.get().wrapping_add(1));
+        }
         d.bus.borrow_mut().failed=true;d.geometry.set((0,0));state(slot,d,event);return
     }
     // A partitioned disk can be healthy even when none of its filesystems has a
@@ -380,6 +392,16 @@ fn parse_name(name: &str) -> Option<(usize, Option<usize>)> {
     };
     Some((NAMES.iter().position(|n| *n == name)?, part))
 }
+pub(super) fn disconnect(port: usize) {
+    for (i, entry) in DRIVES.iter().enumerate() {
+        if let Some(d) = entry.get() {
+            if matches!(&d.bus.borrow().bus, Bus::Xhci(b) if b.port == port) {
+                refresh(i, d);
+            }
+        }
+    }
+}
+
 pub fn attach(bus: Bus, addr: u8, pipes: [(u8, usize); 2]) -> bool {
     let mut t = Transport {
         bus,
@@ -392,6 +414,22 @@ pub fn attach(bus: Bus, addr: u8, pipes: [(u8, usize); 2]) -> bool {
     let mut inquiry = [0; 36];
     if t.command(&[0x12, 0, 0, 0, 36, 0], &mut inquiry) != Ok(true) {
         return false;
+    }
+    // Reuse a detached port without allowing old file handles to read the new medium.
+    if let Bus::Xhci(new) = &t.bus {
+        for (i, entry) in DRIVES.iter().enumerate() {
+            let Some(d) = entry.get() else { continue };
+            if d.optical == (inquiry[0] & 31 == 5)
+                && d.state.get() == Some(crate::bootlog::DeviceState::Removed)
+                && matches!(&d.bus.borrow().bus, Bus::Xhci(old) if old.port == new.port)
+            {
+                *d.bus.borrow_mut() = t;
+                d.ejected.set(false);
+                state(i, d, crate::bootlog::DeviceState::Attached);
+                refresh(i, d);
+                return true;
+            }
+        }
     }
     let Some((i, slot)) = DRIVES.iter().enumerate().find(|(_, s)| s.get().is_none()) else {
         return false;

@@ -1,6 +1,7 @@
 //! Read the firmware RSDP and root table before replacing the firmware mapping.
 #[derive(Default)]
 pub struct Tables {
+    pub batteries: crate::battery::Batteries,
     pub sleep: Option<Sleep>,
     pub madt: bool,
     pub cpus: usize,
@@ -132,6 +133,10 @@ pub unsafe fn parse(p: usize) -> Option<Tables> {
             let Some(t) = table(u64::from_le_bytes(a) as usize) else {
                 continue;
             };
+            out.batteries.1.table(t);
+            if &t[..4] == b"SSDT" {
+                out.batteries.scan(&t[36..]);
+            }
             if &t[..4] == b"FACP" && t.len() >= 116 && t[89] >= 2 {
                 let dsdt = t
                     .get(140..148)
@@ -139,7 +144,13 @@ pub unsafe fn parse(p: usize) -> Option<Tables> {
                     .map(u64::from_le_bytes)
                     .filter(|p| *p != 0)
                     .unwrap_or(word(t, 40).into());
-                if let Some(dsdt) = table(dsdt as usize)
+                let dsdt = table(dsdt as usize);
+                if let Some(d) = dsdt
+                    && &d[..4] == b"DSDT"
+                {
+                    out.batteries.scan(&d[36..]);
+                }
+                if let Some(dsdt) = dsdt
                     && &dsdt[..4] == b"DSDT"
                     && let Some(types) = sleep_types(&dsdt[36..])
                     && let (Ok(a), Ok(b), Ok(smi)) = (

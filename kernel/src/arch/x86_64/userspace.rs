@@ -172,11 +172,11 @@ fn stop_group(s: &mut Scheduler, t: &Thread, code: i64) {
         crate::screen::release();
         crate::bootlog::append(b"Compositor exited; framebuffer console restored\n");
     }
-    let _=crate::ac97::finish(t.id);
+    let _=crate::audio::finish(t.id); crate::hda::cancel(t.id);
     state.lx.detach();
     state.exit.set(Some(code));
     for worker in state.workers.iter().filter_map(|w| w.upgrade()) {
-        let _=crate::ac97::finish(worker.id);
+        let _=crate::audio::finish(worker.id); crate::hda::cancel(worker.id);
         worker.terminated.set(true);
         s.queue.take(Arc::as_ptr(&worker));
     }
@@ -245,7 +245,7 @@ pub(super) fn wake(s: &mut Scheduler) {
             .borrow()
             .iter()
             .any(|it| readiness(p, it, s.ticks * 10_000_000).is_ok_and(|r| r != 0))
-            || crate::ac97::done(s.parked[i].id)
+            || crate::audio::done(s.parked[i].id) || crate::hda::captured(s.parked[i].id)
             || s.parked[i].deadline.get() <= s.ticks * 10_000_000
         {
             s.queue.insert(s.parked.swap_remove(i));
@@ -317,6 +317,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             return Err(err::UNSUPPORTED);
         }
         sys::RANDOM => {
+            // The runtime uses a zero-length request to probe entropy availability.
+            if b == 0 && !linux::hw_random(&mut [0u8; 8]) {
+                return Err(err::UNSUPPORTED);
+            }
             if b > 1 << 20 { return Err(err::LIMIT); }
             let mut buf = [0u8; 256];
             for off in (0..b).step_by(buf.len()) {
@@ -326,7 +330,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             b as i64
         }
-        sys::AUDIO_VOLUME => crate::ac97::volume()? as i64,
+        sys::AUDIO_VOLUME => crate::audio::volume()? as i64,
         sys::CLOCK_TIMEZONE => 720 + i64::from(crate::linux_timezone::offset_minutes()),
         sys::CLOCK_SET_TIMEZONE => {
             if !matches!(p.get(a)?,Object::Display(..)) { return Err(err::ACCESS); }
@@ -337,18 +341,33 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let authority = p.get(a)?;
             if !matches!(authority,Object::Display(..)) && !matches!(authority,Object::Resource(mask) if mask & rights::MANAGE != 0) {return Err(err::ACCESS)}
             if b>100{return Err(err::INVALID)}
-            crate::ac97::set_volume(b as u8)?;
+            crate::audio::set_volume(b as u8)?;
             0
         }
-        sys::AUDIO_PLAY => {
-            if crate::ac97::owns(current.id) {
+        sys::AUDIO_CAPTURE => {
+            if !matches!(p.get(a)?,Object::Resource(mask) if mask & rights::MANAGE != 0){return Err(err::ACCESS)}
+            if c!=19200{return Err(err::INVALID)}
+            if crate::hda::recording(current.id){
                 current.deadline.set(abi::DEADLINE_INFINITE);
-                crate::ac97::finish(current.id)?;
+                crate::hda::read_pcm(current.id, |pcm|root.copy_out(b,pcm))?;
+                0
+            } else {
+                crate::hda::record(current.id)?;
+                current.waiting.borrow_mut().clear();
+                current.deadline.set((s.ticks+100)*10_000_000);
+                s.parked.push(current.clone());
+                return Ok(None)
+            }
+        }
+        sys::AUDIO_PLAY => {
+            if crate::audio::owns(current.id) {
+                current.deadline.set(abi::DEADLINE_INFINITE);
+                crate::audio::finish(current.id)?;
                 0
             } else {
                 if b==0 || b%4!=0{return Err(err::INVALID)}
-                crate::ac97::volume()?;
-                crate::ac97::start(current.id,&bytes(a,b,48000*4)?)?;
+                crate::audio::volume()?;
+                crate::audio::start(current.id,&bytes(a,b,48000*4)?)?;
                 current.waiting.borrow_mut().clear();
                 current.deadline.set((s.ticks+200)*10_000_000);
                 s.parked.push(current.clone());
@@ -376,22 +395,40 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 total += 1;
                 Ok(())
             };
+            if let Some(cells)=crate::battery::BATTERIES.get(){
+                for (i,cell) in cells.iter().enumerate(){emit(crate::battery::node(i,*cell))?;}
+            }
+            for node in crate::xhci::inputs(){emit(node)?;}
             let disk = crate::disk::device();
             for d in crate::pci::devices() {
                 let id = ((hw::PCI as u64) << 32) | u64::from(d.first);
-                let driver = disk.as_ref().filter(|n| n.parent == id).map(|n| n.driver);
+                let disk_driver = disk.as_ref().filter(|n| n.parent == id).map(|n| n.driver);
+                let driver = if crate::hda::bound(d.first) {
+                    "Intel HDA"
+                } else if crate::ac97::bound(d.first) {
+                    "AC97"
+                } else if crate::xhci::bound(d.first) {
+                    "xHCI"
+                } else if crate::uhci::bound(d.first) {
+                    "UHCI"
+                } else if crate::virtio::share().is_some_and(|v| v.bdf() == d.first)
+                    && crate::shared::root().is_some() {
+                    "virtio-9p"
+                } else {
+                    ""
+                };
                 let mut node = hw::Node::new(
                     *d,
                     d.first,
                     hw::BUS_PCI,
-                    if driver.is_some() {
+                    if disk_driver.is_some() || !driver.is_empty() {
                         hw::BOUND
                     } else {
                         hw::DETECTED
                     },
-                    "",
+                    driver,
                 );
-                if let Some(name) = driver {
+                if let Some(name) = disk_driver {
                     node.driver = name;
                 }
                 emit(node)?;

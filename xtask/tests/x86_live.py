@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from guest_audio import open_capture
-from x86_data import default_image, provision
+from x86_data import data_controller, default_image, provision
 
 
 def check_chimes(path):
@@ -49,13 +49,16 @@ def desktop_terminal(sock, scratch, report, vm):
 
         assert "QMP" in json.loads(stream.readline())
         request("qmp_capabilities")
-        if options.usb_hid:
+        if options.usb_hid or options.xhci:
+            # First present is logged before scanout. Wait for the compositor
+            # to complete that frame before moving the absolute pointer.
+            await_log(b"compositor: ready, first frame", scratch / "serial.log")
             frames = []
             for value in (8192, 24576):
                 request("input-send-event", {"events": [
                     {"type": "abs", "data": {"axis": axis, "value": value}}
                     for axis in ("x", "y")]})
-                time.sleep(0.4)
+                time.sleep(0.9)
                 shot = scratch / f"pointer-{value}.ppm"
                 request("screendump", {"filename": str(shot)})
                 frames.append(shot.read_bytes())
@@ -67,6 +70,27 @@ def desktop_terminal(sock, scratch, report, vm):
                 x, y = int(width*fraction), int(height*fraction)
                 assert any(pixels[a:a+96] != other[a:a+96] for a in
                            (3*((y+dy)*width+x-4) for dy in range(-4, 28))), "USB cursor did not move"
+        if options.xhci:
+            vm.stdin.write(b"cat /media/usb0/probe.txt\r")
+            vm.stdin.flush()
+            await_log(b"xhci-ok", scratch / "serial.log")
+            request("device_del", {"id": "disk1"})
+            await_log(b"xHCI port 3: disconnected")
+            request("device_add", {"driver": "usb-storage", "drive": "second",
+                                   "bus": "hid.0", "port": "3"})
+            deadline = time.monotonic() + 10
+            while report.read_bytes().count(b"storage ready (slot") < 2:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("xHCI replacement disk missing")
+                time.sleep(.1)
+            request("device_del", {"id": "kbd"})
+            await_log(b"xHCI port 33: disconnected" if options.hub else b"xHCI port 5: disconnected")
+            request("device_add", {"driver": "usb-kbd", "id": "kbd2", "bus": "hid.0", "port": "1.1" if options.hub else "1"})
+            deadline = time.monotonic() + 10
+            while report.read_bytes().count(b"keyboard ready (slot") < 2:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("xHCI keyboard did not reconnect")
+                time.sleep(.1)
         keys("alt", "f1")
         for char in "terminal":
             keys(char)
@@ -90,14 +114,34 @@ parser.add_argument("--no-build", action="store_true", help="use the existing im
 parser.add_argument("--interactive", action="store_true", help="open a QEMU window")
 parser.add_argument("--bios", action="store_true", help="boot with legacy PC BIOS")
 parser.add_argument("--native", action="store_true", help="boot and verify the native kernel")
+parser.add_argument("--test-battery", action="store_true", help="inject a simulated ACPI battery SSDT")
+parser.add_argument("--usb-audio", action="store_true", help="xHCI USB Audio Class 1 speaker")
+parser.add_argument("--intx", action="store_true", help="force xHCI legacy PCI IRQ")
+parser.add_argument("--hub", action="store_true", help="place xHCI keyboard behind USB hub")
+parser.add_argument("--xhci", action="store_true", help="use xHCI keyboard and tablet without PS/2")
+parser.add_argument("--mic", action="store_true", help="exercise HDA input with a synthetic silent source")
+parser.add_argument("--hda", action="store_true", help="use Intel HD Audio output")
 parser.add_argument("--usb-hid", action="store_true", help="exercise UHCI keyboard and tablet with PS/2 disabled (native optical ISO)")
 storage = parser.add_mutually_exclusive_group()
 storage.add_argument("--data", type=Path, metavar="IMAGE", help="use or create a persistent native data image")
 storage.add_argument("--live-only", action="store_true", help="boot without a persistent data disk")
+parser.add_argument("--nvme", action="store_true", help="attach the native data disk via NVMe")
+parser.add_argument("--no-rdrand", action="store_true", help="test a CPU without the native entropy source")
 options = parser.parse_args()
+if options.nvme and (not options.native or options.live_only or not (options.data or options.interactive)):
+    parser.error("--nvme requires native --data IMAGE or native interactive mode")
 if (options.data or options.live_only) and not options.native:
     parser.error("persistent data options require the native kernel")
-if options.usb_hid and (not options.native or options.img or options.iso_usb):
+if options.test_battery and (not options.native or options.interactive):
+    parser.error("--test-battery is only for automated native tests")
+if options.mic: options.hda=True
+if options.usb_audio and options.hda: parser.error("choose one audio controller")
+if options.hub or options.usb_audio or options.intx: options.xhci=True
+if options.xhci and options.usb_hid:
+    parser.error("select either xHCI or UHCI")
+if options.hda and not options.native:
+    parser.error("--hda requires --native")
+if (options.usb_hid or options.xhci) and (not options.native or options.img or options.iso_usb):
     parser.error("--usb-hid requires --native and optical media")
 if options.native:
     out = root / "target/x86-native"
@@ -131,16 +175,46 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(variables, nvram)
         flash = ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                  "-drive", f"if=pflash,format=raw,file={nvram}"]
-    args = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64,+rdrand", "-m", "512", "-nic", "none",
+    args = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64,-rdrand" if options.no_rdrand else "qemu64,+rdrand", "-m", "512", "-nic", "none",
             *flash,
             "-device", "qemu-xhci", "-device", "usb-mouse",
             "-drive", f"if=none,id=live,format=raw,readonly=on,file={media}",
             "-device", ("ide-cd" if optical else "usb-storage") + ",drive=live,bootindex=1"]
-    if options.usb_hid:
-        args[args.index("q35")] = "pc,i8042=off"
+    if options.usb_hid or options.xhci:
+        args[args.index("q35")] = "q35,i8042=off" if options.xhci else "pc,i8042=off"
         usb = args.index("qemu-xhci")
-        args[usb:usb+3] = ["piix3-usb-uhci,id=hid", "-device", "usb-kbd,bus=hid.0,port=1",
+        controller = "qemu-xhci" if options.xhci else "piix3-usb-uhci"
+        if options.intx: controller += ",msix=off,msi=off"
+        args[usb:usb+3] = [controller + ",id=hid", "-device", "usb-kbd,id=kbd,bus=hid.0,port=1",
                            "-device", "usb-tablet,bus=hid.0,port=2"]
+        if options.hub:
+            args[usb+2:usb+3]=["usb-hub,bus=hid.0,port=1", "-device", "usb-kbd,id=kbd,bus=hid.0,port=1.1"]
+        if options.xhci and not options.interactive:
+            stick = Path(tmp) / "stick.img"
+            with stick.open("wb") as drive:
+                drive.truncate(8 << 20)
+                sector = bytearray(512)
+                struct.pack_into("<HBHBHHBH", sector, 11, 512, 1, 1, 1, 16, 16384, 248, 64)
+                sector[510:] = bytes([85, 170])
+                drive.write(sector)
+                drive.write(struct.pack("<3H", 65528, 65535, 65535))
+                drive.seek(65*512)
+                drive.write(b"PROBE   TXT" + bytes(15) + struct.pack("<HI", 2, 8))
+                drive.seek(66*512)
+                drive.write(b"xhci-ok\n")
+            second = Path(tmp) / "replacement.img"
+            second.write_bytes(stick.read_bytes())
+            with second.open("r+b") as drive:
+                drive.seek(66*512)
+                drive.write(b"disktwo\n")
+            args.extend(["-drive", f"if=none,id=second,file={second},format=raw",
+                         "-drive", f"if=none,id=stick,file={stick},format=raw",
+                         "-device", "usb-storage,id=disk1,bus=hid.0,port=3,drive=stick"])
+    if options.test_battery:
+        from acpi_battery import fixture
+        aml = Path(tmp) / "battery.aml"
+        aml.write_bytes(fixture())
+        args.extend(["-acpitable", f"sig=SSDT,rev=2,data={aml}"])
     report = out / f"hardware-{time.time_ns()}.txt" if options.interactive else Path(tmp) / "hardware.txt"
     args.extend(["-debugcon", f"file:{report}"])
     if options.native:
@@ -150,8 +224,11 @@ with tempfile.TemporaryDirectory() as tmp:
             except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                 raise SystemExit(str(exc))
             args.extend(["-drive", f"if=none,id=userdata,format=raw,file={str(data).replace(',', ',,')}",
-                         "-device", "virtio-blk-pci,drive=userdata,disable-legacy=on"])
+                         "-device", data_controller(options.nvme)])
             print(f"Persistent /data: {data}", flush=True)
+        sound_device = (["-device", "intel-hda", "-device", "hda-duplex,audiodev=sound" if options.mic or options.interactive else "hda-output,audiodev=sound"]
+                        if options.hda else ["-device", "AC97,audiodev=sound"])
+        if options.usb_audio: sound_device=["-device","usb-audio,bus=hid.0,port=4,audiodev=sound"]
         if options.interactive:
             folder = root / "Shared"
             if folder.is_dir():
@@ -159,11 +236,11 @@ with tempfile.TemporaryDirectory() as tmp:
                              "-device", "virtio-9p-pci,disable-legacy=on,fsdev=shared,mount_tag=shared"])
             backend = os.environ.get("YARIX_AUDIO_DRIVER", "coreaudio" if sys.platform == "darwin" else "pa")
             if backend != "off":
-                args.extend(["-audiodev", f"{backend},id=sound", "-device", "AC97,audiodev=sound"])
+                args.extend(["-audiodev", f"{backend},id=sound", *sound_device])
         else:
             capture = Path(tmp) / "audio.wav"
-            args.extend(["-audiodev", f"wav,id=sound,path={capture},out.frequency=48000",
-                         "-device", "AC97,audiodev=sound"])
+            args.extend(["-audiodev", "none,id=sound" if options.mic else f"wav,id=sound,path={capture},out.frequency=48000",
+                         *sound_device])
         args.append("-no-reboot")
         if not options.interactive:
             args.extend(["-rtc","base=2031-03-14T12:34:00,clock=vm"])
@@ -175,6 +252,10 @@ with tempfile.TemporaryDirectory() as tmp:
         serial = Path(tmp) / "serial.log"
         client, guest = socket.socketpair()
         args.extend(["-serial", "stdio", "-monitor", "none","-chardev",f"socket,id=control,fd={guest.fileno()}","-mon","chardev=control,mode=control"])
+        # The virtual machine has no NIC. Without /data the host key cannot
+        # be persisted. With RDRAND disabled the earlier entropy check fails.
+        ssh_failure = (b"no entropy source" if options.no_rdrand else
+                       b"cannot listen" if options.data else b"cannot save host key")
         checks = [
             (b"echo $((6*7))", b"\n42\n"),
             (b"sound-test", b"Sound test complete"),
@@ -189,14 +270,22 @@ with tempfile.TemporaryDirectory() as tmp:
             (b"svc status init", b"service manager responding"),
             (b"svc status sshd", b"sshd  Off"),
             (b"svc start sshd", b"sshd: start requested"),
-            (b"svc status", b"no entropy source"),
+            (b"svc status", ssh_failure),
             (b"svc stop sshd", b"sshd: stop requested"),
             (b"svc status", b"sshd  Off"),
         ]
+        if options.xhci:
+            checks.insert(0, (b"cat /media/usb0/probe.txt", b"disktwo"))
+        if options.mic:
+            checks[:0] = [(b"mic-test", b"Mic capture complete: 4800 frames, peak 0")] * 2
         step, offset, sent = 0, 0, False
         with client, guest, serial.open("wb") as output, subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output, pass_fds=(guest.fileno(),)) as vm:
             try:
-                desktop_terminal(client, Path(tmp), report, vm)
+                try:
+                    desktop_terminal(client, Path(tmp), report, vm)
+                except Exception:
+                    print(report.read_text(errors="replace"), serial.read_text(errors="replace"))
+                    raise
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline and vm.poll() is None:
                     log = report.read_text() if report.exists() else ""
@@ -212,13 +301,29 @@ with tempfile.TemporaryDirectory() as tmp:
                             vm.stdin.flush()
                             sent = True
                     if step == len(checks) and "PASS native x86-64:" in log and "native desktop: presented" in log:
+                        if options.test_battery:
+                            for item in ("BAT0: boot charge 75%", "BAT1: boot charge 50%",
+                                         "BAT3: boot charge unknown"):
+                                assert "ACPI battery " + item in log, log
+                            assert "ACPI battery BAT2" not in log
+                            assert "ACPI battery BAT4: live 50%" in log
+                            assert "ACPI battery BAT4: live 75%" in log
+                        if options.hda:
+                            assert "Intel HDA ready" in log
+                        if options.xhci:
+                            if options.usb_audio: assert "USB audio ready" in log
+                            if options.hub: assert "hub ready" in log
+                            assert ("MSI-X vector 48 delivered" in log) != options.intx
+                            assert log.count("keyboard ready (slot") >= 2 and "storage ready (slot" in log
+                        if options.nvme:
+                            assert "NVMe namespace 1:" in log and "mounted yarix-fs at /data" in log
                         print(log, end="")
                         assert b"init: pid 1," in console
                         for marker in ("ACPI MADT=true", "process 3 exit 0", "process 4 exit 1", "exception 14 error=0x7"):
                             assert marker in log, marker
                         client.sendall(b'{"execute":"quit"}\n')
                         vm.wait(timeout=10)
-                        check_chimes(capture)
+                        if not options.mic: check_chimes(capture)
                         raise SystemExit(0)
                     time.sleep(0.1)
                 raise SystemExit("Native boot failed\n" + report.read_text() + serial.read_text(errors="replace"))

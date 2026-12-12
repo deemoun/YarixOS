@@ -23,9 +23,9 @@ impl Level {
     }
 }
 
-pub static LEVELS: [Level; 2] = [
+pub static LEVELS: [Level; 3] = [
     Level {
-        title: "Vibe Strike  /  01  Red Gorge    •    Tab Map    F11 Fullscreen    M Music",
+        title: "Vibe Strike  /  01  Red Gorge    •    P Menu    Tab Map    F11 Fullscreen    M Music",
         blocks: false,
         rows: &[
             b"####################",
@@ -61,7 +61,7 @@ pub static LEVELS: [Level; 2] = [
         ],
     },
     Level {
-        title: "Vibe Strike  /  02  Block 17    •    Tab Map    F11 Fullscreen    M Music",
+        title: "Vibe Strike  /  02  Block 17    •    P Menu    Tab Map    F11 Fullscreen    M Music",
         blocks: true,
         rows: &[
             b"######################",
@@ -98,6 +98,33 @@ pub static LEVELS: [Level; 2] = [
                 (15.5, 5.5),
                 (15.5, 11.5),
             ],
+        ],
+    },
+    Level {
+        title: "Vibe Strike  /  03  Freight Hall    •    P Menu    Tab Map    F11 Fullscreen",
+        blocks: true,
+        rows: &[
+            b"########################",
+            b"#..........#...........#",
+            b"#..HH..HH..#..##..##...#",
+            b"#......................#",
+            b"#..HH..HH..#..##..##...#",
+            b"#..........#...........#",
+            b"###..#######..####..####",
+            b"#..........#...........#",
+            b"#..###..#.....HH..HH...#",
+            b"#..###..#..#...........#",
+            b"#..........#..HH..HH...#",
+            b"#..........#...........#",
+            b"########################",
+        ],
+        routes: &[
+            &[(8.5, 3.5), (4.5, 3.5)],
+            &[(12.5, 1.5), (12.5, 11.5)],
+            &[(21.5, 5.5), (21.5, 1.5)],
+            &[(3.5, 7.5), (9.5, 7.5)],
+            &[(13.5, 9.5), (21.5, 9.5)],
+            &[(6.5, 11.5), (6.5, 7.5)],
         ],
     },
 ];
