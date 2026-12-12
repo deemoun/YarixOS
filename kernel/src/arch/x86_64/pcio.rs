@@ -14,12 +14,15 @@ impl Resource {
         matches!(self.irq,3|5..=7|9..=11|13..=15)
     }
     pub fn bar(f: Function) -> Option<Self> {
-        let lo = f.read(16);
+        Self::at(f, 16)
+    }
+    pub fn at(f: Function, offset: u8) -> Option<Self> {
+        let lo = f.read(offset);
         let irq = f.read(0x3c) as u8;
         if !matches!(lo & 7, 0 | 4) {
             return None;
         }
-        let hi = if lo & 4 != 0 { f.read(20) } else { 0 };
+        let hi = if lo & 4 != 0 { f.read(offset + 4) } else { 0 };
         let phys = ((hi as usize) << 32) | (lo as usize & !15);
         (phys != 0 && phys & 4095 == 0 && phys < (1usize << 52) - 0x10000).then_some(Self {
             f,

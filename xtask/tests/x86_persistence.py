@@ -1,5 +1,6 @@
 """Boot the native ISO twice and recover ordinary file saves across a hard VM stop."""
 import argparse
+import struct
 import hashlib
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import time
 from x86_data import ROOT, provision, data_controller
 
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--fault", action="store_true", help="exercise the user-fault log on a temporary disk")
 parser.add_argument("--nvme", action="store_true")
 options = parser.parse_args()
 
@@ -56,6 +58,18 @@ with tempfile.TemporaryDirectory() as name:
     scratch = Path(name)
     path = scratch / "home.img"
     disk = provision(path)
+    if options.fault:
+        # Small static x86-64 ELF whose only instruction is UD2, in a disposable guest.
+        fixture = scratch / "fault.elf"
+        header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 62, 1,
+                             0x400078, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+        segment = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 122, 122, 4096)
+        fixture.write_bytes(header + segment + b"\x0f\x0b")
+        subprocess.run([ROOT / "target/debug/examples/yarix-fs", "put", disk, fixture, "/fault.elf"], check=True)
+        boot(disk, scratch, [("linuxrun /linux/bin/env /data/fault.elf", b"yarix:/data$ "),
+                             ("cat /data/log/last-crash.log", b"Fault pid=")])
+        boot(disk, scratch, [("cat /data/log/last-crash.log", b"exception 6 error=")])
+        print("PASS: user exception log survived restart")
     boot(disk, scratch, [("mkdir /data/Documents", b"yarix:/data$ "),
                          ("echo persistence-ok > /data/Documents/draft", b"yarix:/data$ "),
                          ("mv /data/Documents/draft /data/Documents/saved", b"yarix:/data$ "),

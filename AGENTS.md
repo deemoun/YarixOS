@@ -188,6 +188,14 @@ With an i8042 keyboard and a firmware framebuffer, init receives the display and
 handles to start the desktop. Base-system mode preserves the framebuffer console.
 Use bootlog for recent startup diagnostics. The native firmware surface uses a supervisor-only
 mapping and a separate userspace shadow VMO. Keep the standalone live desktop independent.
+Native BIOS and UEFI S/D modes share the temporary T storage policy. Never
+write a crash snapshot to a persistent disk in those modes. Verify with
+xtask/tests/x86_try.py --mode safe and --mode diagnostics under both firmware
+paths, plus xtask/tests/x86_persistence.py --fault on a disposable volume.
+Native PCI Ethernet uses the shared network stack and requires RDRAND.
+Exercise DHCP with x86_live.py --native --no-build --ethernet e1000 and
+static TCP/UDP with xtask/tests/x86_ethernet.py. Use --test-battery in
+the native harness to check lid changes and software brightness.
 Native x86 accepts a boot-protocol USB keyboard alongside a USB boot mouse or QEMU tablet on the two root ports of a UHCI controller. The controller uses PCI INTx for reports. Both ARM and x86 use the FAT16/32 and ISO 9660 readers in libs/fs, the read-only logical block interface, the kernel filesystem adapter, shared bulk-only SCSI commands and HID boot-report decoding. Device transitions notify inventory and log watchers. Native Settings uses standard VGA modes when available and scaled firmware scanout otherwise. Boot-attached UHCI bulk-only storage mounts read-only under /media/usbN. Flash media use FAT16/32 on a whole device or MBR primary partition. Data CDs use primary ISO 9660 directories and 2048-byte sectors. Native x86 also accepts i8042 input and mounts an existing whole-disk yarix-fs volume
 at /data through VirtIO PCI block, SATA AHCI or PCI NVMe, in that priority order.
 NVMe supports namespace 1 with 512-byte logical blocks and legacy INTx. Keep

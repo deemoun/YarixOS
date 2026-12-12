@@ -27,6 +27,8 @@ pub struct Decoder {
     held: u8,
     /// Set when the debug chord (Ctrl+Alt+Shift+F12) was pressed.
     pub debug_chord: bool,
+    #[cfg(target_arch="x86_64")]
+    pub brightness_steps:i8,
 }
 
 impl Decoder {
@@ -86,6 +88,13 @@ impl Decoder {
                             }
                         }
                         c => {
+                            #[cfg(target_arch="x86_64")]
+                            if matches!(c,224|225) || (self.held==3 && matches!(c,59|60)) {
+                                if down {
+                                    self.brightness_steps=self.brightness_steps.saturating_add(if matches!(c,224|59){-1}else{1});
+                                }
+                                continue;
+                            }
                             let bit = match c {
                                 input::KEY_LEFTCTRL | input::KEY_RIGHTCTRL => 1,
                                 input::KEY_LEFTALT | input::KEY_RIGHTALT => 2,

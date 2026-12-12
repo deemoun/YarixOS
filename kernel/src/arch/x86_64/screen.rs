@@ -205,6 +205,13 @@ pub fn info() -> Option<yarixos_abi::DisplayInfo> {
         ..Default::default()
     })
 }
+static GAIN:AtomicUsize=AtomicUsize::new(100);
+pub fn adjust(delta:i64)->usize{
+    let level=(GAIN.load(Ordering::Relaxed) as i64+delta.clamp(-8,8)*10).clamp(20,100) as usize;
+    GAIN.store(level,Ordering::Relaxed);
+    crate::warn!("Display brightness {level}%");
+    level
+}
 pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
     let Some(m) = MODE.get() else { return };
     let logical = info().unwrap();
@@ -217,6 +224,7 @@ pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
         crate::warn!("native desktop: presented");
         crate::bootlog::append(b"Desktop presented its first frame\n");
     }
+    let gain=GAIN.load(Ordering::Relaxed) as u32;
     let right = rect.right() as usize;
     let bottom = rect.bottom() as usize;
     let fb = (BASE + (m.phys & 4095)) as *mut u32;
@@ -239,6 +247,10 @@ pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
                 let mut color = ((frames[pixel / 1024].0 as *const u32).add(pixel % 1024)).read();
                 if RGB.load(Ordering::Relaxed) != 0 {
                     color = (color & 0xff00) | ((color >> 16) & 255) | ((color & 255) << 16);
+                }
+                if gain<100{
+                    let scale=|shift:u32| (((color>>shift)&255)*gain/100)<<shift;
+                    color=(color&0xff000000)|scale(0)|scale(8)|scale(16);
                 }
                 fb.add(y * stride + x).write_volatile(color);
             }

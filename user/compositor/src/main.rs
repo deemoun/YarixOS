@@ -436,6 +436,12 @@ impl Compositor {
             self.next_clock_sync = now + 60_000;
         }
         if now >= self.next_status && self.eng.panel_visible() {
+            #[cfg(target_arch="x86_64")]
+            {
+                let mut bytes=[0u8;2];
+                let status=yarixos_rt::sys::sys_info(yarixos_rt::abi::info::PANEL_BATTERY,bytes.as_mut_ptr(),2);
+                self.eng.set_battery((status==Ok(2) && bytes[0]<=100).then_some((bytes[0],bytes[1]!=0)));
+            }
             let packets = yarixos_rt::net::interface().ok().filter(|i| i.present)
                 .map(|i| (i.raw.tx_packets, i.raw.rx_packets));
             let activity = self.sampler.packets.zip(packets)
@@ -609,6 +615,12 @@ impl Compositor {
                         self.decoder.feed(&mut self.eng, now, &self.evs[..n]);
                     }
                 }
+            }
+            #[cfg(target_arch="x86_64")]
+            if self.decoder.brightness_steps!=0 {
+                let delta=core::mem::take(&mut self.decoder.brightness_steps) as i64;
+                let _=yarixos_rt::sys::syscall(yarixos_rt::abi::sys::DISPLAY_BRIGHTNESS,
+                    [self.display.as_handle().raw() as u64,delta as u64,0,0,0,0]);
             }
             if self.decoder.debug_chord && self.opts.debug_keys {
                 println!("compositor: debug chord, crashing on purpose");

@@ -367,6 +367,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     ENTRY_TICKS.store(s.ticks, Ordering::Relaxed);
     crate::xhci::changes();
     crate::battery::update(s.ticks);
+    crate::ethernet::process(s.ticks);
     drop(s.retired.take());
     let mut exited = false;
     let mut parked = false;
@@ -446,6 +447,10 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
             yarixos_abi::sys::PROCESS_EXIT => {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
+                if !linux && s.current.id>=6 && f.rdi as i64==yarixos_abi::EXIT_PANIC {
+                    crate::warn!("Panic exit pid={} build={}",s.current.pid-5,env!("YARIX_BUILD_ID"));
+                    crate::disk::save_crash();
+                }
                 if s.current.id < 6 {
                     assert_eq!(f.rdi, u64::from(s.current.id == 4));
                 }
@@ -474,6 +479,10 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                 f.rip,
                 f.cs
             );
+            if s.current.id>=6 {
+                crate::warn!("Fault pid={} thread={} build={}",s.current.pid-5,s.current.id,env!("YARIX_BUILD_ID"));
+                crate::disk::save_crash();
+            }
             if f.cs & 3 != 3
                 || (s.current.id < 6 && (other != 14 || s.current.id != 5 || f.error & 7 != 7))
             {
@@ -508,8 +517,20 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         crate::console::init();
         crate::uhci::init();
         crate::xhci::init();
-        crate::audio::init();
-        crate::battery::init();
+        if !crate::platform::safe(){
+            crate::audio::init();
+            crate::ethernet::init();
+            crate::battery::init();
+        }else{
+            crate::console::output(b"Safe mode: RAM only, audio, network, MSI-X and dynamic ACPI disabled\n");
+        }
+        if crate::platform::diagnostics(){
+            crate::console::output(b"Hardware diagnostics: RAM only. Use hardware --report to export.\n");
+            for dev in crate::pci::devices(){
+                let msg=alloc::format!("PCI {:02x}:{:02x}.{} {:04x}:{:04x} class {:06x}\n",dev.first>>8,(dev.first>>3)&31,dev.first&7,dev.ids>>16,dev.ids&65535,dev.second);
+                crate::console::output(msg.as_bytes());
+            }
+        }
         crate::console::output(
             concat!(
                 "YarixOS ",
@@ -547,7 +568,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
         }
         if handles.len() == 2 { crate::screen::console_fallback(); }
-        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
+        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::NET_ADMIN | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
         s.queue.insert(thread(
             s.image,
             6,
@@ -558,12 +579,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     }
     userspace::wake(s);
     while s.queue.is_empty() && !s.parked.is_empty() {
-        crate::console::idle(crate::battery::active() || s.parked.iter().any(|t| userspace::has_deadline(t)));
+        crate::console::idle(crate::ethernet::timed() || crate::battery::active() || s.parked.iter().any(|t| userspace::has_deadline(t)));
         crate::xhci::changes();
         let idle = NESTED_TICKS.swap(0, Ordering::Relaxed);
         s.idle_ticks += idle;
         s.ticks += idle;
         crate::battery::update(s.ticks);
+        crate::ethernet::process(s.ticks);
         userspace::wake(s);
     }
     if let Some(next) = s.queue.pop_front() {
@@ -590,3 +612,5 @@ global_asm!(include_str!("traps.S"),nop=const yarixos_abi::sys::NOP,clock=const 
 pub fn nested_ticks() -> u64 {
     NESTED_TICKS.load(Ordering::Relaxed)
 }
+
+pub(super) fn hw_random(bytes: &mut [u8]) -> bool { userspace::linux::hw_random(bytes) }

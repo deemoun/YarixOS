@@ -91,6 +91,11 @@ def desktop_terminal(sock, scratch, report, vm):
                 if time.monotonic() >= deadline:
                     raise AssertionError("xHCI keyboard did not reconnect")
                 time.sleep(.1)
+        if options.test_battery:
+            keys("ctrl", "alt", "f1")
+            await_log(b"Display brightness 90%")
+            keys("ctrl", "alt", "f2")
+            await_log(b"Display brightness 100%")
         keys("alt", "f1")
         for char in "terminal":
             keys(char)
@@ -126,6 +131,7 @@ storage = parser.add_mutually_exclusive_group()
 storage.add_argument("--data", type=Path, metavar="IMAGE", help="use or create a persistent native data image")
 storage.add_argument("--live-only", action="store_true", help="boot without a persistent data disk")
 parser.add_argument("--nvme", action="store_true", help="attach the native data disk via NVMe")
+parser.add_argument("--ethernet", choices=["e1000","e1000e","rtl8139"],help="native Ethernet with QEMU DHCP")
 parser.add_argument("--no-rdrand", action="store_true", help="test a CPU without the native entropy source")
 options = parser.parse_args()
 if options.nvme and (not options.native or options.live_only or not (options.data or options.interactive)):
@@ -180,6 +186,10 @@ with tempfile.TemporaryDirectory() as tmp:
             "-device", "qemu-xhci", "-device", "usb-mouse",
             "-drive", f"if=none,id=live,format=raw,readonly=on,file={media}",
             "-device", ("ide-cd" if optical else "usb-storage") + ",drive=live,bootindex=1"]
+    if options.ethernet:
+        if not options.native or options.no_rdrand:
+            parser.error("--ethernet needs native x86 and RDRAND")
+        args[args.index("-nic")+1] = "user,model=" + options.ethernet + ("" if options.interactive else ",restrict=on")
     if options.usb_hid or options.xhci:
         args[args.index("q35")] = "q35,i8042=off" if options.xhci else "pc,i8042=off"
         usb = args.index("qemu-xhci")
@@ -252,9 +262,10 @@ with tempfile.TemporaryDirectory() as tmp:
         serial = Path(tmp) / "serial.log"
         client, guest = socket.socketpair()
         args.extend(["-serial", "stdio", "-monitor", "none","-chardev",f"socket,id=control,fd={guest.fileno()}","-mon","chardev=control,mode=control"])
-        # The virtual machine has no NIC. Without /data the host key cannot
+        # Without /data the host key cannot
         # be persisted. With RDRAND disabled the earlier entropy check fails.
-        ssh_failure = (b"no entropy source" if options.no_rdrand else
+        ssh_status = (b"no entropy source" if options.no_rdrand else
+                       b"sshd  Running" if options.data and options.ethernet else
                        b"cannot listen" if options.data else b"cannot save host key")
         checks = [
             (b"echo $((6*7))", b"\n42\n"),
@@ -270,7 +281,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (b"svc status init", b"service manager responding"),
             (b"svc status sshd", b"sshd  Off"),
             (b"svc start sshd", b"sshd: start requested"),
-            (b"svc status", ssh_failure),
+            (b"svc status", ssh_status),
             (b"svc stop sshd", b"sshd: stop requested"),
             (b"svc status", b"sshd  Off"),
         ]
@@ -278,6 +289,11 @@ with tempfile.TemporaryDirectory() as tmp:
             checks.insert(0, (b"cat /media/usb0/probe.txt", b"disktwo"))
         if options.mic:
             checks[:0] = [(b"mic-test", b"Mic capture complete: 4800 frames, peak 0")] * 2
+        if options.ethernet:
+            checks.extend([
+                (b"ifconfig", b"inet 10.0.2.15/24"),
+                (b"ping -c 1 127.0.0.1", b"1 received, 0% packet loss"),
+            ])
         step, offset, sent = 0, 0, False
         with client, guest, serial.open("wb") as output, subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output, pass_fds=(guest.fileno(),)) as vm:
             try:
@@ -305,6 +321,7 @@ with tempfile.TemporaryDirectory() as tmp:
                             for item in ("BAT0: boot charge 75%", "BAT1: boot charge 50%",
                                          "BAT3: boot charge unknown"):
                                 assert "ACPI battery " + item in log, log
+                            assert "ACPI lid: closed" in log and "ACPI lid: open" in log
                             assert "ACPI battery BAT2" not in log
                             assert "ACPI battery BAT4: live 50%" in log
                             assert "ACPI battery BAT4: live 75%" in log

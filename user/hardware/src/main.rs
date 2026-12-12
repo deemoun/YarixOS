@@ -47,6 +47,7 @@ fn snapshot() -> Rows {
                 let d = node.device;
                 let name = sysinfo::name_str(&d.name);
                 match d.category {
+                    hw::LID => add("Lid",format!("{name} · {}",match d.first{0=>"Closed",1=>"Open",_=>"State unavailable"})),
                     hw::BATTERY => {
                         let status=match d.second{
                             u32::MAX=>"Status unavailable",
@@ -120,6 +121,8 @@ fn snapshot() -> Rows {
 
 #[derive(Clone)]
 enum Msg {
+    Export,
+    Saved(yarixos_rt::Result<()>),
     Changed,
     Refresh,
     Loaded(yarixos_rt::Result<Rows>),
@@ -128,6 +131,7 @@ struct Inspector {
     cx: Context<Msg>,
     table: WidgetId,
     refresh: WidgetId,
+    export:WidgetId,
     status: WidgetId,
     loading: bool,
     pending: bool,
@@ -139,6 +143,7 @@ impl Inspector {
             cx: cx.clone(),
             table: WidgetId::NONE,
             refresh: WidgetId::NONE,
+            export:WidgetId::NONE,
             status: WidgetId::NONE,
             loading: false,
             pending: false,
@@ -151,6 +156,7 @@ impl Inspector {
                         .script_id("refresh")
                         .on_click(Msg::Refresh)
                         .bind(&mut app.refresh);
+                    b.button("Export report").script_id("export").on_click(Msg::Export).bind(&mut app.export);
                     b.caption("").bind(&mut app.status);
                 });
                 b.list(VecModel::new())
@@ -179,6 +185,17 @@ impl App for Inspector {
     type Msg = Msg;
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            Msg::Export => match self.cx.background(export, |r| Msg::Saved(r.and_then(|x|x))) {
+                Ok(_) => {ui.set_enabled(self.export,false);ui.set_text(self.status,"Saving…");}
+                Err(e)=>ui.set_text(self.status,&format!("Export failed ({e:?})")),
+            },
+            Msg::Saved(result)=>{
+                ui.set_enabled(self.export,true);
+                match result{
+                    Ok(())=>ui.set_text(self.status,"Saved to Desktop"),
+                    Err(e)=>ui.set_text(self.status,&format!("Export failed ({e:?})")),
+                }
+            }
             Msg::Changed => {
                 if let Some(w) = &self.watch {
                     let _ = w.acknowledge();
@@ -220,7 +237,28 @@ impl App for Inspector {
         }
     }
 }
+fn export()->yarixos_rt::Result<()> {
+    use core::fmt::Write;
+    let mut report=String::from("YarixOS hardware compatibility report\n");
+    for (key,value) in snapshot(){
+        let _=writeln!(report,"{key}: {value}");
+    }
+    if let Ok((_,log))=sysinfo::event_log(){
+        report.push_str("\nBoot diagnostics\n");
+        for line in String::from_utf8_lossy(&log).lines().filter(|s|s.contains("Boot stage:")||s.contains("Boot mode:")){
+            let _=writeln!(report,"{line}");
+        }
+    }
+    let path=format!("/data/home/Desktop/Hardware-{}.txt",yarixos_rt::time::Instant::now().as_nanos());
+    yarixos_rt::fs::write_atomic(&path,report.as_bytes())
+}
 fn main() -> i32 {
+    if yarixos_rt::process::args().nth(1)==Some("--report"){
+        return match export(){
+            Ok(())=>{yarixos_rt::println!("Hardware report saved to Desktop");0}
+            Err(e)=>{yarixos_rt::println!("Hardware report failed: {e:?}");1}
+        }
+    }
     run(
         WindowOptions::new("Hardware Inspector", 640, 450)
             .min_size(420, 280)

@@ -120,7 +120,7 @@ system image. Try `ls /bin`, `echo $((6*7))`, or `/bin/false; echo $?`.
 Type `svc` to see managed services. Init handles start, stop and restart
 requests. For example, run `svc start sshd` and then `svc status sshd`.
 Native entropy uses RDRAND when available. Pass `--no-rdrand` to test
-startup without it. The native QEMU harness disables networking. In that
+startup without it. The native QEMU harness disables networking by default. In that
 configuration SSH cannot listen, even with entropy and writable storage.
 
 Run `python3 xtask/tests/x86_live.py --native --no-build` and repeat with
@@ -130,6 +130,37 @@ For framebuffer recovery press B at the EFI prompt or hold Shift during BIOS boo
 Run `bootlog` to read startup messages and `update list` to inspect active module versions. The native kernel accepts i8042 keyboard and mouse input. On QEMU q35 it
 can mount a preformatted whole-disk yarix-fs volume at `/data` through
 VirtIO PCI block or SATA AHCI. Closing a writable file and creating, renaming or removing directory entries commit the volume. Files can also remove empty folders. Native file timestamps use the PC clock when available. Use `sync` to commit pending writes to files that are still open.
+
+### Native recovery and hardware reports
+
+At the BIOS or UEFI prompt press **S** for safe mode or **D** for diagnostics.
+Both use temporary RAM storage like **T**. Safe mode skips Ethernet, audio,
+dynamic ACPI evaluation and xHCI MSI-X. Diagnostics keeps device discovery
+enabled and prints PCI details on COM1. Read startup stages with `bootlog`.
+Use **Hardware Inspector → Export report** or `hardware --report` to write
+a timestamped text file on the Desktop. Check network identifiers before
+sharing it. Save a copy elsewhere before rebooting a temporary session.
+
+With persistent /data mounted, check /data/log/last-crash.log after reboot.
+Fatal exceptions and panics attempt to replace this snapshot atomically.
+Early boot, low memory, storage errors or a busy filesystem can prevent
+a write. Check the timestamp to avoid diagnosing a previous crash.
+
+### Native Ethernet and laptop controls
+
+Run `./run-x86.sh --native --no-build --live-only --ethernet e1000e`.
+The QEMU options are e1000, e1000e and rtl8139. On hardware the driver
+also recognizes classic RTL8169 (10ec:8169, experimental). The native
+stack requires RDRAND. Use Settings → Network for DHCP or a static IPv4
+address. Persistent sessions save /data/etc/net.conf. Run `ifconfig` to
+check the lease. For isolated two-guest ping, HTTP and UDP tests use
+`python3 xtask/tests/x86_ethernet.py` and repeat with `--peer e1000e`.
+
+Ctrl+Alt+F1 dims the framebuffer and Ctrl+Alt+F2 brightens it.
+This changes pixel intensity only. Supported Synaptics PS/2 pads provide
+pointer motion and taps. The panel shows available charge in place of
+the date. Hardware Inspector reports ACPI lid state when firmware methods
+are supported. Closing the lid does not automatically suspend the system.
 
 ### Try YarixOS on a PC or Intel Mac
 

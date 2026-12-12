@@ -11,7 +11,7 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").digest()
 
 
-def run(bios):
+def run(bios, mode):
     def choose(guest, monitor, work):
         nonlocal before
         before = digest(work / "data.img")
@@ -19,7 +19,7 @@ def run(bios):
         path = work / "boot.ppm"
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
-            monitor.sendall(b"sendkey t\n")
+            monitor.sendall(("sendkey " + mode[0] + "\n").encode())
             path.unlink(missing_ok=True)
             frame = screenshot(monitor, path)
             if bytes.fromhex("69e2ce") * 4 in frame and bytes.fromhex("f3f2ed") * 100 in frame:
@@ -35,6 +35,12 @@ def run(bios):
         for expected in [b"Double-click this file", b"\nRAM-CHECK", b"PCI scan complete",
                          b"Temporary /data ready", b"Desktop first frame"]:
             assert expected in log, (expected, log[:1400], log[-600:])
+        if mode != "try":
+            guest.stdin.write(b"hardware --report; ls /data/home/Desktop; cat /data/home/Desktop/Hardware-*.txt; echo report-$((2+3))-done\n")
+            guest.stdin.flush()
+            report = wait_for(guest, b"report-5-done")
+            for marker in (b"Hardware report saved",b"PCI:",b"Boot mode: "+mode.capitalize().encode()):
+                assert marker in report, (marker,report[-1600:])
         # Use the emulated keyboard to open a real desktop Terminal and create a file.
         def key(name):
             monitor.sendall(f"sendkey {name} 30\n".encode())
@@ -60,4 +66,6 @@ def run(bios):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bios", action="store_true")
-    run(parser.parse_args().bios)
+    parser.add_argument("--mode",choices=["try","safe","diagnostics"],default="try")
+    args=parser.parse_args()
+    run(args.bios,args.mode)

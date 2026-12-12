@@ -65,9 +65,17 @@ choice:
  cmp al,13
  je chosen
  or al,32
+ mov ah,1
  cmp al,'t'
+ je set_choice
+ inc ah
+ cmp al,'s'
+ je set_choice
+ inc ah
+ cmp al,'d'
  jne timeout
- mov byte ptr [0x5418],1
+set_choice:
+ mov byte ptr [0x5418],ah
  jmp chosen
 timeout:
  mov ax,[0x46c]
@@ -278,7 +286,7 @@ gdtr: .word 31
  .long gdt
 #if NATIVE
 loading_hint: .asciz "Checking memory and reading the system image from boot media...\r\n"
-try_hint: .asciz "YarixOS: T - Try YarixOS (RAM only)   Enter - Normal boot\r\n"
+try_hint: .asciz "YarixOS: Enter Normal | T Try | S Safe | D Diagnostics (T/S/D RAM only)\r\n"
 #endif
 drive: .byte 0
 count: .word 0

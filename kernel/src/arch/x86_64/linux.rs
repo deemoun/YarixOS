@@ -80,7 +80,7 @@ pub(super) fn startup_args(args: &[u8]) -> (&[u8], String) {
     }
 }
 // Hardware entropy for glibc's AT_RANDOM stack and pointer guards.
-pub(super) fn hw_random(bytes: &mut [u8]) -> bool {
+pub(crate) fn hw_random(bytes: &mut [u8]) -> bool {
     use core::arch::x86_64::{__cpuid, _rdrand64_step};
     if __cpuid(1).ecx & (1 << 30) == 0 { return false; }
     for chunk in bytes.chunks_mut(8) {

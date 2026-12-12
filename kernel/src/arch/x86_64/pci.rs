@@ -123,6 +123,7 @@ pub fn discover() {
                     _ => "PCI function",
                 };
                 if id==0x1111_1234 && class>>8==0x0300{super::screen::probe_vga(Function(bus,slot,f).read(0x10));}
+                if class>>8==0x0200 {super::ethernet::probe(Function(bus,slot,f),id);}
                 if kind == "HD Audio" { super::hda::probe(Function(bus, slot, f)); }
                 if kind == "xHCI" { super::xhci::probe(Function(bus, slot, f)); }
                 if kind == "NVMe" {

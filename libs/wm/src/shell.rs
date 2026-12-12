@@ -169,6 +169,7 @@ pub(crate) struct Panel {
     pub classic: bool,
     pub volume: Option<u8>,
     pub eject: bool,
+    pub battery: Option<(u8,bool)>,
     pub network: (bool, bool),
     pub rect: Rect,
     pub cache: Surface<'static>,
@@ -191,7 +192,7 @@ const P_BTN: i32 = 38;
 
 impl Panel {
     pub fn new(screen: Size, s: Scale, classic: bool) -> Panel {
-        let mut p = Panel { classic, capturing: false, network: (false, false), volume: None, eject:false, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
+        let mut p = Panel { classic, battery:None, capturing: false, network: (false, false), volume: None, eject:false, rect: Rect::EMPTY, cache: Surface::new(0, 0), dirty: true, part: Rect::EMPTY, grouped: Vec::new(), quick: Vec::new(), tasks: Vec::new(), hover: None, pressed: None, s };
         p.place(screen, s);
         p
     }
@@ -516,7 +517,11 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     if let Some(bg) = bg_for(PanelHit::Clock, false) {
         c.fill_rounded_rect(cr, pxf(10.0), bg);
     }
-    let (l1, l2) = st.clock.lines();
+    let (l1, mut l2) = st.clock.lines();
+    if let Some((charge, charging)) = p.battery {
+        l2 = Buf::new();
+        let _ = write!(l2, "{}{}%", if charging { "AC + " } else { "BAT " }, charge);
+    }
     let s1 = style(look, 14.5, colors.text);
     let s2 = style(look, 11.0, colors.text_dim);
     let top = Rect::new(cr.x, cr.y + px(2), cr.w, px(19));

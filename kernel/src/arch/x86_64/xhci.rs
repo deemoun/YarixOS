@@ -831,7 +831,7 @@ pub fn init() {
     addr(ir + 24, h.events);
     addr(ir + 16, erst);
     wr(ir + 4, 0);
-    if msix(r.f).is_none() {
+    if crate::platform::safe() || msix(r.f).is_none() {
         if !r.has_intx() {
             crate::warn!("xHCI: no usable interrupt route");
             return;

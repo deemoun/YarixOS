@@ -144,6 +144,7 @@ impl Root {
         crate::ahci::map(&root);
         crate::nvme::map(&root);
         crate::xhci::map(&root);
+        crate::ethernet::map(&root);
         crate::hda::map(&root);
         crate::screen::map(&root);
         let &(start, end) = crate::bootinfo::get().ram.as_slice().first().unwrap();
@@ -290,4 +291,8 @@ impl Root {
             table = (*e & 0x000f_ffff_ffff_f000) as usize;
         }
     }
+}
+
+pub fn can_log()->bool{
+    !FRAMES.locked.load(Ordering::Relaxed)&&available()>2048
 }

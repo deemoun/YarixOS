@@ -204,6 +204,7 @@ pub fn mount() {
                 unsafe {
                     *VOLUME.0.get() = Some(fs);
                 }
+                MOUNTED.store(true,Ordering::Release);
                 crate::bootlog::append(b"Mounted /data\n");
                 crate::warn!("mounted yarix-fs at /data");
             }
@@ -249,9 +250,12 @@ pub fn path(raw: &[u8]) -> Result<Option<String>, i64> {
 fn with<T>(
     f: impl FnOnce(&mut Fs<alloc::boxed::Box<dyn BlockDevice>>) -> yarix_fs::Result<T>,
 ) -> Result<T, i64> {
+    if FS_BUSY.swap(true,Ordering::Acquire){return Err(yarixos_abi::err::BUSY)}
     // SAFETY: no reentrancy; IRQ handlers do not access the mounted FS.
     let volume = unsafe { &mut *VOLUME.0.get() };
-    f(volume.as_mut().ok_or(yarixos_abi::err::NOT_FOUND)?).map_err(errno)
+    let result=volume.as_mut().ok_or(yarixos_abi::err::NOT_FOUND).and_then(|v|f(v).map_err(errno));
+    FS_BUSY.store(false,Ordering::Release);
+    result
 }
 pub fn sync() -> Result<(), i64> {
     with(|fs| fs.sync())
@@ -393,4 +397,27 @@ pub fn stats()->Result<yarixos_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let 
 
 pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
     with(|fs| { fs.set_mode(ino,mode)?; fs.sync() })
+}
+
+// Keep the last fault on a mounted data volume. Never enter a failing
+// filesystem recursively, allocate during allocator failure or touch raw media.
+use core::sync::atomic::{AtomicBool,Ordering};
+static FS_BUSY:AtomicBool=AtomicBool::new(false);
+static MOUNTED:AtomicBool=AtomicBool::new(false);
+static SAVING:AtomicBool=AtomicBool::new(false);
+pub fn save_crash(){
+    use yarixos_abi::fs::{CREATE,WRITE,EXCL};
+    if !MOUNTED.load(Ordering::Acquire)||FS_BUSY.load(Ordering::Relaxed)||
+        !memory::can_log()||SAVING.swap(true,Ordering::AcqRel){return}
+    let save=||->Result<(),i64>{
+        let log=crate::bootlog::snapshot();
+        let _=mkdir("/log");
+        let tmp=alloc::format!("/log/crash-{}.tmp",crate::tasks::uptime_ms());
+        let file=open_mode(&tmp,WRITE|CREATE|EXCL,0o600)?;
+        if write(file.ino,0,&log)?!=log.len(){return Err(yarixos_abi::err::IO)}
+        drop(file);
+        rename(&tmp,"/log/last-crash.log")
+    };
+    if save().is_ok(){crate::warn!("Saved /data/log/last-crash.log");}
+    SAVING.store(false,Ordering::Release);
 }

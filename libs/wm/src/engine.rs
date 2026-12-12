@@ -777,6 +777,14 @@ impl Engine {
         }
     }
 
+    /// Show battery charge below the clock or restore the date when unavailable.
+    pub fn set_battery(&mut self, value: Option<(u8,bool)>) {
+        if self.panel.battery != value {
+            self.panel.battery = value;
+            self.dirty_panel_item(crate::shell::PanelHit::Clock);
+        }
+    }
+
     /// Update the transmit and receive arrows.
     pub fn set_network_activity(&mut self, sent: bool, received: bool) {
         if self.panel.network != (sent, received) {

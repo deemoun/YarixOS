@@ -171,6 +171,7 @@ pub fn net() -> Option<&'static Device> {
 #[unsafe(no_mangle)]
 extern "sysv64" fn pci_interrupt() {
     super::battery::ec::irq();
+    super::ethernet::irq();
     super::ac97::irq();
     super::hda::irq();
     super::uhci::irq();

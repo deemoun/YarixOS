@@ -54,7 +54,9 @@ mod memory;
 mod platform;
 mod rtc;
 mod pci;
+mod ethernet;
 mod ps2;
+mod touchpad;
 mod uhci;
 mod pcio;
 mod xhci;
@@ -89,8 +91,11 @@ fn log(args: fmt::Arguments) {
 macro_rules! warn {($($t:tt)*)=>{crate::log(format_args!($($t)*))}}
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    static PANICKING:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+    if PANICKING.swap(true,core::sync::atomic::Ordering::Relaxed){platform::abort()}
     screen::boot_failure(info);
     warn!("PANIC {info}");
+    disk::save_crash();
     platform::abort()
 }
 
@@ -115,6 +120,8 @@ fn start(image: usize, arena: usize, bytes: usize, acpi: Option<acpi::Tables>) -
             t.madt, t.cpus, t.apic
         )
     }
+    let mode=if platform::safe(){"Safe"}else if platform::diagnostics(){"Diagnostics"}else if platform::try_mode(){"Try"}else if platform::base_system(){"Base"}else{"Normal"};
+    warn!("Boot mode: {mode}");
     screen::begin_boot();
     screen::milestone(1, b"Firmware handoff - framebuffer ready");
     memory::init(info);

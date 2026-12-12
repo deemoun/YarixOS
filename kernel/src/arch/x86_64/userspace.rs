@@ -2,6 +2,7 @@
 //! copies walk that process's page tables. The boot CPU serializes syscalls.
 #[path="linux.rs"]
 pub(super) mod linux;
+#[path="sockets.rs"] mod sockets;
 use super::channel::Endpoint;
 use super::*;
 use alloc::{rc::Rc, vec};
@@ -22,6 +23,8 @@ pub(super) enum Object {
     Media(alloc::sync::Arc<dyn crate::removable::Node>,Rc<Cell<usize>>),
     Disk(Rc<crate::disk::OpenFile>, u32, Rc<Cell<usize>>),
     Display(Rc<core::cell::RefCell<Rc<Vec<memory::FramePage>>>>, Rc<Cell<u64>>),
+    Socket(Rc<sockets::Socket>),
+    NetWatch(Rc<Cell<u64>>),
     Watch(Rc<Cell<u64>>,bool),
     Epoll(Rc<core::cell::RefCell<alloc::collections::BTreeMap<usize,(u32,u64)>>>),
     Null,
@@ -200,6 +203,8 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64>
         Object::EventFd(count, _) => count.borrow().signals(),
         Object::Display(..) => signals::PRESENT_DONE,
         Object::Worker(done) if done.get() => signals::TERMINATED,
+        Object::Socket(sock)=>sock.signals(),
+        Object::NetWatch(seen) if seen.get()!=crate::ethernet::generation()=>signals::SIGNALED,
         Object::Watch(seen,log) if seen.get()!=crate::bootlog::generation(*log)=>signals::SIGNALED,
         Object::Timer(t) if t.get() <= now => signals::SIGNALED,
         Object::File(..) | Object::Media(..) | Object::Disk(..) => signals::READABLE,
@@ -330,6 +335,47 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             b as i64
         }
+        sys::SYS_INFO if a==info::PANEL_BATTERY as usize=>{
+            if c<2{return Err(err::BUFFER_TOO_SMALL)}
+            let Some(reading)=crate::battery::panel() else{return Ok(Some(0))};
+            root.copy_out(b,&reading)?;2
+        }
+        sys::SOCKET_CREATE..=sys::SOCKET_INFO => {
+            let now=s.ticks*10_000_000;
+            let result=sockets::call(p,root,f,now);
+            if result==Err(err::SHOULD_WAIT){
+                let deadline=match f.rax{
+                    sys::SOCKET_CONNECT|sys::SOCKET_ACCEPT=>f.rdx,
+                    sys::SOCKET_SEND|sys::SOCKET_RECV=>f.r8,
+                    sys::SOCKET_RECVFROM=>f.r9,
+                    _=>0,
+                };
+                if deadline==0{return Err(err::SHOULD_WAIT)}
+                if deadline<=now{return Err(err::TIMED_OUT)}
+                let ready=if matches!(f.rax,sys::SOCKET_SEND|sys::SOCKET_CONNECT){signals::WRITABLE}else{signals::READABLE};
+                *current.waiting.borrow_mut()=vec![abi::WaitItem{handle:a as u32,signals:ready|signals::PEER_CLOSED,observed:0,_reserved:0}];
+                current.deadline.set(deadline);
+                s.parked.push(current.clone());
+                return Ok(None)
+            }
+            current.waiting.borrow_mut().clear();
+            current.deadline.set(abi::DEADLINE_INFINITE);
+            result?
+        }
+        sys::NET_WATCH => p.add(Object::NetWatch(Rc::new(Cell::new(crate::ethernet::generation()))))?,
+        sys::NET_INFO => {
+            if b<size_of::<abi::NetInfo>(){return Err(err::BUFFER_TOO_SMALL)}
+            let snap=crate::ethernet::info(s.ticks*10_000_000);
+            if c!=0 {let Object::NetWatch(seen)=p.get(c)? else{return Err(err::WRONG_TYPE)};seen.set(crate::ethernet::generation());}
+            if b>=size_of::<abi::NetInfoV2>(){put(root,a,&snap)?;size_of::<abi::NetInfoV2>() as i64}
+            else{put(root,a,&snap.base)?;size_of::<abi::NetInfo>() as i64}
+        }
+        sys::NET_CONFIGURE => {
+            if !matches!(p.get(a)?,Object::Resource(mask) if mask&(rights::NET_ADMIN|rights::MANAGE)!=0){return Err(err::ACCESS)}
+            if c<size_of::<abi::NetConfig>(){return Err(err::INVALID)}
+            crate::ethernet::configure(get(root,b)?,s.ticks*10_000_000)?;
+            0
+        }
         sys::AUDIO_VOLUME => crate::audio::volume()? as i64,
         sys::CLOCK_TIMEZONE => 720 + i64::from(crate::linux_timezone::offset_minutes()),
         sys::CLOCK_SET_TIMEZONE => {
@@ -398,12 +444,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if let Some(cells)=crate::battery::BATTERIES.get(){
                 for (i,cell) in cells.iter().enumerate(){emit(crate::battery::node(i,*cell))?;}
             }
+            if let Some(lid)=crate::battery::lid(){emit(lid)?;}
             for node in crate::xhci::inputs(){emit(node)?;}
             let disk = crate::disk::device();
             for d in crate::pci::devices() {
                 let id = ((hw::PCI as u64) << 32) | u64::from(d.first);
                 let disk_driver = disk.as_ref().filter(|n| n.parent == id).map(|n| n.driver);
-                let driver = if crate::hda::bound(d.first) {
+                let driver = if let Some(name)=crate::ethernet::binding(d.first){name}else if crate::hda::bound(d.first) {
                     "Intel HDA"
                 } else if crate::ac97::bound(d.first) {
                     "AC97"
@@ -450,6 +497,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             };
             if let Some(m) = crate::screen::info() {
                 device(hw::DISPLAY, m.width, m.height, "Firmware framebuffer")?;
+            }
+            if crate::ps2::touchpad(){
+                device(hw::INPUT,1,abi::input::KIND_MOUSE as u32,"Synaptics PS/2 touchpad")?;
             }
             if crate::ps2::active() {
                 device(
@@ -662,12 +712,17 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             p.add(Object::Memory(Rc::new(pages), false))?
         }
-        sys::DISPLAY_INFO | sys::DISPLAY_FRAMEBUFFER | sys::DISPLAY_PRESENT | sys::DISPLAY_SET_MODE => {
+        sys::DISPLAY_BRIGHTNESS | sys::DISPLAY_INFO | sys::DISPLAY_FRAMEBUFFER | sys::DISPLAY_PRESENT | sys::DISPLAY_SET_MODE => {
             let Object::Display(frames, seq) = p.get(a)?.clone() else {
                 return Err(err::WRONG_TYPE);
             };
             let mut mode = crate::screen::info().ok_or(err::UNSUPPORTED)?;
             match f.rax {
+                sys::DISPLAY_BRIGHTNESS=>{
+                    let level=crate::screen::adjust(b as i64);
+                    crate::screen::present(&frames.borrow(),abi::DisplayRect::new(0,0,mode.width,mode.height));
+                    level as i64
+                }
                 sys::DISPLAY_INFO => {
                     if c < size_of::<abi::DisplayInfo>() {
                         return Err(err::BUFFER_TOO_SMALL);
@@ -828,6 +883,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     Object::Epoll(..) | Object::Null => (obj::FILE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::EventFd(..) => (obj::EVENTFD, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Worker(_) => (obj::THREAD, rights::BASIC),
+                    Object::Socket(_)=>(obj::SOCKET,rights::BASIC|rights::READ|rights::WRITE),
+                    Object::NetWatch(_)=>(obj::NET_WATCH,rights::BASIC|rights::READ),
                     Object::Watch(_,log)=>(if *log{obj::LOG_WATCH}else{obj::HARDWARE_WATCH},rights::BASIC|rights::READ),
                     Object::Timer(_) => (obj::TIMER, rights::BASIC | rights::WRITE),
                 };

@@ -38,5 +38,7 @@ def fixture():
     live = (b"BAT4" + hid + method(b"_BIF", bif) + b"\x08BSTA" +
             values(1, 500, 0, 11000) + package(b"\x14", b"_BST\0\x70" +
             expr + b"\x88BSTA\x0a\x02\x00\xa4BSTA"))
+    lid = (b"LID0\x08_HID\x0dPNP0C0D\0" +
+           method(b"_LID", b"\x7b\x7a\x5b\x33\x0a\x18\x00\x01\x00"))
     return package(b"\x10", b"\\_SB_" + b"".join(
-        package(b"\x5b\x82", dev) for dev in (bat0, bat1, absent, unknown, live)))
+        package(b"\x5b\x82", dev) for dev in (bat0, bat1, absent, unknown, live, lid)))

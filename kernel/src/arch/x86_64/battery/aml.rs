@@ -11,6 +11,7 @@ struct Field {
 
 #[derive(Clone, Copy)]
 pub(super) struct Program {
+    scalar: bool,
     code: [u8; 256],
     len: usize,
     name: [u8; 4],
@@ -40,6 +41,9 @@ pub(super) fn region(b: &[u8]) -> Option<&[u8]> {
 }
 impl Program {
     pub(super) fn compile(body: &[u8]) -> Option<Self> {
+        Self::parse(body, false)
+    }
+    pub(super) fn parse(body: &[u8], scalar: bool) -> Option<Self> {
         let mut b = body;
         let mut ec = None;
         let mut fields = [Field::default(); 16];
@@ -61,7 +65,10 @@ impl Program {
                 0x10..=0x14 => {
                     let (obj, tail) = package(b)?;
                     b = tail;
-                    if op == 0x14 && obj.starts_with(b"_BST") && obj.get(4)? & 7 == 0 {
+                    if op == 0x14
+                        && obj.starts_with(if scalar { b"_LID" } else { b"_BST" })
+                        && obj.get(4)? & 7 == 0
+                    {
                         method = Some(&obj[5..])
                     }
                 }
@@ -119,13 +126,22 @@ impl Program {
             }
         }
         let code = method?;
-        let name = code
-            .get(code.len().checked_sub(5)?..)?
-            .strip_prefix(&[0xa4])?
-            .try_into()
-            .ok()?;
-        let initial = super::numbers(body, &name)?;
+        let name = if scalar {
+            [0; 4]
+        } else {
+            code.get(code.len().checked_sub(5)?..)?
+                .strip_prefix(&[0xa4])?
+                .try_into()
+                .ok()?
+        };
+        // scalar methods return an integer rather than a package.
+        let initial = if scalar {
+            [0; 4]
+        } else {
+            super::numbers(body, &name)?
+        };
         let mut p = Self {
+            scalar,
             code: [0; 256],
             len: code.len(),
             name,
@@ -133,7 +149,8 @@ impl Program {
             fields,
         };
         p.code.get_mut(..code.len())?.copy_from_slice(code);
-        if !code.starts_with(&[0x70])
+        if !scalar
+            && !code.starts_with(&[0x70])
             && !matches!(
                 code.first(),
                 Some(0x72 | 0x74 | 0x77 | 0x79..=0x7b | 0x7d | 0x7f)
@@ -250,6 +267,11 @@ impl Vm<'_> {
     fn execute(&mut self) -> Option<[u32; 4]> {
         while let Some(&op) = self.code.first() {
             match op {
+                0xa4 if self.p.scalar => {
+                    self.byte()?;
+                    let v = self.expr(0)?;
+                    return self.code.is_empty().then_some([u32::from(v != 0), 0, 0, 0]);
+                }
                 0xa4 => return (self.code[1..] == self.p.name).then_some(self.values),
                 0x70 => {
                     self.byte()?;

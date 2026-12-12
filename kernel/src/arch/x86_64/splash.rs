@@ -107,7 +107,7 @@ pub fn begin_boot() {
     c.text(
         88,
         49,
-        if crate::platform::try_mode() {
+        if crate::platform::safe(){b"Safe mode / RAM only"}else if crate::platform::diagnostics(){b"Diagnostics / RAM only"}else if crate::platform::try_mode() {
             b"Try YarixOS / RAM session"
         } else {
             b"Native x86-64"

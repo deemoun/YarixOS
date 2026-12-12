@@ -477,7 +477,9 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 172;
+    pub const COUNT: u64 = 173;
+    /// Adjust native framebuffer gain by signed 10% steps (20..100%), display handle required.
+    pub const DISPLAY_BRIGHTNESS: u64 = 172;
     /// Native HDA input, MANAGE handle and a 100 ms stereo S16LE output buffer.
     pub const AUDIO_CAPTURE: u64 = 171;
     pub const DISK_RESIZE: u64 = 170;
@@ -1344,6 +1346,8 @@ pub mod info {
     /// Array of hardware::Node; enriched inventory with boot-local identities.
     pub const HARDWARE_NODES:u32=23;
     pub const LOG_STREAM:u32=24;
+    /// First readable battery charge (0..100) and charging flag, two u8s.
+    pub const PANEL_BATTERY:u32=25;
 }
 
 /// Read-only inventory records. Numeric fields depend on the device category.
@@ -1358,6 +1362,7 @@ pub mod hardware {
     /// ids = millivolts, blocks = rate (high) and power unit (low).
     /// Unknown 32-bit fields use u32::MAX.
     pub const BATTERY: u32 = 7;
+    pub const LID:u32=8;
 
     #[repr(C)]
     #[derive(Clone, Copy)]

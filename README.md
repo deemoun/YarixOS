@@ -24,6 +24,8 @@ Run `./build-x86.sh` to build the full native desktop at `target/x86-native/Yari
 `./run-x86.sh` to build and boot it in QEMU. Use `--img` for a raw disk
 or `./build-x86.sh --both` for both formats. The separate **Build x86-64
 live media** GitHub Actions workflow runs manually.
+See [native hardware and recovery](boot/x86-live/README.md#native-recovery-and-hardware-reports) for safe boot (S), diagnostics (D), crash logs, Ethernet and laptop controls.
+
 The native QEMU launcher keeps a 512 MiB personal disk across boots and image rebuilds. Use `--data PATH` for a separate workspace or `--live-only` for a diskless boot.
 Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
 The BIOS and UEFI images share the ARM desktop application catalog. Use

@@ -81,6 +81,16 @@ impl Batteries {
             let Some(hid) = value(body, b"_HID") else {
                 continue;
             };
+            if hid.starts_with(b"\x0dPNP0C0D\0") || hid.starts_with(&[12, 0x41, 0xd0, 0x0c, 0x0d]) {
+                if LID.set(id).is_ok() {
+                    if let Some((v, _)) = value(body, b"_LID").and_then(integer) {
+                        LID_STATE.store(usize::from(v != 0), Relaxed);
+                    } else if let Some(program) = aml::Program::parse(body, true) {
+                        let _ = PROGRAMS[4].set(program);
+                    }
+                }
+                continue;
+            }
             if !hid.starts_with(b"\x0dPNP0C0A\0") && !hid.starts_with(&[12, 0x41, 0xd0, 0x0c, 0x0a])
             {
                 continue;
@@ -137,7 +147,7 @@ fn device_name(mut b: &[u8]) -> Option<([u8; 4], &[u8])> {
 }
 mod objects;
 use objects::{integer, numbers, package, value};
-static PROGRAMS: [Once<aml::Program>; 4] = [const { Once::new() }; 4];
+static PROGRAMS: [Once<aml::Program>; 5] = [const { Once::new() }; 5];
 static NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -177,7 +187,7 @@ pub fn update(now: u64) {
         return;
     }
     let Some(cells) = BATTERIES.get() else { return };
-    for (i, cell) in cells.iter().enumerate().skip(INDEX.load(Relaxed)) {
+    for i in INDEX.load(Relaxed)..5 {
         let Some(program) = PROGRAMS[i].get() else {
             continue;
         };
@@ -207,6 +217,26 @@ pub fn update(now: u64) {
             }
             _ => [UNKNOWN; 4],
         };
+        if i == 4 {
+            if LID_STATE.swap(values[0] as usize, AcqRel) != values[0] as usize {
+                crate::warn!(
+                    "ACPI lid: {}",
+                    match values[0] {
+                        0 => "closed",
+                        1 => "open",
+                        _ => "unknown",
+                    }
+                );
+                crate::bootlog::device(crate::bootlog::DeviceState::Updated, "ACPI lid");
+            }
+            for entry in &CACHE {
+                entry.store(0, Relaxed)
+            }
+            continue;
+        }
+        let Some(cell) = cells.0[i].as_ref() else {
+            continue;
+        };
         let a = values[0] as u64 | ((values[1] as u64) << 32);
         let b = values[2] as u64 | ((values[3] as u64) << 32);
         let old = READINGS[i][0].swap(a, AcqRel);
@@ -223,4 +253,36 @@ pub fn update(now: u64) {
     }
     INDEX.store(0, Relaxed);
     NEXT.store(now + 100, Relaxed);
+}
+
+static LID: Once<[u8; 4]> = Once::new();
+static LID_STATE: AtomicUsize = AtomicUsize::new(UNKNOWN as usize);
+pub fn lid() -> Option<hw::Node> {
+    let name = LID.get()?;
+    let mut d = hw::Device {
+        category: hw::LID,
+        first: LID_STATE.load(Acquire) as u32,
+        ..hw::Device::EMPTY
+    };
+    d.name[..4].copy_from_slice(name);
+    Some(hw::Node::new(
+        d,
+        0,
+        hw::BUS_PLATFORM,
+        if d.first <= 1 {
+            hw::BOUND
+        } else {
+            hw::DETECTED
+        },
+        "ACPI lid",
+    ))
+}
+pub fn panel() -> Option<[u8; 2]> {
+    BATTERIES.get()?.iter().enumerate().find_map(|(i, cell)| {
+        let d = node(i, *cell).device;
+        (d.first <= 100).then_some([
+            d.first as u8,
+            u8::from(d.second != UNKNOWN && d.second & 2 != 0),
+        ])
+    })
 }
