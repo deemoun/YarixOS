@@ -30,6 +30,13 @@ pub fn register(name: &str) -> Result<Listener> {
     })))
 }
 
+/// Only a holder of the desktop display may register the PCM sink.
+pub(crate) fn register_audio(display: &crate::display::Display) -> Result<Listener> {
+    let h = sys::service_register_with("audio", display.raw())?;
+    // SAFETY: service registration returned a new owned listener endpoint.
+    Ok(Listener(Channel::from_handle(unsafe { Handle::from_raw(h) })))
+}
+
 pub fn connect(name: &str) -> Result<Channel> {
     let h = sys::service_connect(name)?;
     // SAFETY: fresh handle owned by us.

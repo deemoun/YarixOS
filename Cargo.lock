@@ -816,8 +816,6 @@ name = "player-open"
 version = "0.2.0"
 dependencies = [
  "yarix-sdk",
- "yarixos-app",
- "yarixos-rt",
 ]
 
 [[package]]
@@ -1385,6 +1383,13 @@ dependencies = [
 [[package]]
 name = "yarix-webp"
 version = "0.1.0"
+
+[[package]]
+name = "yarixamp"
+version = "0.2.0"
+dependencies = [
+ "yarix-sdk",
+]
 
 [[package]]
 name = "yarixos-abi"

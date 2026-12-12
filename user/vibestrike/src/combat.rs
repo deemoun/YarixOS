@@ -1,22 +1,5 @@
-//! Depot patrols and dodgeable energy bolts. All routes follow open tile centers.
-use super::{Game, pass};
-const ROUTES: [&[(f32, f32)]; 5] = [
-    &[(5.5, 3.5), (8.5, 3.5), (8.5, 5.5), (6.5, 5.5), (6.5, 3.5)],
-    &[(12.5, 3.5), (14.5, 3.5), (14.5, 6.5), (12.5, 6.5)],
-    &[(13.5, 7.5), (13.5, 3.5), (11.5, 3.5), (11.5, 7.5)],
-    &[(7.5, 9.5), (7.5, 3.5), (6.5, 3.5), (6.5, 9.5)],
-    &[
-        (2.5, 8.5),
-        (4.5, 8.5),
-        (4.5, 5.5),
-        (2.5, 5.5),
-        (2.5, 3.5),
-        (1.5, 3.5),
-        (1.5, 5.5),
-        (4.5, 5.5),
-        (4.5, 8.5),
-    ],
-];
+//! Mutant patrols and dodgeable energy bolts.
+use super::{Game, levels::Route};
 #[derive(Clone, Copy)]
 pub struct Bolt {
     pub x: f32,
@@ -25,26 +8,35 @@ pub struct Bolt {
     vy: f32,
     life: f32,
 }
-pub struct Drone {
+pub struct Mutant {
     pub x: f32,
     pub y: f32,
+    route: Route,
     next: usize,
     cooldown: f32,
     pub bolt: Option<Bolt>,
 }
-impl Drone {
-    pub fn new(i: usize) -> Self {
-        let (x, y) = ROUTES[i][0];
+impl Mutant {
+    pub fn new(i: usize, route: Route) -> Self {
+        let (x, y) = route[0];
         Self {
             x,
             y,
+            route,
             next: 1,
             cooldown: 2. + i as f32 * 0.4,
             bolt: None,
         }
     }
+    pub fn pose(&self, time: f32, index: usize) -> usize {
+        if self.cooldown > 0. && self.cooldown < 0.38 {
+            2
+        } else {
+            ((time * 3.8) as usize + index) % 2
+        }
+    }
     fn patrol(&mut self, i: usize, dt: f32) {
-        let route = ROUTES[i];
+        let route = self.route;
         let (tx, ty) = route[self.next];
         let step = dt * (0.95 + i as f32 * 0.09);
         self.x += (tx - self.x).clamp(-step, step);
@@ -55,20 +47,20 @@ impl Drone {
     }
 }
 impl Game {
-    pub fn advance_drones(&mut self, dt: f32) {
-        for i in 0..self.drones.len() {
+    pub fn advance_mutants(&mut self, dt: f32) {
+        for i in 0..self.mutants.len() {
             if self.alive[i] {
-                self.drones[i].patrol(i, dt);
-                let d = &self.drones[i];
+                self.mutants[i].patrol(i, dt);
+                let d = &self.mutants[i];
                 let (ax, ay) = (d.x - self.x, d.y - self.y);
                 let range = ax.abs().max(ay.abs());
                 if range > 0.2
                     && range < 12.
                     && d.cooldown <= 0.
                     && d.bolt.is_none()
-                    && self.ray(ax, ay).0 >= 1.
+                    && self.ray(ax, ay).is_none_or(|hit| hit.distance >= 1.)
                 {
-                    let d = &mut self.drones[i];
+                    let d = &mut self.mutants[i];
                     d.bolt = Some(Bolt {
                         x: d.x,
                         y: d.y,
@@ -78,13 +70,13 @@ impl Game {
                     });
                     d.cooldown = 4. + i as f32 * 0.25;
                 }
-                self.drones[i].cooldown -= dt;
+                self.mutants[i].cooldown -= dt;
             }
-            if let Some(mut b) = self.drones[i].bolt {
+            if let Some(mut b) = self.mutants[i].bolt {
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
                 b.life -= dt;
-                self.drones[i].bolt = if !pass(b.x, b.y) || b.life <= 0. {
+                self.mutants[i].bolt = if !self.level().pass(b.x, b.y) || b.life <= 0. {
                     None
                 } else if (b.x - self.x).abs() < 0.25 && (b.y - self.y).abs() < 0.25 {
                     self.health = (self.health - 5).max(0);

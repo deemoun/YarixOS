@@ -1,13 +1,16 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use yarixos_app::{Connection, Event, WindowOptions};
+use yarixos_app::{
+    Event,
+    game::{GameWindow, Sprite},
+};
 use yarixos_gfx::{
-    BlitMode, Color, Point, Region, Surface,
+    BlitMode, Canvas, Color, Point, Rect, Surface,
     game::{Renderer, Vertex},
 };
 use yarixos_proto::{Key, KeyState};
-use yarixos_rt::{Error, Result, time::Instant};
+use yarixos_rt::{Result, time::Instant};
 yarixos_rt::entry!(main);
 fn main() -> i32 {
     match run() {
@@ -19,63 +22,68 @@ fn main() -> i32 {
     }
 }
 fn run() -> Result<()> {
-    let mut conn = Connection::connect("Game 3D", None)?;
-    let mut win = conn.create_window(
-        &WindowOptions::new("Game 3D   Space pauses   Esc exits", 480, 360)
-            .fixed()
-            .centered(),
-    )?;
-    let mut gpu = Renderer::new(480, 360);
-    let textures = [0x38d4bd, 0xffb244, 0x618dff, 0xfc6576, 0xb084fd, 0x5ee6ff].map(|c| {
-        let mut tex = Surface::new(64, 64);
-        for (i, p) in tex.pixels_mut().iter_mut().enumerate() {
-            let (x, y) = (i % 64, i / 64);
-            *p = 0xff000000
-                | if x < 2 || y < 2 || x > 61 || y > 61 {
-                    0x101925
-                } else if (x / 8 + y / 8) % 2 == 0 {
-                    c
-                } else {
-                    (c & 0xfefefe) >> 1
-                };
-        }
-        tex
-    });
-    let mut angle = 0.4;
-    let mut paused = false;
-    let mut dirty = true;
-    let mut last = Instant::now();
-    let mut start = last;
-    let mut frames = 0;
-    loop {
-        while let Some(e) = conn.poll()? {
-            win.handle(&e);
-            match e {
-                Event::CloseRequested { .. }
-                | Event::Key {
-                    key: Key::Escape, ..
-                } => return Ok(()),
-                Event::Key {
-                    key: Key::Char(' '),
-                    state: KeyState::Pressed,
-                    ..
-                } => {
-                    paused = !paused;
-                    last = Instant::now();
-                    dirty = true
-                }
-                _ => (),
+    let flat = yarixos_rt::process::args().any(|arg| arg == "--2d");
+    let bench = yarixos_rt::process::args().any(|arg| arg == "--bench");
+    let name = if flat { "Sprite demo" } else { "Game 3D" };
+    let mut window = GameWindow::open(name, name, 880, 660)?;
+    if bench {
+        window.set_fps(0);
+    }
+    let mut scene: alloc::boxed::Box<dyn FnMut(&mut Canvas, f32)> = if flat {
+        let sprite = Sprite::new(
+            &[
+                b"...aa...",
+                b"..abba..",
+                b".abccba.",
+                b"abccccba",
+                b".abccba.",
+                b"..abba..",
+                b"...aa...",
+            ],
+            |p| {
+                Color(match p {
+                    b'a' => 0xff4d72da,
+                    b'b' => 0xff38d4bd,
+                    b'c' => 0xffe8fff5,
+                    _ => 0,
+                })
+            },
+        )
+        .unwrap();
+        alloc::boxed::Box::new(move |canvas, t| {
+            let bounds = canvas.bounds();
+            canvas.clear(Color(0xff101925));
+            for i in 0..192 {
+                let size = 12 + 8 * (i % 4);
+                let x =
+                    (i * 137 + (t * (50 + 35 * (i % 4)) as f32) as i32) % (bounds.w + size) - size;
+                let y = (i * 89) % (bounds.h + size) - size;
+                sprite.draw(canvas, Rect::new(x, y, size, size));
             }
-        }
-        if win.apply_configure(&mut conn)?.is_some() {
-            dirty = true
-        }
-        if win.visible() && win.can_draw() && (dirty || !paused) {
-            if !paused {
-                angle += last.elapsed().as_secs_f32().min(0.1)
+        })
+    } else {
+        let mut gpu = Renderer::new(0, 0);
+        let textures = [0x38d4bd, 0xffb244, 0x618dff, 0xfc6576, 0xb084fd, 0x5ee6ff].map(|c| {
+            let mut tex = Surface::new(64, 64);
+            for (i, p) in tex.pixels_mut().iter_mut().enumerate() {
+                let (x, y) = (i % 64, i / 64);
+                *p = 0xff000000
+                    | if x < 2 || y < 2 || x > 61 || y > 61 {
+                        0x101925
+                    } else if (x / 8 + y / 8) % 2 == 0 {
+                        c
+                    } else {
+                        (c & 0xfefefe) >> 1
+                    };
             }
-            last = Instant::now();
-            dirty = false;
+            tex
+        });
+
+        alloc::boxed::Box::new(move |canvas, angle| {
+            let bounds = canvas.bounds();
+            if gpu.view().bounds() != bounds {
+                gpu = Renderer::new(bounds.w, bounds.h);
+            }
             gpu.begin(Color(0xff101925));
             for (face, tex) in [
                 [0, 1, 3, 2],
@@ -107,25 +115,50 @@ fn run() -> Result<()> {
             }
             let view = gpu.view();
             let rect = view.bounds();
-            win.canvas()
-                .ok_or(Error::INVALID)?
-                .blit(&view, rect, Point::ZERO, BlitMode::Copy);
-            win.commit(&mut conn, &Region::from_rect(rect))?;
+
+            canvas.blit(&view, rect, Point::ZERO, BlitMode::Copy);
+        })
+    };
+    let mut elapsed = 0.4;
+    let mut paused = false;
+    let mut start = Instant::now();
+    let mut frames = 0;
+    loop {
+        while let Some(e) = window.poll()? {
+            match e {
+                Event::CloseRequested { .. } => return Ok(()),
+                Event::Key {
+                    key: Key::Char(' '),
+                    state: KeyState::Pressed,
+                    ..
+                } => {
+                    paused = !paused;
+                    window.redraw();
+                    frames = 0;
+                    start = Instant::now();
+                }
+                _ => (),
+            }
+        }
+        if window.frame(!paused, |canvas, dt| {
+            if !paused {
+                elapsed += dt;
+            }
+            scene(canvas, elapsed);
+        })? {
             frames += 1;
             if start.elapsed().as_millis() >= 1000 {
                 let fps = frames * 1000 / start.elapsed().as_millis();
-                win.set_title(
-                    &mut conn,
-                    &alloc::format!("Game 3D   {fps} FPS   Space pauses   Esc exits"),
-                )?;
-                if yarixos_rt::process::args().nth(1) == Some("--bench") {
+                if bench {
                     yarixos_rt::println!("game3d: {fps} FPS");
                     return Ok(());
                 }
+                window.title(&alloc::format!(
+                    "{name}   {fps} FPS   Space pauses   F11 fullscreen   Esc exits"
+                ))?;
                 frames = 0;
                 start = Instant::now();
             }
         }
-        conn.wait(None, &mut [])?;
     }
 }

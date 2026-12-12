@@ -200,6 +200,7 @@ mod context;
 pub mod convert;
 pub mod dialogs;
 pub mod format;
+pub mod game;
 pub mod storage;
 mod run;
 mod automation;

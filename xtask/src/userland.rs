@@ -251,6 +251,7 @@ pub fn add_shared_tools(
 ) -> Result<(), String> {
     for (name, script, args) in [
         ("xxd", "sdk/c/cc", &["ports/xxd/xxd.c", "-o"][..]),
+        ("viberacer", "ports/small3dlib/build.sh", &[][..]),
         ("links-render", "ports/links/build.sh", &[][..]),
         ("netsurf-dom", "ports/netsurf/install.sh", &[][..]),
         ("dosbox", "ports/dosbox-pure/build-session.sh", &[][..]),
@@ -384,15 +385,17 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
         }
         files.push((format!("{dest}/{name}"), elf));
     }
-    let player_package = root.join("ports/mpv/packages").join(format!("player-{arch}.gz"));
-    let packed = std::fs::read(&player_package)
-        .map_err(|e| format!("reading {}: {e}", player_package.display()))?;
-    let player = yarixos_flate::gzip::decompress(&packed, 32 << 20)
-        .map_err(|e| format!("unpacking {arch} Player: {e:?}"))?;
-    if !player.starts_with(b"\x7fELF") || player.get(18..20) != Some(&machine.to_le_bytes()) {
-        return Err(format!("invalid {arch} Player executable"));
+    for name in ["player", "audiocodec"] {
+        let package = root.join("ports/mpv/packages").join(format!("{name}-{arch}.gz"));
+        let packed = std::fs::read(&package)
+            .map_err(|e| format!("reading {}: {e}", package.display()))?;
+        let elf = yarixos_flate::gzip::decompress(&packed, 32 << 20)
+            .map_err(|e| format!("unpacking {arch} {name}: {e:?}"))?;
+        if !elf.starts_with(b"\x7fELF") || elf.get(18..20) != Some(&machine.to_le_bytes()) {
+            return Err(format!("invalid {arch} {name} executable"));
+        }
+        files.push((format!("bin/{name}"), elf));
     }
-    files.push(("bin/player".into(), player));
     let package = root.join(format!("ports/gemini/packages/gemini-{arch}.gz"));
     let compressed = std::fs::read(&package).map_err(|e| format!("reading {}: {e}", package.display()))?;
     let gemini = yarixos_flate::gzip::decompress(&compressed, 48 << 20)

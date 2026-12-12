@@ -69,7 +69,7 @@ set -- -machine "virt,acpi=off,gic-version=$gic" -accel "$accel" -cpu "$cpu" -m 
     -netdev user,id=net -device virtio-net-device,netdev=net \
     -fsdev "local,id=shared,security_model=none,path=$(escape "$share")" -device virtio-9p-device,fsdev=shared,mount_tag=shared
 if "$headless"; then set -- "$@" -display none; else
-    case $(uname -s) in Darwin) audio=coreaudio ;; *) audio=pa ;; esac
+    case $(uname -s) in Darwin) audio=coreaudio,timer-period=2500 ;; *) audio=pa ;; esac
     audio=${YARIX_AUDIO_DRIVER:-$audio}
     if [ "$audio" != off ]; then set -- "$@" -audiodev "$audio,id=sound" -device virtio-sound-pci,audiodev=sound,streams=1; fi
 fi

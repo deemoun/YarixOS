@@ -2,64 +2,35 @@
 #![no_main]
 extern crate alloc;
 mod combat;
+mod levels;
+mod scenery;
+use levels::{LEVELS, Level};
+use scenery::Scenery;
 mod sound;
-use combat::{Drone, Loadout};
-use yarixos_app::{Connection, Event, WindowOptions};
-use yarixos_gfx::{Canvas, Color, Rect, Region};
+use combat::{Loadout, Mutant};
+use yarixos_app::{
+    Event,
+    game::{GameWindow, GridHit, cast_grid},
+};
+use yarixos_gfx::{Canvas, Color, Point, Rect};
 use yarixos_proto::{Button, Key, KeyState};
-use yarixos_rt::{Error, Result, time::Instant};
+use yarixos_rt::Result;
 yarixos_rt::entry!(main);
-const DEFAULT_WIDTH: i32 = 960;
-const DEFAULT_HEIGHT: i32 = 600;
-const MAP: [&[u8]; 11] = [
-    b"################",
-    b"#.....#........#",
-    b"#.....#..CC....#",
-    b"#..............#",
-    b"#..CC....##....#",
-    b"#........##....#",
-    b"#....C.........#",
-    b"###..C..CCC....#",
-    b"#..............#",
-    b"#..............#",
-    b"################",
-];
-const DRONE: [&[u8]; 10] = [
-    b"...22..22...",
-    b"..23322332..",
-    b".2333333332.",
-    b"233111111332",
-    b"233144441332",
-    b".2333333332.",
-    b"..22222222..",
-    b"..35....53..",
-    b".35......53.",
-    b".2........2.",
-];
-fn tile(x: i32, y: i32) -> u8 {
-    MAP.get(y as usize)
-        .and_then(|r| r.get(x as usize))
-        .copied()
-        .unwrap_or(b'#')
-}
-fn pass(x: f32, y: f32) -> bool {
-    [-0.18, 0.18].into_iter().all(|a| {
-        [-0.18, 0.18]
-            .into_iter()
-            .all(|b| tile((x + a) as i32, (y + b) as i32) == b'.')
-    })
-}
+const DEFAULT_WIDTH: i32 = 1120;
+const DEFAULT_HEIGHT: i32 = 700;
 struct Game {
+    map: usize,
     x: f32,
     y: f32,
     dx: f32,
     dy: f32,
     keys: [bool; 6],
     pitch: i32,
-    alive: [bool; 5],
+    alive: alloc::vec::Vec<bool>,
     health: i32,
     time: f32,
-    drones: [Drone; 5],
+    mutants: alloc::vec::Vec<Mutant>,
+    order: alloc::vec::Vec<(f32, usize, f32)>,
     gun: Loadout,
     held: bool,
     flash: f32,
@@ -68,18 +39,28 @@ struct Game {
     active: bool,
 }
 impl Game {
-    fn new() -> Self {
+    fn level(&self) -> &'static Level {
+        &LEVELS[self.map]
+    }
+    fn new(map: usize) -> Self {
         Self {
+            map,
             x: 1.8,
             y: 3.5,
             dx: 1.,
             dy: 0.,
             keys: [false; 6],
             pitch: 0,
-            alive: [true; 5],
+            alive: alloc::vec![true; LEVELS[map].routes.len()],
             health: 100,
             time: 0.,
-            drones: core::array::from_fn(Drone::new),
+            mutants: LEVELS[map]
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(i, r)| Mutant::new(i, r))
+                .collect(),
+            order: alloc::vec::Vec::with_capacity(LEVELS[map].routes.len()),
             gun: Loadout::new(),
             held: false,
             flash: 0.,
@@ -120,154 +101,72 @@ impl Game {
                 1.
             };
         let x = self.x + (self.dx * forward - self.dy * side) * speed;
-        if pass(x, self.y) {
+        if self.level().pass(x, self.y) {
             self.x = x
         }
         let y = self.y + (self.dy * forward + self.dx * side) * speed;
-        if pass(self.x, y) {
+        if self.level().pass(self.x, y) {
             self.y = y
         }
-        self.advance_drones(dt);
+        self.advance_mutants(dt);
         self.gun.tick(dt);
         self.time += dt;
         self.flash = (self.flash - dt).max(0.);
         self.pain = (self.pain - dt).max(0.);
     }
-    fn ray(&self, rx: f32, ry: f32) -> (f32, bool, u8, f32) {
-        let (mut x, mut y) = (self.x as i32, self.y as i32);
-        let ax = 1. / rx.abs().max(0.00001);
-        let ay = 1. / ry.abs().max(0.00001);
-        let sx = if rx < 0. { -1 } else { 1 };
-        let sy = if ry < 0. { -1 } else { 1 };
-        let mut tx = (if sx < 0 {
-            self.x - x as f32
-        } else {
-            x as f32 + 1. - self.x
-        }) * ax;
-        let mut ty = (if sy < 0 {
-            self.y - y as f32
-        } else {
-            y as f32 + 1. - self.y
-        }) * ay;
-        loop {
-            let side = ty < tx;
-            let d = if side {
-                y += sy;
-                let d = ty;
-                ty += ay;
-                d
-            } else {
-                x += sx;
-                let d = tx;
-                tx += ax;
-                d
-            };
-            let material = tile(x, y);
-            if material != b'.' {
-                let u = if side {
-                    self.x + d * rx
-                } else {
-                    self.y + d * ry
-                };
-                return (d, side, material, u - u as i32 as f32);
-            }
-        }
+    fn ray(&self, rx: f32, ry: f32) -> Option<GridHit> {
+        cast_grid(
+            [self.x, self.y],
+            [rx, ry],
+            self.level().rows.len() + self.level().rows[0].len(),
+            |x, y| {
+                let material = self.level().tile(x, y);
+                (material != b'.').then_some(material)
+            },
+        )
     }
-    fn render(&mut self, c: &mut Canvas, audio: &sound::Effects, depth: &mut [f32]) {
+    fn render(
+        &mut self,
+        c: &mut Canvas,
+        audio: &sound::Effects,
+        depth: &mut [f32],
+        scene: &mut Scenery,
+    ) {
         let bounds = c.bounds();
         let (w, h) = (bounds.w, bounds.h);
         let focal = w as f32 * 2. / 3.;
         let pitch = self.pitch * h / 300;
-        for y in 0..h {
-            let a = if y < h / 2 + pitch {
-                let v = (y * 40 / h) as u32;
-                0x456979 + v * 0x010101
-            } else {
-                let v = ((y - h / 2 - pitch) * 42 / h) as u32;
-                0x443d36 + v * 0x010101
-            };
-            rect(c, 0, y, w, 1, a)
-        }
-        for (col, dep) in depth.iter_mut().enumerate() {
-            let offset = (col as f32 - w as f32 / 2.) / focal;
-            let (d, side, mat, u) =
-                self.ray(self.dx - self.dy * offset, self.dy + self.dx * offset);
-            *dep = d;
-            let height = (focal / d.max(0.05)) as i32;
-            let top = (h - height) / 2 + pitch;
-            let base = if mat == b'C' { 0xa77340 } else { 0xbbad8c };
-            let shade = if side { 0.68 } else { 0.90 };
-            let light = shade / (1. + 0.055 * d);
-            let tint = |factor: f32| {
-                let f = factor * light;
-                ((((base >> 16) as f32 * f) as u32) << 16)
-                    | ((((base >> 8 & 255) as f32 * f) as u32) << 8)
-                    | (((base & 255) as f32 * f) as u32)
-            };
-            rect(
-                c,
-                col as i32,
-                top,
-                1,
-                height,
-                tint(if u < 0.025 || u > 0.975 { 0.60 } else { 1. }),
-            );
-            for v in if mat == b'C' {
-                [0.08, u, 0.92]
-            } else {
-                [0.14, 0.78, 0.81]
-            } {
-                rect(
-                    c,
-                    col as i32,
-                    top + (v * height as f32) as i32,
-                    1,
-                    (height / 45).max(1),
-                    tint(0.65),
-                );
-            }
-        }
-        let mut order = core::array::from_fn::<_, 5, _>(|i| {
-            let (x, y) = (self.drones[i].x, self.drones[i].y);
-            let (a, b) = (x - self.x, y - self.y);
-            (a * self.dx + b * self.dy, i, -a * self.dy + b * self.dx)
-        });
-        order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut target = None;
-
-        for (d, i, lateral) in order {
-            if !self.alive[i] || d < 0.12 {
+        scene.landscape(self, c, depth, focal, h / 2 + pitch);
+        self.order.clear();
+        for i in 0..self.mutants.len() {
+            if !self.alive[i] {
                 continue;
             }
-            let size = (focal * 0.6875 / d) as i32;
+            let (x, y) = (self.mutants[i].x, self.mutants[i].y);
+            let (a, b) = (x - self.x, y - self.y);
+            self.order
+                .push((a * self.dx + b * self.dy, i, -a * self.dy + b * self.dx));
+        }
+        self.order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut target = None;
+
+        for &(d, i, lateral) in &self.order {
+            if d < 0.12 {
+                continue;
+            }
+            let size = (focal * 0.91 / d) as i32;
             let cx = w / 2 + (focal * lateral / d) as i32;
-            let left = cx - size / 2;
-            let top = h / 2 + pitch - size / 2
-                + (((self.time * 3. + i as f32) % 2. - 1.).abs() * size as f32 * 0.09) as i32;
-            for x in left.max(0)..(left + size).min(w) {
-                if depth[x as usize] <= d {
-                    continue;
-                }
-                let sx = ((x - left) * 12 / size) as usize;
-                for (row, line) in DRONE.iter().enumerate() {
-                    let pixel = line[sx];
-                    if pixel == b'.' {
-                        continue;
-                    }
-                    let y1 = top + row as i32 * size / 10;
-                    let y2 = top + (row as i32 + 1) * size / 10;
-                    let color = match pixel {
-                        b'1' => 0x28282e,
-                        b'2' => 0x3b4147,
-                        b'3' => 0x909899,
-                        b'4' => 0xff4c29,
-                        _ => 0xfebd53,
-                    };
-                    rect(c, x, y1, 1, y2 - y1, color);
-                    if x == (w / 2) && (y1..y2).contains(&(h / 2)) {
-                        target = Some(i)
-                    }
-                }
+            let foot = h / 2 + pitch + (focal * 0.5 / d) as i32;
+            let pose = self.mutants[i].pose(self.time, i);
+            if scene.mutant(
+                c,
+                Rect::new(cx - size / 2, foot - size, size, size),
+                depth,
+                d,
+                pose,
+                Point::new(w / 2, h / 2),
+            ) {
+                target = Some(i);
             }
         }
         if self.health > 0 && (self.fire || (self.held && self.gun.slot == 1)) && self.gun.shoot() {
@@ -278,8 +177,8 @@ impl Game {
             }
         }
         self.fire = false;
-        for drone in &self.drones {
-            if let Some(b) = drone.bolt {
+        for mutant in &self.mutants {
+            if let Some(b) = mutant.bolt {
                 let ax = b.x - self.x;
                 let ay = b.y - self.y;
                 let z = ax * self.dx + ay * self.dy;
@@ -295,6 +194,9 @@ impl Game {
             }
         }
         let (x, y) = (w / 2, h / 2);
+        if target.is_some() {
+            rect(c, x, y, 1, 1, 0xffc55b);
+        }
         let col = if self.flash > 0. { 0xffce53 } else { 0x97ffd1 };
         rect(c, x - 8, y, 6, 1, col);
         rect(c, x + 3, y, 6, 1, col);
@@ -359,31 +261,28 @@ fn main() -> i32 {
         0
     }
 }
-const TITLE: &str =
-    "Vibe Strike • Depot   1 Pistol · 2 Rifle · R Reload · F11 Fullscreen · M Music";
 fn run() -> Result<()> {
-    let mut conn = Connection::connect("Vibe Strike", None)?;
-    let mut win = conn.create_window(
-        &WindowOptions::new(TITLE, DEFAULT_WIDTH as u32, DEFAULT_HEIGHT as u32).centered(),
+    let mut window = GameWindow::open(
+        "Vibe Strike",
+        LEVELS[0].title,
+        DEFAULT_WIDTH as u32,
+        DEFAULT_HEIGHT as u32,
     )?;
-    let mut g = Game::new();
+    let mut scene = Scenery::new();
+    let mut g = Game::new(0);
     let audio = sound::Effects::new();
     let mut depth = alloc::vec::Vec::new();
     let font = yarixos_app::load_font("/fonts/Lato-Regular.ttf")?;
     let mut glyphs = yarixos_gfx::GlyphCache::new(65536);
 
-    let window = win.id();
-
-    let mut last = Instant::now();
     let mut ended = false;
     loop {
-        while let Some(e) = conn.poll()? {
-            win.handle(&e);
+        while let Some(e) = window.poll()? {
             match e {
-                Event::CloseRequested { .. }
-                | Event::Key {
-                    key: Key::Escape, ..
-                } => return Ok(()),
+                Event::CloseRequested { .. } => {
+                    window.capture(false)?;
+                    return Ok(());
+                }
                 Event::FocusOut { .. } => {
                     g.active = false;
                     audio.focus(false);
@@ -392,10 +291,9 @@ fn run() -> Result<()> {
                     g.held = false;
                 }
                 Event::FocusIn { .. } => {
-                    conn.send(&yarixos_proto::Request::SetPointerCapture { window, on: !ended })?;
+                    window.capture(!ended)?;
                     g.active = true;
                     audio.focus(true);
-                    last = Instant::now()
                 }
                 Event::PointerDelta { dx, dy, .. } if g.active && !ended => {
                     g.turn(dx as f32 * 0.004);
@@ -422,18 +320,16 @@ fn run() -> Result<()> {
                             _ => {}
                         }
                     }
-                    if key == Key::F(11) && down && !ended {
-                        let fullscreen = !win.states().has(yarixos_proto::WindowStates::FULLSCREEN);
-                        conn.send(&yarixos_proto::Request::SetFullscreen {
-                            window,
-                            on: fullscreen,
-                        })?;
-                    }
-                    if matches!(key, Key::Enter | Key::Char('r')) && down && ended {
-                        g = Game::new();
+                    if down
+                        && (key == Key::Tab
+                            || (ended && matches!(key, Key::Enter | Key::Char('r'))))
+                    {
+                        let advance = key == Key::Tab || (key == Key::Enter && g.count() == 0);
+                        g = Game::new((g.map + advance as usize) % LEVELS.len());
                         ended = false;
-                        conn.send(&yarixos_proto::Request::SetPointerCapture { window, on: true })?;
-                        win.set_title(&mut conn, TITLE)?
+                        window.capture(true)?;
+                        window.redraw();
+                        window.title(g.level().title)?
                     }
                     if let Some(i) = [
                         Key::Char('w'),
@@ -452,16 +348,13 @@ fn run() -> Result<()> {
                 _ => {}
             }
         }
-        let resized = win.apply_configure(&mut conn)?.is_some();
-        if ((!ended && g.active) || resized) && win.visible() && win.can_draw() {
-            let dt = last.elapsed().as_secs_f32().min(0.075);
-            last = Instant::now();
-            let mut canvas = win.canvas().ok_or(Error::INVALID)?;
+        let was_ended = ended;
+        window.frame(!ended, |canvas, dt| {
             let bounds = canvas.bounds();
             if !ended && g.active {
                 g.tick(dt);
                 depth.resize(bounds.w as usize, 0.);
-                g.render(&mut canvas, &audio, &mut depth);
+                g.render(canvas, &audio, &mut depth, &mut scene);
             }
             let finished = !ended && (g.count() == 0 || g.health == 0);
             ended |= finished;
@@ -474,17 +367,29 @@ fn run() -> Result<()> {
                         0,
                         38.,
                         if g.count() == 0 {
-                            "Depot cleared!"
+                            if g.map == 0 {
+                                "Gorge cleared!"
+                            } else {
+                                "Block cleared!"
+                            }
                         } else {
                             "Round lost"
                         },
                     ),
-                    (56, 20., "Enter or R   Play again"),
+                    (
+                        56,
+                        20.,
+                        if g.count() == 0 {
+                            "Enter   Next map     R   Replay"
+                        } else {
+                            "Enter or R   Retry"
+                        },
+                    ),
                     (86, 16., "Esc   Exit     •     M   Music"),
                 ] {
                     let style = yarixos_gfx::TextStyle::new(font, size, Color(0xffb6efdc));
                     yarixos_gfx::draw_text(
-                        &mut canvas,
+                        canvas,
                         &mut glyphs,
                         &style,
                         yarixos_gfx::Point::new(x, y + offset),
@@ -492,19 +397,14 @@ fn run() -> Result<()> {
                     );
                 }
             }
-            win.commit(&mut conn, &Region::from_rect(bounds))?;
-            if finished {
-                conn.send(&yarixos_proto::Request::SetPointerCapture { window, on: false })?;
-                win.set_title(
-                    &mut conn,
-                    if g.count() == 0 {
-                        "Vibe Strike • Depot cleared!   R to replay · Esc to exit"
-                    } else {
-                        "Vibe Strike • Round lost   R to retry · Esc to exit"
-                    },
-                )?
-            }
+        })?;
+        if ended && !was_ended {
+            window.capture(false)?;
+            window.title(if g.count() == 0 {
+                "Vibe Strike • Clear   Enter next map · R replay · Esc exit"
+            } else {
+                "Vibe Strike • Round lost   R to retry · Esc to exit"
+            })?
         }
-        conn.wait(None, &mut [])?;
     }
 }

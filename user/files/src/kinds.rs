@@ -141,7 +141,7 @@ pub static TYPES: &[FileType] = &[
         open: Opener::Sniff,
     },
     FileType {
-        exts: &["wav", "mp3", "ogg", "flac"],
+        exts: yarixos_rt::media::AUDIO_EXTENSIONS,
         kind: "Audio",
         icon: Icon::Volume,
         open: Opener::Nothing,

@@ -1,4 +1,4 @@
-"""Clear Depot through real guest mouse/keyboard input and check its ammo HUD."""
+"""Clear Red Gorge through real guest mouse/keyboard input and check its ammo HUD."""
 import argparse
 import time
 
@@ -58,6 +58,15 @@ def check(arch):
                 values.append(value)
             return values
 
+        def expect_hud(expected):
+            # Input delivery and presentation are asynchronous under TCG.
+            deadline = time.monotonic() + 1
+            actual = ammo()
+            while actual != expected and time.monotonic() < deadline:
+                time.sleep(.05)
+                actual = ammo()
+            assert actual == expected, (expected, actual)
+
         def click():
             event("mouse_button 1")
             event("mouse_button 0")
@@ -79,7 +88,7 @@ def check(arch):
         time.sleep(2)
         assert ammo()==[8,31]
         event("sendkey 2")
-        assert ammo()==[20,80]
+        expect_hud([20,80])
         event("mouse_button 1")
         time.sleep(.55)
         event("mouse_button 0")
@@ -89,15 +98,14 @@ def check(arch):
         time.sleep(2.8)
         assert ammo()==[20,60+remaining]
         event("sendkey 1")
-        assert ammo()==[8,31]
+        expect_hud([8,31])
         deadline=time.monotonic()+100
         while time.monotonic()<deadline:
             pixels,_=frame()
             if pixels.count(DOT)==0:
                 break
-            # Only fire when the drone's body is under the fixed crosshair.
-            if color(pixels,width//2,height//2) in [bytes.fromhex(c) for c in
-                                         ("28282e","3b4147","909899","ff4c29","febd53")]:
+            # Only fire when the mutant's body is under the fixed crosshair.
+            if color(pixels,width//2,height//2)==bytes.fromhex("ffc55b"):
                 click()
                 if frame()[0].count(DOT) and ammo()[0]==0:
                     event("sendkey r")

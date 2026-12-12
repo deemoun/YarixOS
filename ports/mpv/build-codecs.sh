@@ -36,7 +36,7 @@ done
     --extra-libs="-Wl,--start-group libround.a $sdk/libm.a $sdk/strings.o $sdk/stdio.o $sdk/open.o $sdk/libpthread.a $sdk/libqt_c.a $sdk/libyarix_c.a -Wl,--end-group" \
     --prefix="$out/sysroot" --disable-autodetect --disable-everything --disable-programs \
     --disable-doc --disable-network --disable-asm --enable-pthreads --disable-avdevice \
-    --enable-demuxer=mov --enable-parser=h264,aac --enable-decoder=h264,aac \
+    --enable-demuxer=mov,mp3,wav,flac,ogg,aac,aiff --enable-parser=h264,aac,mpegaudio,flac,vorbis,opus --enable-decoder=h264,aac,alac,mp3float,mp2float,flac,vorbis,opus,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_s16be,pcm_s24be \
     --enable-protocol=file --enable-filter=aresample,format,scale
 # Directory iteration uses POSIX ownership and timestamp fields absent from
 # the YarixOS stat ABI. Only local regular-file input is enabled for Player.

@@ -76,7 +76,7 @@ impl Session {
     }
     fn run(&self, frames: Channel, ready: Channel) -> Result<()> {
         let mut conn = Connection::connect("DOSBox Pure", Some(Icon::Terminal))?;
-        let mut win = conn.create_window(&WindowOptions::new("DOSBox Pure", 640, 400))?;
+        let mut win = conn.create_window(&WindowOptions::new("DOSBox Pure", 1024, 640).centered())?;
         ready.write(&[1], &mut Vec::new())?;
         let mut dirty = true;
         let mut pointer = None;

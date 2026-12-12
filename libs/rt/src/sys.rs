@@ -860,3 +860,15 @@ pub fn media_eject(resource:u32, fs_id:u64)->Result<()> {
 pub fn disk_read(resource: u32, index: u32, lba: u64, buf: &mut [u8]) -> Result<()> {
     ret(raw(sys::DISK_READ,resource.into(),index.into(),lba,buf.as_mut_ptr() as u64,buf.len() as u64,0)).map(|_| ())
 }
+
+/// Desktop sink. An empty slice drains the last queued hardware period.
+pub(crate) fn audio_stream(display:u32,samples:&[i16])->Result<()> {
+    #[cfg(target_arch="x86_64")]
+    {
+        let _=display;
+        if samples.is_empty(){return Ok(())}
+        audio_play(samples)
+    }
+    #[cfg(target_arch="aarch64")]
+    ret(raw(sys::AUDIO_PLAY,samples.as_ptr() as u64,core::mem::size_of_val(samples) as u64,display as u64,0,0,0)).map(|_|())
+}

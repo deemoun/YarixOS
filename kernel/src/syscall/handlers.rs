@@ -40,9 +40,17 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
         sys::AUDIO_PLAY => {
             let len = usize_arg(a[1]);
+            let stream = a[2] != 0;
+            if stream {
+                proc::current().get::<crate::object::display::Display>(hv(a[2])?, rights::WRITE)?;
+                if len == 0 {
+                    crate::drivers::virtio::sound::play(&[], true)?;
+                    return Ok(0);
+                }
+            }
             if len == 0 || !len.is_multiple_of(4) { return Err(Error::INVALID); }
             let pcm = copy_vec_from_user(usize_arg(a[0]), len, 48000 * 4)?;
-            crate::drivers::virtio::sound::play(&pcm)?;
+            crate::drivers::virtio::sound::play(&pcm, stream)?;
             Ok(0)
         }
         sys::AUDIO_VOLUME => crate::drivers::virtio::sound::volume().map(u64::from),
@@ -661,6 +669,9 @@ fn service_register(ptr: u64, len: u64, authority: u64) -> SysResult {
     let p = proc::current();
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
+    }
+    if name == b"audio" {
+        p.get::<crate::object::display::Display>(hv(authority)?, rights::WRITE)?;
     }
     if name.starts_with(b"ys-watch.") {
         p.get::<Resource>(hv(authority)?, rights::AUTOMATE)?;

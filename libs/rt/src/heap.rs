@@ -1,7 +1,7 @@
 //! The global allocator.
 //!
 //! * Small objects (<= 32 KiB) come from power-of-two size classes with one free list each,
-//!   carved from 4 MiB arena chunks. A chunk is an anonymous VMO mapped read/write; the kernel
+//!   carved from 4 MiB ARM or 256 KiB native x86 arena chunks. A chunk is an anonymous VMO mapped read/write; the kernel
 //!   commits its pages lazily, so a fresh chunk costs nothing until touched.
 //! * Large objects get their own VMO mapping and are unmapped on free, so their memory goes
 //!   straight back to the system.
@@ -21,7 +21,9 @@ use crate::sys;
 const MIN_SHIFT: usize = 4;
 const CLASSES: usize = 12; // 16 B .. 32 KiB
 const MAX_SMALL: usize = 1 << (MIN_SHIFT + CLASSES - 1);
-const CHUNK: usize = 4 << 20;
+// Native x86 commits every VMO page up front. Keep the initial cost of
+// each player/decoder pair bounded, retaining the lazy 4 MiB arenas on ARM.
+const CHUNK: usize = if cfg!(target_arch = "x86_64") { 256 << 10 } else { 4 << 20 };
 const PAGE: usize = vm::PAGE_SIZE;
 /// Small classes are refilled this many bytes at a time.
 const BATCH: usize = 16 * 1024;

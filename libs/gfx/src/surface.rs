@@ -262,6 +262,17 @@ impl<'a> Canvas<'a> {
         self.to_abs(r).intersect(&self.clip)
     }
 
+    /// Borrow the visible span at local y and its local starting x.
+    /// Writers must store premultiplied ARGB, just like Surface::pixels_mut.
+    pub fn scanline_mut(&mut self, y: i32) -> Option<(i32, &mut [u32])> {
+        let y = y.checked_add(self.origin.y)?;
+        let r = self.clip;
+        if r.is_empty() || y < r.y || y >= r.bottom() {
+            return None;
+        }
+        Some((r.x - self.origin.x, self.row_mut(y, r.x, r.right())))
+    }
+
     /// Absolute row `y`, columns `x0..x1` (must lie inside the clip).
     #[inline]
     pub(crate) fn row_mut(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u32] {

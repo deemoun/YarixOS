@@ -43,7 +43,7 @@ def check(arch, directory):
         time.sleep(0.45)  # Record the music before any shots.
         fire()
         original, _ = frame()
-        assert original.count(DOT) == 256, "First shot should remove one drone"
+        assert original.count(DOT) == 256, "First shot should remove one mutant"
         center = original.index(CROSS) // 3
         # Sample the far wall above the enemies and below the skyline.
         offset = 3 * (center - 20 * width - 180)
@@ -69,7 +69,9 @@ def check(arch, directory):
         missed, _ = frame()
         assert missed.count(DOT) == 256
         def sky_pixels(image):
-            return sum(image.count(bytes((0x45+i,0x69+i,0x79+i))) for i in range(32))
+            # Sample blue sky in the center strip, avoiding desktop decorations.
+            return sum(image[k+2] > image[k]+24 and image[k+2] > 160
+                       for k in range(3*(center-260*width), 3*center, 3*width))
         assert sky_pixels(missed) < sky_pixels(turned), "Moving the mouse down must look toward the floor"
         event("sendkey f11")
         time.sleep(1)

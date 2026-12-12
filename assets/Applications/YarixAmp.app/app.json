@@ -1,0 +1,8 @@
+{
+  "id": "com.yarixos.yarixamp",
+  "name": "YarixAmp",
+  "entry": "bin/yarixamp",
+  "kind": "gui",
+  "icon": "play",
+  "version": "1.0"
+}

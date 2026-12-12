@@ -741,3 +741,20 @@ fn capture_keeps_relative_motion_and_releases_on_focus_change() {
     assert_ne!(r.eng.pointer(), origin);
     assert!(!r.take(c).iter().any(|e| matches!(e, Event::PointerDelta { .. })));
 }
+
+#[test]
+fn vibe_racer_launches_from_the_same_folder_as_vibe_strike() {
+    for classic in [false, true] {
+        let apps = vec![
+            AppEntry::new("Vibe Strike", Icon::Grid, "/bin/vibestrike"),
+            AppEntry::new("Vibe Racer", Icon::Grid, "/bin/viberacer"),
+        ];
+        let mut r = Raw::with(Config { classic, apps, ..Config::default() });
+        r.tap(KEY_LEFTMETA);
+        r.wait(200);
+        r.tap(KEY_ENTER);
+        r.tap(if classic { KEY_DOWN } else { KEY_RIGHT });
+        r.tap(KEY_ENTER);
+        assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/viberacer".into() }]);
+    }
+}

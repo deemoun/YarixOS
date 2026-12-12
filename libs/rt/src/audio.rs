@@ -1,6 +1,9 @@
 //! Shared desktop and shell playback diagnostic.
 use alloc::vec::Vec;
 
+mod mixer;
+pub use mixer::{Output, start_mixer};
+
 pub fn test_chime() -> crate::error::Result<()> {
     let mut samples = Vec::with_capacity(3 * 7680 * 2);
     for hz in [523, 659, 784] {

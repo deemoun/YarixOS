@@ -1,0 +1,12 @@
+[package]
+name = "yarixamp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "yarixamp"
+test = false
+bench = false
+
+[dependencies]
+yarix-sdk.workspace = true

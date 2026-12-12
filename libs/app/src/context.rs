@@ -183,6 +183,44 @@ impl<M: Clone + 'static> Context<M> {
         }))
     }
 
+    /// Fallible worker with a single error path for job and thread failures.
+    /// As with background(), a scheduling error is returned immediately.
+    pub fn task<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        complete: impl FnOnce(Result<T>) -> M + 'static,
+    ) -> Result<SourceId> {
+        self.background(work, move |r| complete(r.and_then(|value| value)))
+    }
+
+    /// Resolve a bundle and launch it, optionally with a document. Reports the PID.
+    pub fn launch_app(
+        &self,
+        id: &str,
+        document: Option<&str>,
+        complete: impl FnOnce(Result<u64>) -> M + 'static,
+    ) -> Result<SourceId> {
+        let id = String::from(id);
+        let document = document.map(String::from);
+        self.task(move || {
+            let process = match document {
+                Some(path) => yarixos_rt::launch::open_with(&id, &path),
+                None => yarixos_rt::launch::app(&id),
+            }?;
+            Ok(process.pid())
+        }, complete)
+    }
+
+    /// Recognize a file and run its default handler on a worker.
+    pub fn open_file(
+        &self,
+        path: &str,
+        complete: impl FnOnce(Result<u64>) -> M + 'static,
+    ) -> Result<SourceId> {
+        let path = String::from(path);
+        self.task(move || Ok(yarixos_rt::opener::recognize(&path)?.open()?.pid()), complete)
+    }
+
     /// Sends `msg` every `period_ms` milliseconds (at least 1), starting one period from now.
     /// Keeps running while the window is minimized: check [`Context::visible`] to skip work.
     pub fn every(&self, period_ms: u64, msg: M) -> SourceId {

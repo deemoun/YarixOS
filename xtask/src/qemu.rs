@@ -250,7 +250,9 @@ impl QemuConfig {
         c.args(["-nodefaults", "-serial", "stdio", "-monitor", "none"]);
         if self.display == Display::Window {
             let driver = std::env::var("YARIX_AUDIO_DRIVER").unwrap_or_else(|_| {
-                if cfg!(target_os = "macos") { "coreaudio" } else { "pa" }.into()
+                // Let CoreAudio negotiate its host rate. Service short device
+                // callbacks more often than QEMU's default 10 ms audio timer.
+                if cfg!(target_os = "macos") { "coreaudio,timer-period=2500" } else { "pa" }.into()
             });
             if driver != "off" {
                 c.args(["-audiodev", &format!("{driver},id=sound"), "-device", "virtio-sound-pci,audiodev=sound,streams=1"]);

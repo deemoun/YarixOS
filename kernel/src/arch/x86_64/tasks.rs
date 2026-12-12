@@ -88,6 +88,7 @@ mod local_names;
 struct Scheduler {
     local_names: local_names::Registry<channel::Endpoint>,
     compositor: Option<channel::Endpoint>,
+    audio: Option<channel::Endpoint>,
     updater: Option<alloc::rc::Weak<core::cell::Cell<Option<i64>>>>,
     queue: RunQueue,
     current: Arc<Thread>,
@@ -264,6 +265,7 @@ pub fn boot(image: usize) -> ! {
     unsafe {
         *CPU.0.get() = Some(Scheduler {
             compositor: None,
+            audio: None,
             local_names: local_names::Registry::new(),
             updater: None,
             queue,

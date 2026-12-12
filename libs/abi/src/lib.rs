@@ -468,6 +468,8 @@ pub mod sys {
     pub const RANDOM: u64 = 160;
 
     /// Play up to one second of interleaved stereo S16LE PCM at 48000 Hz.
+    /// On ARM a writable display in argument 2 selects the queued desktop
+    /// stream. It retains one pending period. A zero-length call drains it.
     pub const AUDIO_PLAY: u64 = 161;
     /// Read master gain (0..=100), or NOT_FOUND without a sound device.
     pub const AUDIO_VOLUME: u64 = 162;

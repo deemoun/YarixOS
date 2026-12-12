@@ -18,13 +18,17 @@ def run(arch):
             lit = set()
             for i in range(25):
                 # Count bright lettering in the center of each native button.
-                x = width // 2 - 145 + (i % 5) * 53
-                y = height // 2 - 175 + (i // 5) * 37
+                x = width // 2 - 181 + (i % 5) * 85
+                y = height // 2 - 240 + (i // 5) * 78
                 if sum(frame[3 * (row * width + col)] > 120 for row in range(y, y+15)
                        for col in range(x, x+22)) > 30:
                     lit.add(i)
             return lit
 
+        # The software cursor otherwise overlaps the lettering on tile 17.
+        for _ in range(4):
+            monitor.sendall(b"mouse_move -80 0\n")
+            time.sleep(.05)
         key("alt-f1")
         for ch in "lights":
             key(ch)

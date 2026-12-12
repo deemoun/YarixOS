@@ -96,8 +96,7 @@ impl Board {
                         for col in 0..5 {
                             let i = row * 5 + col;
                             b.button("·")
-                                .width(48)
-                                .height(32)
+                                .size(80, 72)
                                 .on_click(Msg::Press(i))
                                 .bind(&mut board.cells[i]);
                         }
@@ -135,7 +134,7 @@ impl App for Board {
 }
 fn main() -> i32 {
     run(
-        WindowOptions::new("Lights Out", 340, 350)
+        WindowOptions::new("Lights Out", 444, 520)
             .app("Lights Out", Icon::Grid)
             .open_functions(),
         Board::new,

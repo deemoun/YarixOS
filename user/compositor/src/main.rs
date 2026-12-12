@@ -172,6 +172,7 @@ struct Compositor {
     raw: Vec<u32>,
     enc: Vec<u8>,
     enc_h: Vec<u32>,
+    cursor_hidden: bool,
     cursor: Box<[u32; 64 * 64]>,
     first_frame: bool,
     start_ns: u64,
@@ -254,6 +255,9 @@ fn main() -> i32 {
             return 1;
         }
     };
+    if let Err(e) = yarixos_rt::audio::start_mixer(&display) {
+        println!("compositor: audio mixer unavailable: {e:?}");
+    }
     let listener = match service::register("compositor") {
         Ok(l) => l,
         Err(e) => {
@@ -351,6 +355,7 @@ fn main() -> i32 {
         raw: Vec::with_capacity(4),
         enc: Vec::with_capacity(256),
         enc_h: Vec::new(),
+        cursor_hidden: false,
         cursor: Box::new([0; 64 * 64]),
         first_frame: true,
         start_ns,
@@ -995,9 +1000,17 @@ impl Compositor {
             return;
         }
         let Some(kind) = kind else {
+            self.cursor_hidden = true;
             let _ = self.display.hide_cursor();
             return;
         };
+        // Hardware tracking integrates relative motion even while hidden.
+        // Restore the WM hit-test position before showing the cursor again.
+        if self.cursor_hidden {
+            let p = self.eng.pointer();
+            let _ = self.display.move_cursor(p.x, p.y);
+            self.cursor_hidden = false;
+        }
         let img = self.eng.cursor_image(kind);
         let n = display::CURSOR_SIZE as usize;
         self.cursor.fill(0);

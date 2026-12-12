@@ -569,14 +569,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::SERVICE_REGISTER | sys::SERVICE_CONNECT => {
             let name = bytes(a, b, abi::limits::SERVICE_NAME_MAX)?;
-            if name != b"compositor" {
-                return Err(err::NOT_FOUND);
-            }
+            let slot = match name.as_slice() {
+                b"compositor" => &mut s.compositor,
+                b"audio" => &mut s.audio,
+                _ => return Err(err::NOT_FOUND),
+            };
             if f.rax == sys::SERVICE_REGISTER {
                 if !p.display_client {
                     return Err(err::ACCESS);
                 }
-                if s.compositor
+                if slot
                     .as_ref()
                     .is_some_and(|ep| ep.signals() & signals::PEER_CLOSED == 0)
                 {
@@ -585,11 +587,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 let (mut listener, sender) = Endpoint::pair();
                 listener.rights = rights::BASIC | rights::READ;
                 let h = p.add(Object::Channel(listener))?;
-                s.compositor = Some(sender);
+                *slot = Some(sender);
                 h
             } else {
-                let sender = s
-                    .compositor
+                let sender = slot
                     .as_ref()
                     .filter(|ep| ep.signals() & signals::PEER_CLOSED == 0)
                     .ok_or(err::NOT_FOUND)?;

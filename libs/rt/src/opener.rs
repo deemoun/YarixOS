@@ -15,6 +15,7 @@ enum Handler {
     Linux,
     Calculator,
     Player,
+    Music,
     Dos,
     Installer,
     Apk,
@@ -41,6 +42,7 @@ impl Decision {
             Handler::Desktop(Kind::Bundle) => "application bundle",
             Handler::Desktop(Kind::Program) | Handler::Native => "native terminal",
             Handler::Calculator => "Calculator",
+            Handler::Music => "YarixAmp",
             Handler::Player => "Player (libmpv)",
             Handler::Linux => "Linux Shell (linuxrun)",
             Handler::Dos => "DOSBox Pure",
@@ -69,7 +71,8 @@ impl Decision {
             Handler::Apk => Command::new("/bin/apk")
                 .args(["inspect", "--gui", "--", path])
                 .spawn(),
-            Handler::Player => Command::new("/bin/player").arg(path).spawn(),
+            Handler::Music => crate::media::open_audio(path),
+            Handler::Player => crate::media::open_video(path),
             Handler::Calculator => launch::app("com.yarixos.calculator"),
             Handler::Native | Handler::Linux => {
                 let mut term = Command::new("/bin/terminal");
@@ -314,6 +317,8 @@ pub fn recognize(input: &str) -> Result<Decision> {
             }
         } else if head.starts_with(b"!<arch>\ndebian-binary") {
             ("Debian package", Handler::Installer, "Debian ar header")
+        } else if crate::media::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+            ("Audio", Handler::Music, "audio file extension")
         } else if is_mp4(head, meta.size) {
             if fs::metadata("/bin/player").is_ok_and(|m| m.is_file()) {
                 ("MP4 media", Handler::Player, "ISO media file-type box")

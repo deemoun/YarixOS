@@ -30,3 +30,42 @@ ffmpeg -stream_loop -1 -i flower.mp4 -f lavfi -i sine=frequency=523:sample_rate=
   -t 18 -map 0:v:0 -map 1:a:0 -vf scale=320:180 -r 15 -c:v libx264 -preset veryfast \
   -g 15 -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart flower-tone.mp4
 ```
+
+## YarixAmp
+
+The same build produces a separate audio worker for the Rust YarixAmp bundle.
+Run `ports/mpv/link-audio.sh aarch64` or `ports/mpv/link-audio.sh x86_64`
+after a full build to relink only the worker. Each release image unpacks its
+matching worker at /bin/audiocodec. This uses FFmpeg's local demuxers, audio
+decoders and resampler directly. No host media tools are needed at runtime.
+
+The helper opens one file per process. With argument `play` and a start time
+in seconds it writes an eight-byte little-endian duration in microseconds
+(zero if unknown), followed by interleaved stereo 48 kHz S16LE PCM. A numeric
+bitrate argument selects an MP3 stream instead. YarixAmp drains the channel
+on a worker with backpressure, applies the listening EQ only during playback,
+and checks child exit before reporting a successful conversion.
+
+The encoder under shine/ comes from [Shine 3.1.1](https://github.com/toots/shine/tree/3.1.1/src/lib).
+It includes the generic multiplication backend and the library license.
+The local l3mdct.h prototype matches its implementation for newer Clang.
+The guest license is under /licenses/player/shine-3.1.1-COPYING.txt.
+
+Run `python3 xtask/tests/yarixamp.py aarch64` or
+`python3 xtask/tests/yarixamp.py x86_64` after building the corresponding
+release image and the yarix-fs example. Host ffmpeg generates a test tone.
+The test drives the guest's Open and Convert actions, checks the output size
+and captures sound before and after conversion.
+
+The worker's `info` mode returns source properties for audio and video.
+The little-endian version 1 header contains five u32 values (version,
+sample rate, channels, width, height), then a u64 duration in microseconds.
+Five NUL-terminated UTF-8 strings follow (audio codec, video codec, title,
+artist, album). The runtime bounds and validates the entire response.
+Application code should use the [desktop media SDK](../../libs/sdk/README.md).
+
+Playback sends 960 stereo frames per packet (20 ms, 3,840 bytes). Keep
+packets within the x86 channel's 4 KiB writable guarantee. The MP3 encoder
+continues to consume 1,152 frames per pass. Run
+`python3 xtask/tests/yarixamp_mix.py aarch64` and the x86_64 variant
+to check two overlapping tones, discontinuities, and independent pause.

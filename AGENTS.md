@@ -333,6 +333,18 @@ userspace).
 
 Keep blocking launches, filesystem scans and long-running app work off UI threads. Toolkit apps can use `Context::background` to deliver results as UI messages.
 
+Desktop apps can depend on `yarix-sdk` alone. See `libs/sdk/README.md` for
+`Context::task`, `launch_app`, `open_file` and the shared media APIs.
+`yarix_sdk::media` owns GUI playback sessions, mixing, probing and conversion
+jobs. Keep blocking codec transport in `yarixos_rt::media` and the 48 kHz
+stereo equalizer independent of system calls. The native video player owns
+video presentation. YarixAmp presets affect listening only. The compositor
+owns the audio service on a separate worker. Use `audio::Output` for
+continuous PCM and keep the 960-frame mixer period aligned with the decoder.
+Test concurrent playback with `python3 xtask/tests/yarixamp_mix.py ARCH`. Run
+`python3 xtask/tests/yarixamp.py ARCH` and `python3 xtask/tests/player_app.py ARCH`
+against the corresponding release media for audio and video changes.
+
 Desktop callers use `yarixos_rt::launch::app(id)` or `open_with(id, path)`. Both resolve the manifest ID in /Applications first, then /data/Applications. ID launches receive no privileged startup handles. The launcher accepts `app:ID` entries alongside existing command paths.
 
 File Activity (`/bin/fileactivity`) receives a reduced `FILE_INSPECT` resource from the desktop launcher. Its single live channel reports successful userspace file operations, process identity, uptime, transferred bytes for reads/writes, and paths. File handles report their path at open. Rename includes both paths. Capture excludes the observer's own operations and secret-store calls. The monitor keeps the newest 256 rows and reports channel overflow on the next delivered event.

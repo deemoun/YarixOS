@@ -163,3 +163,192 @@ impl Renderer {
         }
     }
 }
+
+/// First occupied cell crossed by a grid ray.
+#[derive(Debug, PartialEq)]
+pub struct GridHit {
+    /// Parameter t on origin + t * direction (world distance for a unit direction).
+    pub distance: f32,
+    /// True when crossing a horizontal cell boundary.
+    pub side_y: bool,
+    /// Caller-defined tile value.
+    pub material: u8,
+    /// Fractional coordinate along the face.
+    pub u: f32,
+}
+
+/// Walk a unit grid without sampling empty space. The starting cell is skipped.
+/// Return None from the callback for empty cells. Open maps stop at max_steps.
+#[inline]
+pub fn cast_grid(
+    origin: [f32; 2],
+    direction: [f32; 2],
+    max_steps: usize,
+    mut tile: impl FnMut(i32, i32) -> Option<u8>,
+) -> Option<GridHit> {
+    let [ox, oy] = origin;
+    let [rx, ry] = direction;
+    if ![ox, oy, rx, ry].iter().all(|n| n.is_finite()) || (rx == 0. && ry == 0.) {
+        return None;
+    }
+    let axis = |o: f32, r: f32| {
+        let cell = math::floor(o);
+        let delta = 1. / r.abs();
+        let step = if r < 0. { -1 } else { 1 };
+        let t = if r == 0. {
+            f32::INFINITY
+        } else if r < 0. {
+            (o - cell) * delta
+        } else {
+            (1. - (o - cell)) * delta
+        };
+        (cell as i32, step, delta, t)
+    };
+    let (mut x, sx, ax, mut tx) = axis(ox, rx);
+    let (mut y, sy, ay, mut ty) = axis(oy, ry);
+    for _ in 0..max_steps {
+        let side_y = ty < tx;
+        let distance = if side_y {
+            y = y.checked_add(sy)?;
+            let t = ty;
+            ty += ay;
+            t
+        } else {
+            x = x.checked_add(sx)?;
+            let t = tx;
+            tx += ax;
+            t
+        };
+        if !distance.is_finite() {
+            return None;
+        }
+        if let Some(material) = tile(x, y) {
+            let u = if side_y {
+                ox + distance * rx
+            } else {
+                oy + distance * ry
+            };
+            return Some(GridHit {
+                distance,
+                side_y,
+                material,
+                u: u - math::floor(u),
+            });
+        }
+    }
+    None
+}
+
+/// A palette sprite compiled once into horizontal runs. Transparent pixels
+/// cost no draws. Use a regular Canvas blit for detailed raster textures.
+pub struct Sprite {
+    width: i32,
+    height: i32,
+    runs: Vec<(i32, i32, i32, Color)>,
+}
+
+impl Sprite {
+    /// Rows must be rectangular. Map each palette index to premultiplied ARGB.
+    pub fn new(rows: &[&[u8]], palette: impl Fn(u8) -> Color) -> Option<Self> {
+        let width = i32::try_from(rows.first()?.len()).ok()?;
+        let height = i32::try_from(rows.len()).ok()?;
+        if width == 0 {
+            return None;
+        }
+        let mut runs = Vec::new();
+        for (y, row) in rows.iter().enumerate() {
+            if row.len() != width as usize {
+                return None;
+            }
+            let mut x = 0;
+            while x < row.len() {
+                let start = x;
+                let color = palette(row[x]);
+                x += 1;
+                while x < row.len() && row[x] == row[start] {
+                    x += 1;
+                }
+                if color.0 >> 24 != 0 {
+                    runs.push((start as i32, x as i32, y as i32, color));
+                }
+            }
+        }
+        Some(Self {
+            width,
+            height,
+            runs,
+        })
+    }
+
+    /// Scale and composite a 2D sprite without temporary allocations.
+    pub fn draw(&self, canvas: &mut crate::Canvas, dst: crate::Rect) {
+        self.paint(canvas, dst, |_| true, None);
+    }
+
+    /// Clip against a shooter wall-depth buffer, indexed by local screen x.
+    /// Returns true if a visible sprite pixel covers the optional probe point.
+    pub fn billboard(
+        &self,
+        canvas: &mut crate::Canvas,
+        dst: crate::Rect,
+        depth: &[f32],
+        distance: f32,
+        probe: Option<crate::Point>,
+    ) -> bool {
+        self.paint(
+            canvas,
+            dst,
+            |x| depth.get(x as usize).is_some_and(|&z| z > distance),
+            probe,
+        )
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut crate::Canvas,
+        dst: crate::Rect,
+        visible: impl Fn(i32) -> bool,
+        probe: Option<crate::Point>,
+    ) -> bool {
+        let clip = canvas.clip().intersect(&dst);
+        if clip.is_empty() {
+            return false;
+        }
+        let scale = |p: i32, len: i32, n: i32| (p as i64 * len as i64 / n as i64) as i32;
+        let mut hit = false;
+        // Share the same visible column intervals across every source row.
+        let mut x = clip.x;
+        while x < clip.right() {
+            if !visible(x) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < clip.right() && visible(x) {
+                x += 1;
+            }
+            for &(a, b, y, color) in &self.runs {
+                let left = start.max(dst.x.saturating_add(scale(a, dst.w, self.width)));
+                let right = x.min(dst.x.saturating_add(scale(b, dst.w, self.width)));
+                if left >= right {
+                    continue;
+                }
+                let top = dst
+                    .y
+                    .saturating_add(scale(y, dst.h, self.height))
+                    .max(clip.y);
+                let bottom = dst
+                    .y
+                    .saturating_add(scale(y + 1, dst.h, self.height))
+                    .min(clip.bottom());
+                if bottom <= top {
+                    continue;
+                }
+                let rect = crate::Rect::from_ltrb(left, top, right, bottom);
+                canvas.fill_rect(rect, color);
+                hit |= probe.is_some_and(|p| rect.contains(p));
+            }
+        }
+        hit
+    }
+}
