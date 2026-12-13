@@ -21,6 +21,7 @@ enum Handler {
     Apk,
     Archive,
     FocusWriter,
+    Viewer,
     Unavailable(Error),
 }
 
@@ -50,6 +51,7 @@ impl Decision {
             Handler::Installer => "Application Installer",
             Handler::Apk => "APK Inspector",
             Handler::FocusWriter => "FocusWriter",
+            Handler::Viewer => "Document Viewer",
             Handler::Archive => "Archive Viewer",
             Handler::Unavailable(_) => "none",
         };
@@ -65,6 +67,8 @@ impl Decision {
     pub fn open(self) -> Result<Process> {
         let path = self.target.as_str();
         match self.handler {
+            Handler::Viewer => launch::resolve("com.yarixos.focuswriter")?
+                .command().arg("--view").arg(path).spawn(),
             Handler::FocusWriter => launch::open_with("com.yarixos.focuswriter", path),
             Handler::Archive => Command::new("/bin/archive").arg(path).spawn(),
             Handler::Web => Command::new("/bin/browser").arg(path).spawn(),
@@ -164,9 +168,14 @@ fn writer_installed() -> bool {
     fs::metadata("/Applications/FocusWriter.app/app.json").is_ok_and(|m| m.is_file())
 }
 
+fn viewer_installed() -> bool {
+    fs::metadata("/Applications/FocusWriter.app/share/viewer").is_ok_and(|m| m.is_file())
+}
+
 enum ZipKind {
     Apk,
     Document(&'static str),
+    Preview(&'static str),
     Archive,
 }
 
@@ -194,6 +203,8 @@ fn zip_kind(file: &fs::File, size: u64, ext: &str, head: &[u8]) -> Result<ZipKin
         }
         match e.name {
             b"AndroidManifest.xml" => return Ok(ZipKind::Apk),
+            b"ppt/presentation.xml" if ext == "pptx" => kind = ZipKind::Preview("PowerPoint"),
+            b"xl/workbook.xml" if ext == "xlsx" => kind = ZipKind::Preview("Excel workbook"),
             b"word/document.xml" if ext == "docx" => kind = ZipKind::Document("Word document"),
             // Match FocusWriter's ODT reader. The first ZIP member must be
             // the uncompressed text mimetype, including the name at byte 30.
@@ -355,11 +366,18 @@ pub fn recognize(input: &str) -> Result<Decision> {
                     "Player is unavailable in this image",
                 )
             }
+        } else if head.starts_with(b"%PDF-") && viewer_installed() {
+            ("PDF document", Handler::Viewer, "PDF signature")
+        } else if text && matches!(ext.as_str(), "csv" | "tsv") && viewer_installed() {
+            ("Delimited table", Handler::Viewer, "text with a table extension")
         } else if ext == "rtf" && head.starts_with(b"{\\rtf") && writer_installed() {
             ("Rich text", Handler::FocusWriter, "RTF header")
         } else if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
             match zip_kind(&file, meta.size, &ext, head)? {
                 ZipKind::Apk => ("Android APK", Handler::Apk, "ZIP contains AndroidManifest.xml"),
+                ZipKind::Preview(name) if viewer_installed() => {
+                    (name, Handler::Viewer, "ZIP contains presentation or workbook XML")
+                }
                 ZipKind::Document(name) if writer_installed() => {
                     (name, Handler::FocusWriter, "ZIP contains document XML")
                 }

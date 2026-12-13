@@ -196,7 +196,7 @@
 +string(REPLACE "-isystem \"${YARIX_C_SDK}/include\"" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 +target_compile_options(focuswriter PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/locale_compat.h")
 +set_source_files_properties(src/fileformats/rtf_reader.cpp src/fileformats/rtf_tokenizer.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
-+target_sources(focuswriter PRIVATE math_compat.cpp)
++target_sources(focuswriter PRIVATE math_compat.cpp "${YARIX_VIEWER}/viewer.cpp" "${YARIX_VIEWER}/pdf.cpp" "${YARIX_VIEWER}/export.cpp")
 --- /dev/null
 +++ b/locale_compat.h
 @@ -0,0 +1,7 @@
@@ -221,7 +221,34 @@
      QtZipWriter::Status status;
      QFile::Permissions permissions;
      QtZipWriter::CompressionPolicy compressionPolicy;
-@@ -1329,6 +1330,11 @@
+@@ -932,4 +933,7 @@
+-    d->device->seek(start);
++    if (compressed_size < 0 || uncompressed_size < 0 || start < 0 ||
++        compressed_size > d->device->size() || !d->device->seek(start))
++        return {};
+     LocalFileHeader lh;
+-    d->device->read((char *)&lh, sizeof(LocalFileHeader));
++    if (d->device->read((char *)&lh, sizeof(lh)) != sizeof(lh))
++        return {};
+     uint skip = readUShort(lh.file_name_length) + readUShort(lh.extra_field_length);
+@@ -947,2 +951,4 @@
+     QByteArray compressed = d->device->read(compressed_size);
++    if (compressed.size() != compressed_size)
++        return {};
+     if (compression_method == CompressionMethodStored) {
+@@ -972,4 +978,4 @@
+             case Z_BUF_ERROR:
+-                len *= 2;
+-                break;
++                // Never grow past the advertised uncompressed size.
++                return {};
+             case Z_DATA_ERROR:
+@@ -979,3 +985,3 @@
+         } while (res == Z_BUF_ERROR);
+-        return baunzip;
++        return res == Z_OK && len == ulong(uncompressed_size) ? baunzip : QByteArray();
+     }
+@@ -1329,6 +1335,11 @@
  */
  void QtZipWriter::close()
  {
@@ -290,7 +317,17 @@
  //-----------------------------------------------------------------------------
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -32,21 +32,24 @@
+@@ -24,4 +24,8 @@
+ int main(int argc, char** argv)
+ {
+-	Application app(argc, argv);
++	Application app(argc, argv);
++	if (argc == 3 && app.arguments().at(1) == "--view") {
++		extern int viewDocument(const QString&);
++		return viewDocument(app.arguments().at(2));
++	}
+ #ifdef RTFCLIPBOARD
+@@ -32,21 +36,24 @@
  	qRegisterMetaType<Theme>("Theme");
  
  	// Find application data
@@ -329,7 +366,7 @@
  
  	// Load application language
  	LocaleDialog::loadTranslator("focuswriter_", datadir);
-@@ -59,11 +62,6 @@
+@@ -59,11 +66,6 @@
  	parser.addPositionalArgument("files", QCoreApplication::translate("main", "Files to open in current session."), "[files]");
  	parser.process(app);
  	const QStringList files = parser.positionalArguments();
@@ -678,3 +715,16 @@
  	toggleFullscreen();
  	m_actions["Fullscreen"]->setChecked(m_fullscreen);
  
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -1305 +1305,3 @@
+-	m_actions["Print"] = file_menu->addAction(QIcon::fromTheme("document-print"), tr("&Print..."), m_documents, &Stack::print);
++	m_actions["ExportPDF"] = file_menu->addAction(tr("Export as PDF..."), m_documents, &Stack::exportPdf);
++	m_actions["ExportPDF"]->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
++	m_actions["Print"] = file_menu->addAction(QIcon::fromTheme("document-print"), tr("&Print..."), m_documents, &Stack::print);
+--- a/src/stack.h
++++ b/src/stack.h
+@@ -83 +83,2 @@
+-	void print();
++	void exportPdf();
++	void print();

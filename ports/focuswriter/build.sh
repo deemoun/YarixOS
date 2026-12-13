@@ -46,5 +46,6 @@ cmake -S "$src" -B target/focuswriter/native-$arch -G Ninja --toolchain "$root/p
     -DCMAKE_FIND_ROOT_PATH="$base;$svg" -DCMAKE_PREFIX_PATH="$base;$svg" \
     -DQt6_DIR="$base/lib/cmake/Qt6" -DQT_HOST_PATH="$q/host-tools" \
     -DCMAKE_MODULE_PATH="$q/qtbase-everywhere-src-6.8.3/cmake" \
-    -DYARIX_QT="$q" -DYARIX_SDK="$sdk" -DCMAKE_BUILD_TYPE=Release
+    -DYARIX_VIEWER="$root/ports/focuswriter" -DYARIX_QT="$q" -DYARIX_SDK="$sdk" -DCMAKE_BUILD_TYPE=Release
 cmake --build "target/focuswriter/native-$arch" --target focuswriter -j 7
+touch "$root/target/focuswriter/native-$arch/viewer"

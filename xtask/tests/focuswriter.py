@@ -44,20 +44,25 @@ def verify(arch, extension):
 
         for name, handler in [("draft.rtf", "FocusWriter"), ("draft.docx", "FocusWriter"), ("draft.odt", "FocusWriter"),
                               ("invalid.odt", "Archive Viewer"),
-                              ("ordinary.docx", "Archive Viewer"), ("slides.pptx", "Archive Viewer"),
+                              ("ordinary.docx", "Archive Viewer"), ("slides.pptx", "Document Viewer"),
                               ("mixed.docx", "APK Inspector")]:
             command("open --explain /data/" + name, "handler: " + handler)
 
         command(f"open /data/draft.{extension} && echo started$((2+2))", "started4")
         time.sleep(5)
-        for key in ("ctrl-end", "w", "o", "r", "d", "ctrl-s", "alt-f4"):
+        for key in ("ctrl-end", "w", "o", "r", "d", "ctrl-shift-p", "ret", "ctrl-s", "alt-f4"):
             monitor.sendall(f"sendkey {key} 75\n".encode())
-            time.sleep(1 if key in ("ctrl-s", "alt-f4") else 0.3)
+            time.sleep(1.5 if key in ("ctrl-shift-p", "ret", "ctrl-s", "alt-f4") else 0.3)
+        command("open --explain /data/draft.pdf", "handler: Document Viewer")
         command("sync; echo done$((1+2))", "done3")
         guest.kill()
         guest.wait()
         subprocess.run([tool, "ls", tmp / "data.img", "/.local/share/FocusWriter/Cache/Files"],
                        check=True, stdout=subprocess.DEVNULL)
+        exported = tmp / "draft.pdf"
+        subprocess.run([tool, "get", tmp / "data.img", "/draft.pdf", exported], check=True)
+        if not exported.read_bytes().rstrip().endswith(b"%%EOF"):
+            raise RuntimeError("Incomplete PDF export")
         saved = tmp / f"saved.{extension}"
         subprocess.run([tool, "get", tmp / "data.img", f"/draft.{extension}", saved], check=True)
         with ZipFile(saved) as archive:
@@ -66,7 +71,7 @@ def verify(arch, extension):
             content = "".join("".join(node.itertext()) for node in doc.iter() if node.tag.endswith(tag))
             if content != "Helloword":
                 raise RuntimeError(f"unexpected document text {content!r}")
-        print(arch, extension, "FocusWriter dispatch and round trip passed", flush=True)
+        print(arch, extension, "FocusWriter dispatch, PDF export and round trip passed", flush=True)
 
 
 if __name__ == "__main__":

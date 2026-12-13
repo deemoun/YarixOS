@@ -260,6 +260,9 @@ pub fn add_focuswriter(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>
     files.push(("Applications/FocusWriter.app/bin/focuswriter".into(), strip_elf(&elf)?));
     files.push(("Applications/FocusWriter.app/app.json".into(),
                 include_bytes!("../../ports/focuswriter/app.json").to_vec()));
+    if app.with_file_name("viewer").is_file() {
+        files.push(("Applications/FocusWriter.app/share/viewer".into(), b"1".to_vec()));
+    }
     let src = root.join(format!("target/focuswriter/src-{arch}"));
     for (source, destination) in [
         ("COPYING", "COPYING"),
