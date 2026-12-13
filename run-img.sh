@@ -60,7 +60,7 @@ if ! "$tcg"; then
     esac
 fi
 pointer=virtio-tablet-device
-if [ "${YARIX_GAME_MOUSE:-1}" = 1 ]; then pointer=virtio-mouse-device; fi
+if [ "${YARIX_GAME_MOUSE:-0}" = 1 ]; then pointer=virtio-mouse-device; fi
 set -- -machine "virt,acpi=off,gic-version=$gic" -accel "$accel" -cpu "$cpu" -m 512 -smp 2 \
     -nodefaults -serial stdio -monitor none -bios "$code" -boot menu=on,splash-time=0 \
     -global virtio-mmio.force-legacy=false -drive "if=none,id=os,format=raw,file=$(escape "$image")" \

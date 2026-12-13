@@ -265,6 +265,7 @@ fn weighted(t: &Thread, ran: u64) -> u64 {
     let n = t.user().map_or(0, |u| u.process.nice.load(Ordering::Relaxed));
     ran.saturating_add(ran.saturating_mul(n) / 5)
 }
+
 fn live_vruntime(t: &Thread, now: u64) -> u64 {
     vruntime(t) + weighted(t, now.saturating_sub(t.run_start.load(Ordering::Relaxed)))
 }
@@ -436,7 +437,14 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
     let prev_idle = ptr::eq(prev_ptr, idle_ptr);
     let running = prev.state() == State::Running;
     let now = time::ticks();
-    let slice = tune(&TUNE.slice);
+    // Bound a round under contention without adding wakeups on idle CPUs.
+    // Keep the normal slice for short queues. Halve at four, quarter at eight.
+    let contenders = rq.len() + usize::from(running && !prev_idle);
+    let slice = tune(&TUNE.slice) / match contenders {
+        0..=3 => 1,
+        4..=7 => 2,
+        _ => 4,
+    };
     let mut expired = false;
     let gran = tune(&TUNE.gran);
     let stored = s.buddy.swap(ptr::null_mut(), Ordering::Relaxed);

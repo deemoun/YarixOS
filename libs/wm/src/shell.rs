@@ -558,7 +558,7 @@ impl Category {
             "Help" | "About YarixOS" | "System Log" | "Application Installer" => Self::System,
             "DOSBox Pure" | "Game 3D" | "Vibe Racer" | "Vibe Strike" | "Lights Out" => Self::Games,
             "Gemini Commander" => Self::Files,
-            "FeatherPad" => Self::Accessories,
+            "FeatherPad" | "FocusWriter" => Self::Accessories,
             "Player" => Self::Media,
             "Widgets" | "APK Inspector" => Self::Development,
             _ => match app.icon {

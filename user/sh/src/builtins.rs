@@ -91,7 +91,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "the same (also for a name a builtin has)",
     ),
     ("", "jobs, kill <pid>", "list / stop background jobs"),
-    ("", "svc [list | status | start|stop|restart sshd]", "inspect and control services managed by init"),
+    ("", "svc list | status NAME | start|stop|restart NAME | permit NAME CAP on|off", "inspect and control services managed by init"),
     ("System", "ps, threads", "processes, threads"),
     ("", "mem, uptime", "memory and CPU use; time since boot"),
     ("", "uname [-a], date", "system name; date and time"),

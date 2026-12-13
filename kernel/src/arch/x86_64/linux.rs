@@ -447,7 +447,7 @@ fn wake_futex(s: &mut Scheduler, addr: usize, limit: usize) -> i64 {
         if s.parked[i].pid == s.current.pid && s.parked[i].futex.get() == Some(addr) {
             let w = s.parked.swap_remove(i);
             w.futex.set(Some(usize::MAX));
-            s.queue.insert(w);
+            s.enqueue_woken(w);
             n += 1;
         }
     }
@@ -499,7 +499,7 @@ pub(in super::super) fn call(
                 p.lx.children.insert(id, cp.exit.clone());
             }
             s.next_pid += 1;
-            s.queue.insert(child);
+            s.enqueue_new(child);
             id as i64
         }
         0 | 1 => return transfer(s, a, b, c, f.rax == 1,false),
@@ -1319,7 +1319,7 @@ pub(in super::super) fn call(
             unsafe { *worker.fp.get() = *fp; }
             p.workers.push(Arc::downgrade(&worker));
             s.next_pid += 1;
-            s.queue.insert(worker);
+            s.enqueue_new(worker);
             id as i64
         }
         102 | 104 | 107 | 108 => p.uid as i64,
@@ -1373,7 +1373,7 @@ pub(in super::super) fn call(
                 p.lx.children.insert(id, cs.exit.clone());
             }
             s.next_pid += 1;
-            s.queue.insert(child);
+            s.enqueue_new(child);
             id as i64
         }
         62 => {

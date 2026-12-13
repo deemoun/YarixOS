@@ -302,7 +302,8 @@ pub(super) fn wake(s: &mut Scheduler) {
             || crate::audio::done(s.parked[i].id) || crate::hda::captured(s.parked[i].id)
             || s.parked[i].deadline.get() <= s.ticks * 10_000_000
         {
-            s.queue.insert(s.parked.swap_remove(i));
+            let task = s.parked.swap_remove(i);
+            s.enqueue_woken(task);
         }
     }
 }
@@ -349,6 +350,44 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .chain(s.queue.iter().map(|t|(t,abi::state::READY)))
         .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
         .filter(|(t,_)|t.pid>=6);
+    // Build a snapshot only on demand. Count distinct address spaces, so
+    // splitting a region during unmap does not turn private RAM into shared RAM.
+    let memory_accounting = || {
+        let process = |t: &Thread| {
+            if t.pid == current.pid { &*p } else {
+                // SAFETY: other processes are quiescent during this syscall.
+                unsafe { &*t.process.get() }
+            }
+        };
+        let mut owners = alloc::collections::BTreeMap::new();
+        for (t, _) in threads().filter(|(t, _)| t.id == t.pid) {
+            for (_, frames, _, _) in &process(t).mappings {
+                if Rc::strong_count(frames) == 1 { continue; }
+                let (last, count) = owners.entry(Rc::as_ptr(frames)).or_insert((0, 0u64));
+                if *last != t.pid {
+                    *last = t.pid;
+                    *count += 1;
+                }
+            }
+        }
+        move |task: &Thread, row: &mut abi::ProcInfo| {
+            row.private_bytes = task.root.private_bytes();
+            row.pss_bytes = row.private_bytes;
+            let mut charge = |bytes: u64, count: u64| {
+                if count == 1 { row.private_bytes += bytes; }
+                else { row.shared_bytes += bytes; }
+                row.pss_bytes += bytes / count;
+            };
+            for (_, frames, _, length) in &process(task).mappings {
+                let count = owners.get(&Rc::as_ptr(frames)).map_or(1, |v| v.1);
+                charge(*length as u64, count);
+            }
+            if let Some(text) = task.root.3.get() {
+                charge(text.pages.len() as u64 * 4096, Rc::strong_count(text) as u64);
+            }
+            row.mem_bytes = row.private_bytes + row.shared_bytes;
+        }
+    };
     if matches!(f.rax,sys::FS_STAT|sys::FS_OPEN){
         let raw=bytes(a,b,4096)?;
         let mut parts=core::str::from_utf8(&raw).map_err(|_|err::INVALID)?.split('/').filter(|s|!s.is_empty()&&*s!=".");
@@ -356,6 +395,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let total=crate::bootinfo::get().ram.as_slice().iter().map(|(lo,hi)|(hi-lo) as u64).sum();
             let mut tree=crate::removable::procfs::Tree::new(root_name=="sys",1,total,(memory::available()*4096)as _,s.ticks*10000000);
             if root_name=="proc"{
+                let account = memory_accounting();
                 for (t,state) in threads().filter(|(t,_)|t.pid==t.id){
                     // SAFETY: ProcInfo contains integers and arrays only.
                     let mut row: abi::ProcInfo = unsafe { core::mem::zeroed() };
@@ -368,7 +408,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     };
                     row.name = t.name;
                     row.state = state;
-                    row.mem_bytes = t.root.private_bytes();
+                    account(t, &mut row);
                     for (worker, _) in threads().filter(|(th, _)| th.pid == t.pid) {
                         row.threads += 1;
                         row.cpu_ns += worker.cpu_ticks.load(Ordering::Relaxed) * 10000000;
@@ -632,6 +672,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::SYS_INFO if a==info::PROCESSES as usize => {
             let mains=|| threads().filter(|(t,_)|t.id==t.pid);
+            let account = memory_accounting();
             for (i,(t,state)) in mains().take(c/size_of::<abi::ProcInfo>()).enumerate() {
                 // SAFETY: ProcInfo contains only integers and integer arrays.
                 let mut row:abi::ProcInfo=unsafe{core::mem::zeroed()};
@@ -650,14 +691,17 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     row.threads+=1;
                     row.cpu_ns+=worker.cpu_ticks.load(Ordering::Relaxed)*10_000_000;
                 }
-                row.private_bytes=t.root.private_bytes();
-                row.pss_bytes=row.private_bytes;
-                row.mem_bytes=row.private_bytes;
+                account(t, &mut row);
                 put(root,b+i*size_of::<abi::ProcInfo>(),&row)?;
             }
             mains().count() as i64
         }
         sys::CLOCK_WALL => crate::rtc::wall_ns(s.ticks).ok_or(err::UNSUPPORTED)?,
+        sys::SYS_INFO if a == info::MEMORY as usize => {
+            if c < size_of::<abi::MemInfo>() { return Err(err::BUFFER_TOO_SMALL); }
+            put(root, b, &memory::memory_info())?;
+            size_of::<abi::MemInfo>() as i64
+        }
         sys::SYS_INFO if a == info::SYSTEM as usize => {
             if c < size_of::<abi::SysInfo>() {
                 return Err(err::BUFFER_TOO_SMALL);
@@ -670,7 +714,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 .iter()
                 .map(|(lo, hi)| (hi - lo) as u64)
                 .sum();
-            v.free_ram = (memory::available() * 4096) as u64;
+            let memory = memory::memory_info();
+            v.free_ram = memory.free_ram;
+            v.kernel_heap = memory.heap_footprint;
+            v.run_queue[0] = 1 + s.queue.len() as u32;
             v.cpu_count = 1;
             v.idle_ns[0]=s.idle_ticks*10_000_000;
             v.process_count=threads().filter(|(t,_)|t.id==t.pid).count() as u32;
@@ -702,7 +749,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let h = p.add(Object::Worker(worker.terminated.clone()))?;
             p.workers.push(Arc::downgrade(&worker));
             s.next_pid += 1;
-            s.queue.insert(worker);
+            s.enqueue_new(worker);
             h
         }
         sys::FUTEX_WAIT => {
@@ -741,7 +788,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 if s.parked[i].pid == current.pid && s.parked[i].futex.get() == Some(a) {
                     let t = s.parked.swap_remove(i);
                     t.futex.set(Some(usize::MAX));
-                    s.queue.insert(t);
+                    s.enqueue_woken(t);
                     n += 1;
                 }
             }
@@ -776,10 +823,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let slot = match name.as_slice() {
                 b"compositor" => &mut s.compositor,
                 b"audio" => &mut s.audio,
+                b"services" if matches!(p.uid, 0 | 1000) => &mut s.services,
+                b"services" => return Err(err::ACCESS),
                 _ => return Err(err::NOT_FOUND),
             };
             if f.rax == sys::SERVICE_REGISTER {
-                if !p.display_client {
+                if (name == b"services" && current.pid != 6)
+                    || (name != b"services" && !p.display_client) {
                     return Err(err::ACCESS);
                 }
                 if slot
@@ -895,6 +945,14 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     signal(s, p.uid, b, c)?;
                     0
                 }
+                CRASH_TRACE => {
+                    let data = crate::crash::trace(p.uid).ok_or(err::NOT_FOUND)?;
+                    if c < data.len() {
+                        return Err(err::BUFFER_TOO_SMALL);
+                    }
+                    root.copy_out(b, &data)?;
+                    data.len() as i64
+                }
                 CORE => {
                     let data = crate::crash::core(p.uid).ok_or(err::NOT_FOUND)?;
                     if c < data.len() {
@@ -902,6 +960,25 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     }
                     root.copy_out(b, &data)?;
                     data.len() as i64
+                }
+                PROCESS_NICE | BACKGROUND => {
+                    if !matches!(p.get(b)?, Object::Resource(mask) if mask & rights::OPEN_PROCESS != 0) {
+                        return Err(err::ACCESS);
+                    }
+                    let id = c.checked_add(5).ok_or(err::INVALID)?;
+                    if id <= 6 || id == current.pid {
+                        return Err(err::ACCESS);
+                    }
+                    let target = threads().find(|(t, _)| t.pid == id).ok_or(err::NOT_FOUND)?.0;
+                    // SAFETY: distinct process, serialized by the boot CPU interrupt gate.
+                    let state = unsafe { &mut *target.process.get() };
+                    if state.display_client || state.auth != 0 || p.uid != 0 && p.uid != state.uid {
+                        return Err(err::ACCESS);
+                    }
+                    if a as u64 == BACKGROUND {
+                        state.nice = state.nice.max(10);
+                    }
+                    state.nice as i64
                 }
                 NICE if b as u64 == KEEP => p.nice as i64,
                 NICE if b <= 19 => {
@@ -1138,6 +1215,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     abi::state::EXITED
                 };
                 value.exit_code = code.unwrap_or(0);
+                if let Some((task, _)) = threads().find(|(task, _)| task.pid == *id) {
+                    memory_accounting()(task, &mut value);
+                }
                 put(root, c, &value)?;
                 0
             }
@@ -1654,7 +1734,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::PROCESS_OPEN => {
             if !matches!(p.get(a)?,Object::Resource(mask) if mask & rights::OPEN_PROCESS!=0)
-                || c != rights::SAME as usize
+                || (c != rights::SAME as usize && c != (rights::BASIC | rights::MANAGE) as usize)
             {
                 return Err(err::ACCESS);
             }
@@ -1668,7 +1748,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 .ok_or(err::NOT_FOUND)?;
             // SAFETY: target is not current and cannot run during a syscall.
             let state = unsafe { &*target.process.get() };
-            if id == 6 || p.uid != 0 && p.uid != state.uid {
+            if id <= 6 || id == current.pid || state.display_client || state.auth != 0 || p.uid != 0 && p.uid != state.uid {
                 return Err(err::ACCESS);
             }
             p.add(Object::Child(id, state.exit.clone(), Arc::downgrade(&target)))?
@@ -1797,14 +1877,28 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::NO_MEMORY);
             }
             let id = s.next_pid;
-            let child = if linux {
+            let name = if req.name_len != 0 {
+                bytes(req.name as _, req.name_len as _, abi::limits::PROCESS_NAME_MAX)?
+            } else { Vec::new() };
+            let mut child = if linux {
                 let env = b"MALLOC_ARENA_MAX=1\0DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0PATH=/linux/bin\0SHELL=/linux/bin/sh\0TERM=xterm-256color\0HOME=/data/home";
                 let restricted_env = policy.linux_env();
                 let env = restricted_env.as_ref().map_or(env.as_slice(), |v| v.as_bytes());
                 linux::prepare(root, data)?.thread(s.image, id, &args, moved, env)?
             } else {
-                thread(s.image, id, Some(data), &args, moved)
+                // Match the permanent image slice by address AND length, never by
+                // application name. Disk executables and Linux mappings stay private.
+                let text = program(&path).filter(|image| core::ptr::eq(*image, data)).map(|image| {
+                    threads().find_map(|(task, _)| task.root.3.get()
+                        .filter(|text| core::ptr::eq(text.image, image)).cloned())
+                        .unwrap_or_else(|| Rc::new(memory::Text { image, pages: Vec::new() }))
+                });
+                load_thread(s.image, id, Some(data), &args, moved, text)
             };
+            if !name.is_empty() && let Some(task) = Arc::get_mut(&mut child) {
+                task.name.fill(0);
+                task.name[..name.len()].copy_from_slice(&name);
+            }
             // SAFETY: child is newly initialized and has never run.
             let status = unsafe {
                 let state = &mut *child.process.get();
@@ -1860,7 +1954,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             s.next_pid += 1;
             if p.terminal && path.as_slice()==b"/bin/sh" {crate::warn!("native desktop: terminal shell started");}
             if path.as_slice()==b"/bin/bootlog"{crate::warn!("native: bootlog started");}
-            s.queue.insert(child);
+            s.enqueue_new(child);
             h
         }
         _ => return Err(err::UNSUPPORTED),

@@ -479,6 +479,8 @@ Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 cargo xtask screenshot out.png    # boot headless and save the screen
 ```
 
+The native desktop launchers `./run.sh`, `./run-img.sh` and `./run-x86.sh` use an absolute tablet so the pointer can leave the QEMU window. For games that need continuous turning, launch with `YARIX_GAME_MOUSE=1 ./run.sh` (or the equivalent image or x86 launcher).
+
 For an interactive browser desktop, run `./run.sh --webui` and open the full URL printed after **YarixOS desktop**. QEMU runs headless in the foreground. The browser displays the guest and sends keyboard and pointer input. Closing the tab leaves the guest running, so you can reopen the same URL. Ctrl-C in the launch terminal stops the session. This mode uses Python 3 on the host and works without guest networking or a browser plugin.
 
 The default listener uses a free loopback port. Use `./run.sh --webui 6080` for a fixed port, or add `--ssh` to use SSH alongside the desktop. For a future container, run `./run.sh --webui 6080 --webui-bind 0.0.0.0` inside it and publish `-p 127.0.0.1:6080:6080`. The URL fragment grants desktop control for that run.
@@ -658,6 +660,22 @@ protected secret store that no path-taking system call can reach.
 | The launcher | Files and the editor, tiled side by side |
 | ![Settings and About](docs/screenshots/settings.png) | ![Desktop](docs/screenshots/desktop.png) |
 | Settings and About | Terminal, System Monitor, Calculator |
+
+## Managed services and recovery
+
+Open **System Monitor → Services** or run `monitor --services`. Use `man svc` for shell controls. Init shares its existing wait loop with up to eight optional jobs. All are off by default. No extra daemon or periodic service tick runs while idle.
+
+The image embeds [services.conf](assets/etc/services.conf). List dependencies first. Each row fixes the executable, maximum grants, CPU and memory limits, restart policy and timers. Init accepts control requests from unconfined root or desktop UID 1000. SSH retains its separate authority. Only boot flags and bounded grants persist in `/data/.services/policy`. The two recovery drills are manual only.
+
+Workers with watchdogs send `alive` on startup handle 0. Timed jobs have a completion deadline. Ordinary stops allow one second for shutdown. Permission changes force a fresh sandbox. Failure retries wait one, two and four seconds. Init defers starts below 16 MiB free and pauses sampled jobs below 8 MiB. Three consecutive five-second samples growing by at least 1 MiB each flag possible memory growth. This is a diagnostic hint. The last 48 service events and latest accessible fault trace are held in RAM. Frame addresses depend on available frame pointers.
+
+After building both release images, run `python3 xtask/tests/services.py aarch64` and `python3 xtask/tests/services.py x86_64`. Each uses a temporary disk and two boots. Increase `--cycles` for endurance runs. JSON timing includes two one-second guest sleeps per cycle. Set `--max-seconds` to enforce a host-specific wall-clock budget.
+
+## Memory and scheduling
+
+**System Monitor → Overview** reports runnable and queued threads, migrations, memory pressure and the largest free block. In **Processes**, select a task and choose **Lower priority** to reduce CPU competition until exit. Open the monitor from the desktop for this control.
+
+See [measurements and repeatable guest benchmarks](docs/phase8-performance.md) for the before and after results, platform differences and test limits.
 
 ## Tests
 

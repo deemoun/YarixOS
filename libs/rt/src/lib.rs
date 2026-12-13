@@ -105,6 +105,7 @@ pub mod sync;
 pub mod audio;
 pub mod media;
 pub mod sandbox;
+pub mod services;
 pub mod sys;
 pub mod sysinfo;
 pub mod thread;

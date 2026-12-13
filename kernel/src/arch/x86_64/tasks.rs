@@ -88,11 +88,13 @@ mod local_names;
 struct Scheduler {
     scrub: Option<yarix_fs::Scrub>,
     local_names: local_names::Registry<channel::Endpoint>,
+    services: Option<channel::Endpoint>,
     compositor: Option<channel::Endpoint>,
     audio: Option<channel::Endpoint>,
     updater: Option<alloc::rc::Weak<core::cell::Cell<Option<i64>>>>,
     queue: RunQueue,
     current: Arc<Thread>,
+    min_vruntime: u64,
     switches: usize,
     exited: usize,
     retired: Option<Arc<Thread>>,
@@ -102,6 +104,22 @@ struct Scheduler {
     idle_ticks: u64,
     ticks: u64,
     faulted: bool,
+}
+impl Scheduler {
+    fn enqueue_woken(&mut self, task: Arc<Thread>) {
+        // A sleeper can lead by at most one normal tick. Preserve CPU debt.
+        task.vruntime.fetch_max(self.min_vruntime.saturating_sub(5), Ordering::Relaxed);
+        if task.deadline.get() <= self.ticks * 10_000_000 {
+            self.queue.insert_due(task);
+        } else {
+            self.queue.insert(task);
+        }
+    }
+
+    fn enqueue_new(&mut self, task: Arc<Thread>) {
+        task.vruntime.fetch_max(self.min_vruntime, Ordering::Relaxed);
+        self.queue.insert(task);
+    }
 }
 struct Cpu(UnsafeCell<Option<Scheduler>>);
 // SAFETY: IRQ gates mask interrupts and this port starts a single CPU.
@@ -131,6 +149,11 @@ fn thread(
     args: &[u8],
     handles: Vec<Object>,
 ) -> Arc<Thread> {
+    load_thread(image, id, program, args, handles, None)
+}
+
+fn load_thread(image: usize, id: usize, program: Option<&[u8]>, args: &[u8],
+    handles: Vec<Object>, text: Option<alloc::rc::Rc<memory::Text>>) -> Arc<Thread> {
     let root = alloc::rc::Rc::new(Root::kernel(image));
     let entry = if let Some(data) = program {
         let parsed = elf::parse(
@@ -144,7 +167,13 @@ fn thread(
             (),
         )
         .expect("invalid native executable");
-        map_image(&root, data, &parsed);
+        if let Some(mut group) = text {
+            let fresh = group.pages.is_empty();
+            map_segments(&root, data, &parsed, Some((&mut group, fresh)));
+            let _ = root.3.set(group);
+        } else {
+            map_image(&root, data, &parsed);
+        }
         parsed.entry
     } else {
         let code = memory::pages(0);
@@ -160,9 +189,22 @@ fn thread(
 }
 
 fn map_image(root: &Root, data: &[u8], parsed: &elf::Parsed) {
+    map_segments(root, data, parsed, None);
+}
+
+fn map_segments(root: &Root, data: &[u8], parsed: &elf::Parsed,
+    mut text: Option<(&mut alloc::rc::Rc<memory::Text>, bool)>) {
+    let mut index = 0;
     for seg in &parsed.segments {
         let end = seg.vaddr + seg.memsz;
         for page in ((seg.vaddr & !4095)..end).step_by(4096) {
+            let flags = USER | if seg.flags & elf::PF_W != 0 { WRITE } else { 0 }
+                | if seg.flags & elf::PF_X == 0 { NX } else { 0 };
+            if flags & WRITE == 0 && let Some((group, false)) = &text {
+                root.map_borrowed(page, group.pages[index].0, flags);
+                index += 1;
+                continue;
+            }
             let frame = memory::pages(0);
             let lo = page.max(seg.vaddr);
             let hi = (page + 4096).min(seg.vaddr + seg.filesz);
@@ -177,12 +219,10 @@ fn map_image(root: &Root, data: &[u8], parsed: &elf::Parsed) {
                     )
                 }
             }
-            let mut flags = USER;
-            if seg.flags & elf::PF_W != 0 {
-                flags |= WRITE;
-            }
-            if seg.flags & elf::PF_X == 0 {
-                flags |= NX;
+            if flags & WRITE == 0 && let Some((group, true)) = &mut text {
+                alloc::rc::Rc::get_mut(group).unwrap().pages.push(memory::FramePage(frame));
+                root.map_borrowed(page, frame, flags);
+                continue;
             }
             root.map(page, frame, flags);
         }
@@ -265,12 +305,14 @@ pub fn boot(image: usize) -> ! {
     // Interrupts are disabled until the first IRETQ into userspace.
     unsafe {
         *CPU.0.get() = Some(Scheduler {
+            services: None,
             compositor: None,
             audio: None,
             local_names: local_names::Registry::new(),
             updater: None,
             queue,
             current: first,
+            min_vruntime: 0,
             switches: 0,
             exited: 0,
             retired: None,
@@ -520,7 +562,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                             0,
                             0,
                         ];
-                        crate::crash::capture(state.uid, (s.current.pid - 5) as u64, 6, &regs);
+                        crate::crash::capture(state.uid, (s.current.pid - 5) as u64, 6, &regs, |a,b| s.current.root.copy_in(a,b).is_ok());
                     }
                     crate::disk::save_crash();
                 }
@@ -590,7 +632,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                         state.uid,
                         (s.current.pid - 5) as u64,
                         if other == 14 { 11 } else { 4 },
-                        &regs,
+                        &regs, |a,b| s.current.root.copy_in(a,b).is_ok(),
                     );
                 }
                 crate::disk::save_crash();
@@ -683,7 +725,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
         }
         if handles.len() == 2 { crate::screen::console_fallback(); }
-        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::NET_ADMIN | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
+        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::OPEN_PROCESS | yarixos_abi::rights::NET_ADMIN | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
         s.queue.insert(thread(
             s.image,
             6,
@@ -708,6 +750,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         userspace::wake(s);
     }
     if let Some(next) = s.queue.pop_front() {
+        s.min_vruntime = s.min_vruntime.max(next.vruntime.load(Ordering::Relaxed));
         if next.id != s.current.id {
             s.switches += 1
         }

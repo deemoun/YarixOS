@@ -1,0 +1,12 @@
+[package]
+name = "svc"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "svc"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

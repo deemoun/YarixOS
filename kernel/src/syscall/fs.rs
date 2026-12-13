@@ -34,6 +34,20 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             match a[0] {
                 UID => Ok(caller as u64),
                 PID => Ok(p.pid()),
+                PROCESS_NICE | BACKGROUND => {
+                    let h = u32::try_from(a[1]).map_err(|_| Error::INVALID)?;
+                    p.get::<Resource>(h, rights::OPEN_PROCESS)?;
+                    let target = proc::find(a[2]).ok_or(Error::NOT_FOUND)?;
+                    if target.parent_pid() == 0 || target.auth.load(Acquire) != 0
+                        || caller != 0 && caller != target.uid.load(Acquire)
+                    {
+                        return Err(Error::ACCESS);
+                    }
+                    if a[0] == BACKGROUND {
+                        target.nice.fetch_max(10, Relaxed);
+                    }
+                    Ok(target.nice.load(Relaxed))
+                }
                 NICE if a[1] == KEEP => Ok(p.nice.load(Relaxed)),
                 NICE if a[1] <= 19 => Ok(p.nice.fetch_max(a[1], Relaxed)),
                 NOFILE if a[1] == KEEP => Ok(p.nofile.load(Relaxed)),
@@ -42,6 +56,14 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                     Ok(p.nofile.fetch_min(a[1], Relaxed))
                 }
                 SIGNAL => proc::signal(a[1], a[2]).map(|_| 0),
+                CRASH_TRACE => {
+                    let data = crate::crash::trace(caller).ok_or(Error::NOT_FOUND)?;
+                    if a[2] < data.len() as u64 {
+                        return Err(Error::BUFFER_TOO_SMALL);
+                    }
+                    copy_to_user(a[1] as usize, &data)?;
+                    Ok(data.len() as u64)
+                }
                 CORE => {
                     let data = crate::crash::core(caller).ok_or(Error::NOT_FOUND)?;
                     if a[2] < data.len() as u64 {

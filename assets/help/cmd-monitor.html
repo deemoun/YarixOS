@@ -1,6 +1,8 @@
 <!doctype html><meta charset="utf-8"><title>monitor — Open System Monitor</title>
 <h1>monitor — Open System Monitor</h1>
-<h2>Syntax</h2><pre>monitor [--network] [--trace]</pre>
-<p>Open System Monitor. --network selects the network tab at startup and --trace enables tracing.</p>
+<h2>Syntax</h2><pre>monitor [--network | --services] [--trace]</pre>
+<p>Open System Monitor. --services opens service controls, sandbox grants, recent events and the last application fault. See <a href="cmd-svc.html">svc</a> for policy and recovery details. --network selects the network tab at startup and --trace enables tracing.</p>
+<p>Overview shows runnable and queued threads, CPU migrations, the largest contiguous free memory block and slab pages. Low means under 16 MiB free and Critical means under 8 MiB.</p>
+<p>In Processes, select a task and choose Lower priority to give other work more CPU time under contention. This sets nice to at least 10 until exit. Open System Monitor from the desktop launcher for process controls. Protected processes are excluded.</p>
 <h2>Try it</h2><pre>monitor --network</pre>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

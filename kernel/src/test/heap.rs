@@ -411,6 +411,23 @@ fn traffic(n: usize, rounds: usize) -> (u64, u64) {
 }
 
 ktest!(
+    fn reclaim_idle_slabs_under_pressure() {
+        use crate::mm::{heap, kpage};
+        traffic(512, 1);
+        heap::drain_this_cpu();
+        let before = heap::stats();
+        heap::reclaim_spares();
+        let after = heap::stats();
+        assert!(after.slabs_freed > before.slabs_freed);
+        assert!(after.slab_pages < before.slab_pages);
+        kpage::audit().expect("heap after reclaim");
+        // A refill must not follow a stale link into a returned page.
+        traffic(512, 1);
+        kpage::audit().expect("heap after refill");
+    }
+);
+
+ktest!(
     fn heap_steady_pattern_moves_no_pages() {
         let cpu = percpu::online_cpus().next().unwrap().id();
         sched::spawn_on(cpu, "heap-steady", || {

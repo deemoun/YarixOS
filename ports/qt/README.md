@@ -19,6 +19,11 @@ The stride comes from the image and may include row padding. Keep the latest
 dirty image until presentation succeeds. Frame acknowledgment permits another
 commit.
 
+## FocusWriter 1.8.11
+
+The optional [FocusWriter port](../focuswriter/README.md) uses the same native Qt
+and Hunspell builds as FeatherPad. It adds formatted document editing to Files.
+
 ## FeatherPad 1.6.4
 
 The upstream source in Shared uses Qt 6.5 or later with Core, Gui, Widgets,

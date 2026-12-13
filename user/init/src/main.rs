@@ -52,6 +52,7 @@
 #![no_main]
 
 extern crate alloc;
+mod services;
 
 use alloc::vec::Vec;
 
@@ -484,6 +485,7 @@ fn main() {
     if shell.is_none() && session.as_ref().is_none_or(|s| s.proc.is_none()) {
         println!("init: nothing to run; idle");
     }
+    let mut supervisor=services::Supervisor::new();
     // Reap: the shell ending powers off; a session ending is restarted; sshd is served.
     let mut items = Vec::new();
     loop {
@@ -497,11 +499,12 @@ fn main() {
         if let Some(m) = &sshd {
             m.wait_items(&mut items);
         }
+        let next_service=supervisor.as_ref().and_then(|s|s.watch(&mut items));
         if items.is_empty() {
             yarixos_rt::time::sleep(Duration::from_secs(3600));
             continue;
         }
-        let deadline = sshd.as_ref().and_then(|m| m.deadline());
+        let deadline = sshd.as_ref().and_then(|m| m.deadline()).into_iter().chain(next_service).min();
         match handle::wait_many(&mut items, deadline) {
             Ok(_) | Err(yarixos_rt::Error::TIMED_OUT) => {}
             Err(e) => {
@@ -541,9 +544,14 @@ fn main() {
         for service in [&mut session, &mut bus, &mut desktop_services].into_iter().flatten() {
             if service.proc.as_ref().is_some_and(|p| items.iter().any(|it|
                 it.handle == p.raw() && it.observed & signals::TERMINATED != 0)) {
+                if let Some(s)=&mut supervisor {
+                    let code=service.proc.as_ref().and_then(|p|p.try_wait().ok().flatten());
+                    s.note(alloc::format!("{} exit {:?}",service.program,code));
+                }
                 service.exited(&dev, &sshd);
             }
         }
+        if let Some(s)=&mut supervisor{s.poll();}
         if let Some(m) = sshd.as_mut() {
             m.service();
         }

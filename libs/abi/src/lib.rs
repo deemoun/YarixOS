@@ -707,6 +707,10 @@ pub mod identity {
     pub const PID: u64 = 8;
     pub const SIGNAL: u64 = 9;
     pub const CORE: u64 = 10;
+    pub const CRASH_TRACE: u64 = 11;
+    /// (OPEN_PROCESS resource, PID). Background only lowers priority.
+    pub const PROCESS_NICE: u64 = 12;
+    pub const BACKGROUND: u64 = 13;
     pub const KEEP: u64 = u32::MAX as u64;
     pub const SU: u32 = 1;
     pub const PASSWD: u32 = 2;

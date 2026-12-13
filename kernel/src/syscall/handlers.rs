@@ -669,6 +669,7 @@ fn service_register(ptr: u64, len: u64, authority: u64) -> SysResult {
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
     }
+    if name == b"services" && p.parent_pid() != 0 { return Err(Error::ACCESS); }
     if name == b"audio" {
         p.get::<crate::object::display::Display>(hv(authority)?, rights::WRITE)?;
     }
@@ -689,6 +690,9 @@ fn service_connect(ptr: u64, len: u64, authority: u64) -> SysResult {
     let name = service_name(ptr, len)?;
     let p = proc::current();
     p.sandbox.service(&name).map_err(Error)?;
+    if name == b"services" && !matches!(proc::caller_uid(), 0 | 1000) {
+        return Err(Error::ACCESS);
+    }
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
     }

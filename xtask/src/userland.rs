@@ -242,6 +242,39 @@ pub fn add_featherpad(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)
     Ok(())
 }
 
+pub fn add_focuswriter(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let app = root.join("target/focuswriter").join(format!("native-{arch}/focuswriter"));
+    let elf = match std::fs::read(&app) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("reading {}: {e}", app.display())),
+    };
+    let machine: u16 = match arch {
+        "aarch64" => 183,
+        "x86_64" => 62,
+        _ => return Err(format!("unsupported FocusWriter architecture {arch}")),
+    };
+    if elf.get(18..20) != Some(&machine.to_le_bytes()) {
+        return Err(format!("FocusWriter machine type does not match {arch}"));
+    }
+    files.push(("Applications/FocusWriter.app/bin/focuswriter".into(), strip_elf(&elf)?));
+    files.push(("Applications/FocusWriter.app/app.json".into(),
+                include_bytes!("../../ports/focuswriter/app.json").to_vec()));
+    let src = root.join(format!("target/focuswriter/src-{arch}"));
+    for (source, destination) in [
+        ("COPYING", "COPYING"),
+        ("CREDITS", "CREDITS"),
+        ("resources/symbols/symbols1600.dat", "share/symbols1600.dat"),
+        ("resources/themes/gentleblues.theme", "share/themes/gentleblues.theme"),
+        ("resources/themes/oldschool.theme", "share/themes/oldschool.theme"),
+    ] {
+        let bytes = std::fs::read(src.join(source))
+            .map_err(|e| format!("reading FocusWriter {source}: {e}"))?;
+        files.push((format!("Applications/FocusWriter.app/{destination}"), bytes));
+    }
+    Ok(())
+}
+
 /// Both native images ship the same C tools and desktop assets.
 pub fn add_shared_tools(
     root: &Path,
@@ -315,6 +348,7 @@ pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, Str
     collect_assets(&root.join("ports/linux-runtime/aarch64"), "linux", &mut files)?;
     add_linux_shell(root,"aarch64",&mut files)?;
     add_featherpad(root, "aarch64", &mut files)?;
+    add_focuswriter(root, "aarch64", &mut files)?;
     let list = out.with_file_name(if crate::selftest() {
         "roots-selftest.txt"
     } else {

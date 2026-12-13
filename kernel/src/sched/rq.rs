@@ -64,6 +64,20 @@ impl RunQueue {
         self.q.insert(at, t);
     }
 
+    /// An expired timer may win a tie for first place. Never bypass a
+    /// thread with less virtual runtime or forgive the waking task's debt.
+    #[cfg(target_arch = "x86_64")]
+    pub fn insert_due(&mut self, t: Arc<Thread>) {
+        if self.front().is_some_and(|first| vrun(first) == vrun(&t)) {
+            if !t.is_pinned() {
+                self.movable += 1;
+            }
+            self.q.push_front(t);
+        } else {
+            self.insert(t);
+        }
+    }
+
     pub fn pop_front(&mut self) -> Option<Arc<Thread>> {
         let t = self.q.pop_front()?;
         if !t.is_pinned() {

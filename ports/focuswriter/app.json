@@ -1,0 +1,8 @@
+{
+  "id": "com.yarixos.focuswriter",
+  "name": "FocusWriter",
+  "entry": "bin/focuswriter",
+  "kind": "gui",
+  "icon": "edit",
+  "version": "1.8.11"
+}

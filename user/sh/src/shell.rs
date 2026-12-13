@@ -420,6 +420,19 @@ impl Shell {
     fn services(&mut self, args: &[&str]) {
         use yarixos_rt::initctl::Client;
         use yarixos_rt::time::{Duration, Instant};
+        if args == ["crash"] {
+            out!(self, "{}\n", yarixos_rt::services::crash_report());
+            return;
+        }
+        let list=matches!(args, [] | ["list"] | ["status","all"]);
+        if list || args==["log"] || args.get(1).is_some_and(|n|yarixos_rt::services::names().any(|name|name==*n)) {
+            let command=if list {String::from("list")} else {args.join(" ")};
+            match yarixos_rt::services::request(&command) {
+                Ok(text)=>out!(self,"{}\n",text),
+                Err(e)=>err!(self,"svc: {}\n",e),
+            }
+            if !list || (self.services.is_none() && args!=["status","all"]) {return;}
+        }
         if let ["log", service @ ("sshd" | "init" | "compositor")] = args {
             match sysinfo::event_log() {
                 Ok((_, log)) => {
@@ -457,7 +470,7 @@ impl Shell {
             _ => {
                 err!(
                     self,
-                    "usage: svc [list | status [init|sshd] | start|stop|restart sshd]\n"
+                    "usage: svc list | status NAME | start|stop|restart|enable|disable NAME | permit NAME CAP on|off | log | crash\n"
                 );
                 return;
             }

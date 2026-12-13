@@ -2,8 +2,8 @@
 //! figures) and a process table with a detail pane for the selected process.
 //!
 //! Sampling is one `every_visible` timer: while the window is minimized there is no wake-up
-//! at all. A sample is two `sys_info` calls (system + process list; plus the thread list
-//! when a process is selected) and one `net_info`, a few hundred integer operations and text
+//! at all. A sample reads system and process stats, memory on Overview and the thread list
+//! when a process is selected, plus one `net_info`, a few hundred integer operations and text
 //! compares; only
 //! labels and rows whose text changed are repainted, and graphs only while their page is
 //! shown. Its own cost is shown in the status bar (and printed with `--trace`).
@@ -28,11 +28,16 @@ use yarixos_rt::time::Instant;
 use yarixos_rt::{println, sysinfo};
 use yarixos_ui::*;
 
+#[path="services.rs"]
+mod services;
 yarixos_rt::entry!(main);
 
 #[derive(Clone, Debug)]
 enum Msg {
     Sample,
+    Job(usize),
+    Control(&'static str),
+    JobResult(usize,Option<(String,String,String,String)>),
     Tab(usize),
     Rate(usize),
     Cpu(CanvasEvent),
@@ -49,6 +54,7 @@ enum Msg {
     Filter,
     /// "End process" clicked.
     End,
+    Background,
     /// The window width changed (a zero-height canvas across the window reports it).
     Width(CanvasEvent),
 }
@@ -89,7 +95,10 @@ struct Monitor {
     cpu_value: WidgetId,
     cpu_caption: WidgetId,
     mem_value: WidgetId,
+    pressure: WidgetId,
+    scheduler: WidgetId,
     mem_caption: WidgetId,
+    services: services::Panel,
     network: WidgetId,
     packets: WidgetId,
     packet_detail: WidgetId,
@@ -124,6 +133,7 @@ struct Monitor {
     threads: WidgetId,
     selected: Option<u64>,
     end_button: WidgetId,
+    background: WidgetId,
     /// Resource that opens processes by pid (from the launcher), if granted.
     resource: Option<yarixos_rt::Handle>,
     /// Processes "End process" refuses: this process's ancestors.
@@ -179,6 +189,7 @@ impl Monitor {
         let tab = yarixos_rt::process::args().find_map(|arg| match arg {
             "--processes" => Some(1),
             "--network" => Some(2),
+            "--services" => Some(3),
             _ => None,
         }).unwrap_or(0);
         let mut m = Monitor {
@@ -190,6 +201,7 @@ impl Monitor {
             overview: WidgetId::NONE,
             processes: WidgetId::NONE,
             tab,
+            services: services::Panel::default(),
             network: WidgetId::NONE,
             packets: WidgetId::NONE,
             packet_detail: WidgetId::NONE,
@@ -213,6 +225,8 @@ impl Monitor {
             cpu_value: WidgetId::NONE,
             cpu_caption: WidgetId::NONE,
             mem_value: WidgetId::NONE,
+            pressure: WidgetId::NONE,
+            scheduler: WidgetId::NONE,
             mem_caption: WidgetId::NONE,
             net_graph: WidgetId::NONE,
             net_rates: WidgetId::NONE,
@@ -230,6 +244,7 @@ impl Monitor {
             threads: WidgetId::NONE,
             selected: None,
             end_button: WidgetId::NONE,
+            background: WidgetId::NONE,
             resource: yarixos_rt::process::take_startup_handle_of_type(yarixos_rt::abi::obj::RESOURCE),
             protected: Vec::new(),
             mem_split: Vec::new(),
@@ -265,7 +280,7 @@ impl Monitor {
                     .insets(Insets::new(16, 8, 16, 0))
                     .style(PanelStyle::Toolbar)
                     .children(|b| {
-                        b.tabs(&["Overview", "Processes", "Network"], tab).on_select(Msg::Tab);
+                        b.tabs(&["Overview", "Processes", "Network", "Services"], tab).on_select(Msg::Tab);
                     });
                 b.stack().fill().children(|b| {
                     m.overview = b.column().fill().visible(tab == 0).padding(16).spacing(12).children(|b| {
@@ -282,6 +297,7 @@ impl Monitor {
                                         .on_event(Msg::Cpu)
                                         .bind(&mut m.cpu_graph);
                                     b.caption("").bind(&mut m.cpu_caption);
+                                    b.caption("").bind(&mut m.scheduler);
                                 });
                                 b.card().flex(2).spacing(8).children(|b| {
                                     card_header(b, "Memory", &mut m.mem_value);
@@ -291,6 +307,7 @@ impl Monitor {
                                         .on_event(Msg::Mem)
                                         .bind(&mut m.mem_graph);
                                     b.caption("").bind(&mut m.mem_caption);
+                                    b.caption("").bind(&mut m.pressure);
                                 });
                             });
                         b.row()
@@ -335,6 +352,7 @@ impl Monitor {
                             }
                         });
                     });
+                    m.services.build(b,tab==3);
                     m.network = b.scroll().fill().visible(tab == 2).padding(16).spacing(8).children(|b| {
                         b.row().spacing(8).children(|b| {
                             b.heading("HTTP and HTTPS exchanges").fill();
@@ -376,6 +394,11 @@ impl Monitor {
                                 .on_change(Msg::Filter)
                                 .bind(&mut m.filter);
                             b.spacer();
+                            b.button("Lower priority")
+                                .enabled(false)
+                                .on_click(Msg::Background)
+                                .tooltip("Lower CPU priority to nice 10 until the program exits")
+                                .bind(&mut m.background);
                             b.button("End process")
                                 .icon(Icon::Close)
                                 .enabled(false)
@@ -636,6 +659,7 @@ impl Monitor {
     }
 
     fn sample(&mut self, ui: &mut Ui<Msg>) {
+        if self.tab==3 {self.services.sample(&self.cx,ui);}
         if self.tab == 2 { self.refresh_requests(ui); }
         let t0 = Instant::now();
         let Ok(si) = sysinfo::system() else { return };
@@ -725,6 +749,32 @@ impl Monitor {
                 si.process_count
             ),
         );
+        if self.tab == 0 {
+            let runnable: u32 = si.run_queue.iter().sum();
+            let waiting: u32 = si.run_queue.iter().map(|n| n.saturating_sub(1)).sum();
+            ui.set_text(self.scheduler, &format!(
+                "{runnable} runnable · {waiting} queued · {} migrations", si.migrations
+            ));
+            let mut mi = yarixos_rt::abi::MemInfo::default();
+            let pressure = match si.free_ram {
+                0..=8_388_607 => "Critical",
+                8_388_608..=16_777_215 => "Low",
+                _ => "Normal",
+            };
+            let len = core::mem::size_of_val(&mi);
+            let label = if yarixos_rt::sys::sys_info(
+                yarixos_rt::abi::info::MEMORY, core::ptr::from_mut(&mut mi).cast(), len,
+            ).is_ok() {
+                let largest = mi.free_blocks.iter().rposition(|&n| n != 0)
+                    .map_or(0, |order| 4096u64 << order);
+                let mut block = String::new();
+                fmt::bytes(&mut block, largest);
+                format!("{pressure} · largest block {block} · {} slabs", mi.slab_pages)
+            } else {
+                format!("Free memory: {pressure}")
+            };
+            ui.set_text(self.pressure, &label);
+        }
         fmt::duration(f, si.uptime_ns);
         ui.set_text(self.tiles[0], f);
         fmt::int(f, si.process_count as u64);
@@ -851,6 +901,23 @@ impl Monitor {
             && sel_row.is_some()
             && self.selected.is_some_and(|p| !self.protected.contains(&p));
         ui.set_enabled(self.end_button, can_end);
+        self.priority(ui, can_end, false);
+    }
+
+    fn priority(&self, ui: &mut Ui<Msg>, active: bool, lower: bool) {
+        use yarixos_rt::abi::identity::{BACKGROUND, PROCESS_NICE};
+        let nice = self.selected.filter(|pid| active && *pid != self.me && !self.protected.contains(pid))
+            .and_then(|pid| {
+                let h = self.resource.as_ref()?.raw();
+                let op = if lower { BACKGROUND } else { PROCESS_NICE };
+                yarixos_rt::fs::raw::identity(op, h as u64, pid).ok()
+            });
+        ui.set_enabled(self.background, nice.is_some_and(|n| n < 10));
+        let label = match nice {
+            Some(n) if n >= 10 => format!("Background (+{n})"),
+            _ => String::from("Lower priority"),
+        };
+        ui.set_text(self.background, &label);
     }
 
     /// Ends the selected process through a handle opened by pid.
@@ -1109,13 +1176,17 @@ impl App for Monitor {
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            Msg::Job(i)=>self.services.select(&self.cx,ui,i),
+            Msg::Control(op)=>self.services.refresh(&self.cx,ui,op),
+            Msg::JobResult(i,data)=>self.services.apply(&self.cx,ui,i,data),
             Msg::Sample => self.sample(ui),
             Msg::Tab(i) => {
                 self.tab = i;
                 ui.set_visible(self.overview, i == 0);
                 ui.set_visible(self.processes, i == 1);
                 ui.set_visible(self.network, i == 2);
-                if i == 2 { self.refresh_requests(ui); } else if i == 0 {
+                ui.set_visible(self.services.root,i==3);
+                if i==3{self.services.refresh(&self.cx,ui,"");}else if i == 2 { self.refresh_requests(ui); } else if i == 0 {
                     self.draw_graphs(ui);
                 } else {
                     let up = self.last_ms * 1_000_000;
@@ -1175,6 +1246,7 @@ impl App for Monitor {
                 }
             }
             Msg::End => self.end_selected(ui),
+            Msg::Background => self.priority(ui, true, true),
             Msg::Capture => {
                 if let Some(h) = &self.resource {
                     let _ = yarixos_rt::sys::http_capture(h.raw(), !self.capture_on);
@@ -1216,6 +1288,7 @@ impl App for Monitor {
                 let can_end = self.resource.is_some()
                     && self.selected.is_some_and(|p| !self.protected.contains(&p));
                 ui.set_enabled(self.end_button, can_end);
+                self.priority(ui, can_end, false);
                 if self.trace {
                     println!("monitor: selected pid {}", self.selected.unwrap_or(0));
                 }

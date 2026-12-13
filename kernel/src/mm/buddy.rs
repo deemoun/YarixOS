@@ -25,6 +25,7 @@ pub struct Buddy {
     end_pfn: usize,
     state: *mut u8,
     heads: [usize; MAX_ORDER + 1],
+    nonempty: u32,
     /// Free blocks on each list (diagnostics: the free-block histogram).
     blocks: [u32; MAX_ORDER + 1],
     free_pages: usize,
@@ -55,6 +56,7 @@ impl Buddy {
             end_pfn,
             state,
             heads: [NIL; MAX_ORDER + 1],
+            nonempty: 0,
             blocks: [0; MAX_ORDER + 1],
             free_pages: 0,
             managed_pages: 0,
@@ -91,6 +93,7 @@ impl Buddy {
             }
         }
         self.heads[order] = pfn;
+        self.nonempty |= 1 << order;
         self.blocks[order] += 1;
         self.set_st(pfn, order as u8);
     }
@@ -100,6 +103,7 @@ impl Buddy {
         let FreeNode { next, prev } = unsafe { Self::node(pfn).read() };
         if prev == NIL {
             self.heads[order] = next;
+            if next == NIL { self.nonempty &= !(1 << order); }
         } else {
             // SAFETY: neighbours are free blocks on the same list.
             unsafe { (*Self::node(prev)).next = next };
@@ -149,7 +153,12 @@ impl Buddy {
         if order > MAX_ORDER {
             return None;
         }
-        let k = (order..=MAX_ORDER).find(|&k| self.heads[k] != NIL)?;
+        // Select the smallest fitting order without walking empty lists.
+        let candidates = self.nonempty & (u32::MAX << order);
+        if candidates == 0 {
+            return None;
+        }
+        let k = candidates.trailing_zeros() as usize;
         let pfn = self.heads[k];
         self.unlink(pfn, k);
         let mut k = k;

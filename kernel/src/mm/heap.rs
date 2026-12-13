@@ -691,8 +691,25 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
-/// Self-tests: gives this CPU's cached objects back to their slabs.
-#[cfg(feature = "selftest")]
+/// Release local cached objects and all empty slabs before denying a user page.
+/// No remote IPIs or allocations. Each class owns at most SPARE_SLABS spares.
+pub fn reclaim_spares() {
+    drain_this_cpu();
+    let t = kpage::tables();
+    for class in &SLABS {
+        let mut cl = class.lock();
+        while cl.spare != NIL {
+            let victim = cl.spare;
+            cl.spare = t.at(victim).next.load(Ordering::Relaxed);
+            cl.spares -= 1;
+            SLAB_PAGES.fetch_sub(1, Ordering::Relaxed);
+            SLABS_FREED.fetch_add(1, Ordering::Relaxed);
+            kpage::free(t.page(victim), Use::Slab);
+        }
+    }
+}
+
+/// Give this CPU's cached objects back to their slabs.
 pub fn drain_this_cpu() {
     let _irq = IrqGuard::new();
     let cache = &percpu::this().heap;

@@ -1,8 +1,23 @@
 <!doctype html><meta charset="utf-8"><title>svc — Inspect and control services</title>
 <h1>svc — Inspect and control services</h1>
-<h2>Syntax</h2><pre>svc [list | status [init|sshd|compositor|all] | log SERVICE | start|stop|restart|reload sshd]</pre>
+<h2>Syntax</h2><pre>svc list
+svc status NAME|init|sshd|compositor|all
+svc start|stop|restart NAME
+svc enable|disable NAME
+svc permit NAME read|write|threads|net on|off
+svc log [init|sshd|compositor]
+svc crash
+svc start|stop|restart|reload sshd</pre>
 <p>List services or request their current status. Managing sshd needs service control authority. Restarting it may interrupt remote access.</p>
-<h2>Try it</h2><pre>svc status sshd</pre>
+<h2>Managed jobs</h2>
+<p>Start and stop affect this session. Enable and disable change the next boot. Starting report starts health first. Stop report before stopping health. The report timer repeats every minute and clock every five minutes.</p>
+<p>Jobs start with no optional rights. See Allowed in status for the maximum grants. Write includes read. Removing read also removes write. Changes restart a running job. File access is confined to /data/.services/NAME. Only grant write if you want the job to save latest.</p>
+<h2>Try it</h2><pre>svc permit report write on
+svc start report
+svc status health
+cat /data/.services/report/latest
+monitor --services</pre>
+<p>Use svc log for recent transitions and svc crash for the last available user fault and frame addresses. The manual hang-test and retry-test jobs exercise the watchdog and restart limit. Neither can be enabled at boot.</p>
 <h2>See also</h2><p><a href="cmd-init.html">init</a> · <a href="cmd-sshd.html">sshd</a></p>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>
 <p>Use svc status all for process IDs and memory, svc log sshd for events or svc reload sshd to restart it with updated settings.</p>

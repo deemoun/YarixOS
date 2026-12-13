@@ -829,7 +829,10 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
         let mut regs = [0u64; 34];
         regs[..31].copy_from_slice(&tf.x);
         regs[31..].copy_from_slice(&[tf.sp_el0, tf.elr, tf.spsr]);
-        crate::crash::capture(caller_uid(), p.pid(), if is_abort { 11 } else { 4 }, &regs);
+        crate::crash::capture(caller_uid(), p.pid(), if is_abort { 11 } else { 4 }, &regs, |addr,buf| {
+            usercopy::check_range(addr,buf.len()).is_ok() && p.vm.translate(addr).is_some()
+                && usercopy::copy_from_user(buf,addr).is_ok()
+        });
     }
     p.kill(EXIT_FAULT);
     // The thread exits in `return_to_user_hook`, right after this returns.

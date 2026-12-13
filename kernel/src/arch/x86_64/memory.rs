@@ -10,6 +10,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 struct Frames {
+    heap: UnsafeCell<Heap>,
     locked: AtomicBool,
     buddy: UnsafeCell<Option<Buddy>>,
 }
@@ -17,6 +18,7 @@ struct Frames {
 unsafe impl Sync for Frames {}
 #[global_allocator]
 static FRAMES: Frames = Frames {
+    heap: UnsafeCell::new(Heap::new()),
     locked: AtomicBool::new(false),
     buddy: UnsafeCell::new(None),
 };
@@ -32,18 +34,142 @@ impl Frames {
         r
     }
 }
-// SAFETY: buddy frames are exclusively owned, aligned to their block size,
-// and deallocated using the identical order derived from the caller's layout.
+// Partial slabs have an intrusive list header in slot zero. One bitmap covers
+// all remaining slots. Full slabs leave the list and empty ones return to buddy.
+#[repr(C)]
+struct Slab {
+    prev: usize,
+    next: usize,
+    free: u64,
+}
+#[derive(Default)]
+struct Heap {
+    heads: [usize; 5],
+    info: yarixos_abi::MemInfo,
+}
+impl Heap {
+    const fn new() -> Self {
+        // SAFETY: Heap contains only integer counters and null list heads.
+        unsafe { core::mem::zeroed() }
+    }
+    fn mask(size: usize) -> u64 {
+        (u64::MAX >> (64 - 4096 / size)) & !1
+    }
+    fn unlink(&mut self, class: usize, slab: &Slab) {
+        // SAFETY: both neighbors belong to this class, exclusively under FRAMES.
+        unsafe {
+            if slab.prev == 0 {
+                self.heads[class] = slab.next;
+            } else {
+                (*(slab.prev as *mut Slab)).next = slab.next;
+            }
+            if slab.next != 0 {
+                (*(slab.next as *mut Slab)).prev = slab.prev;
+            }
+        }
+    }
+    fn link(&mut self, class: usize, addr: usize, slab: &mut Slab) {
+        slab.prev = 0;
+        slab.next = self.heads[class];
+        if slab.next != 0 {
+            // SAFETY: the old head is a distinct live partial slab under FRAMES.
+            unsafe { (*(slab.next as *mut Slab)).prev = addr };
+        }
+        self.heads[class] = addr;
+    }
+    fn take(&mut self, b: &mut Buddy, size: usize) -> Option<usize> {
+        let addr = if size > 1024 {
+            let p = b.alloc(order_for(size.div_ceil(4096)))?;
+            self.info.heap_footprint += size as u64;
+            p << 12
+        } else {
+            let class = size.trailing_zeros() as usize - 6;
+            let mut page = self.heads[class];
+            if page == 0 {
+                page = b.alloc(0)? << 12;
+                // SAFETY: fresh aligned identity-mapped page, slot zero reserved.
+                let slab = unsafe {
+                    let header = page as *mut Slab;
+                    header.write(Slab { prev: 0, next: 0, free: Self::mask(size) });
+                    &mut *header
+                };
+                self.link(class, page, slab);
+                self.info.slab_pages += 1;
+                self.info.slabs_made += 1;
+                self.info.heap_footprint += 4096;
+            }
+            // SAFETY: a nonempty partial list owns this page under FRAMES.
+            let slab = unsafe { &mut *(page as *mut Slab) };
+            let index = slab.free.trailing_zeros() as usize;
+            slab.free &= slab.free - 1;
+            if slab.free == 0 {
+                self.unlink(class, slab);
+            }
+            page + index * size
+        };
+        self.info.heap_in_use += size as u64;
+        Some(addr)
+    }
+    fn give(&mut self, b: &mut Buddy, addr: usize, size: usize) {
+        self.info.heap_in_use -= size as u64;
+        if size > 1024 {
+            self.info.heap_footprint -= size as u64;
+            b.free(addr >> 12, order_for(size.div_ceil(4096)));
+            return;
+        }
+        let class = size.trailing_zeros() as usize - 6;
+        let page = addr & !4095;
+        // SAFETY: matching allocation layout identifies a live slab, slot zero
+        // never overlaps any object handed to callers. FRAMES serializes writes.
+        let slab = unsafe { &mut *(page as *mut Slab) };
+        if slab.free == 0 {
+            self.link(class, page, slab);
+        }
+        slab.free |= 1 << ((addr - page) / size);
+        if slab.free == Self::mask(size) {
+            self.unlink(class, slab);
+            self.info.slab_pages -= 1;
+            self.info.slabs_freed += 1;
+            self.info.heap_footprint -= 4096;
+            b.free(page >> 12, 0);
+        }
+    }
+}
+fn class_size(l: Layout) -> usize {
+    let size = l.size().max(l.align()).max(64).next_power_of_two();
+    if size == 2048 { 4096 } else { size }
+}
+// SAFETY: each slot is aligned to its power-of-two size. The allocator lock
+// serializes buddy and slab access and the same layout identifies the class.
 unsafe impl GlobalAlloc for Frames {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let order = order_for(l.size().max(l.align()).div_ceil(4096));
-        self.access(|b| b.as_mut().and_then(|b| b.alloc(order)))
-            .map_or(core::ptr::null_mut(), |p| (p << 12) as _)
+        self.access(|b| {
+            // SAFETY: access holds the exclusive allocator lock.
+            let heap = unsafe { &mut *self.heap.get() };
+            b.as_mut()
+                .and_then(|b| heap.take(b, class_size(l)))
+                .map_or(core::ptr::null_mut(), |p| p as _)
+        })
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let order = order_for(l.size().max(l.align()).div_ceil(4096));
-        self.access(|b| b.as_mut().unwrap().free(p as usize >> 12, order))
+        self.access(|b| {
+            // SAFETY: access holds the exclusive allocator lock.
+            let heap = unsafe { &mut *self.heap.get() };
+            heap.give(b.as_mut().unwrap(), p as usize, class_size(l));
+        })
     }
+}
+pub fn memory_info() -> yarixos_abi::MemInfo {
+    FRAMES.access(|slot| {
+        let b = slot.as_ref().unwrap();
+        // SAFETY: heap accounting is copied under the exclusive allocator lock.
+        let mut info = unsafe { (*FRAMES.heap.get()).info };
+        info.free_ram = (b.free_count() * 4096) as u64;
+        info.total_ram = (b.managed_count() * 4096) as u64;
+        let hist = b.histogram();
+        info.free_blocks[..hist.len()].copy_from_slice(&hist);
+        info
+    })
 }
 pub fn init(info: &BootInfo) {
     let &(start, end) = info.ram.as_slice().first().unwrap();
@@ -80,7 +206,13 @@ impl Drop for FramePage {
         release(self.0);
     }
 }
-pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>);
+// Only immutable system-image native segments can join a shared text group.
+pub struct Text {
+    pub image: &'static [u8],
+    pub pages: alloc::vec::Vec<FramePage>,
+}
+pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>,
+    core::cell::Cell<u64>, pub core::cell::OnceCell<alloc::rc::Rc<Text>>);
 impl Root {
     /// Snapshot user leaves into a fresh root; supervisor identity mappings stay private to the kernel.
     pub fn fork(&self, image: usize) -> Result<Self,i64> {
@@ -106,16 +238,17 @@ impl Root {
         }
         Ok(root)
     }
-    pub fn private_bytes(&self) -> u64 { self.1.borrow().len() as u64 * 4096 }
+    pub fn private_bytes(&self) -> u64 { self.2.get() * 4096 }
     pub fn new() -> Self {
         {
             let page = pages(0);
-            Self(page, core::cell::RefCell::new(alloc::vec![FramePage(page)]))
+            Self(page, core::cell::RefCell::new(alloc::vec![FramePage(page)]), Default::default(), Default::default())
         }
     }
     pub fn map(&self, va: usize, pa: usize, flags: u64) {
         if flags & (USER | NO_ACCESS) != 0 {
             self.1.borrow_mut().push(FramePage(pa));
+            self.2.set(self.2.get() + 1);
         }
         self.map_borrowed(va, pa, flags);
     }
@@ -273,6 +406,7 @@ impl Root {
         let mut owned=self.1.borrow_mut();
         let idx=owned.iter().position(|f|f.0==pa).expect("private mmap backing");
         owned.swap_remove(idx);
+        self.2.set(self.2.get() - 1);
     }
     pub fn unmap_user(&self, va: usize) {
         let mut table = self.0;

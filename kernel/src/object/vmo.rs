@@ -172,9 +172,15 @@ fn commit_frame() -> KResult<PhysAddr> {
     // Under the reserve: a spare kernel arena (2 MiB kept while memory was plentiful) goes
     // back first, so applications are not refused while it sits idle.
     if frame::stats().free_pages < RESERVE_PAGES
-        && !(kpage::give_back_spares() && frame::stats().free_pages >= RESERVE_PAGES)
     {
-        return Err(Error::NO_MEMORY);
+        kpage::give_back_spares();
+        if frame::stats().free_pages < RESERVE_PAGES {
+            crate::mm::heap::reclaim_spares();
+            kpage::give_back_spares();
+            if frame::stats().free_pages < RESERVE_PAGES {
+                return Err(Error::NO_MEMORY);
+            }
+        }
     }
     let pa = frame::alloc_zeroed_frame().ok_or(Error::NO_MEMORY)?;
     COMMITTED.fetch_add(1, Ordering::Relaxed);

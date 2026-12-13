@@ -1162,6 +1162,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "svc"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

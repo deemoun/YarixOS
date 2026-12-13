@@ -20,6 +20,7 @@ enum Handler {
     Installer,
     Apk,
     Archive,
+    FocusWriter,
     Unavailable(Error),
 }
 
@@ -48,6 +49,7 @@ impl Decision {
             Handler::Dos => "DOSBox Pure",
             Handler::Installer => "Application Installer",
             Handler::Apk => "APK Inspector",
+            Handler::FocusWriter => "FocusWriter",
             Handler::Archive => "Archive Viewer",
             Handler::Unavailable(_) => "none",
         };
@@ -63,6 +65,7 @@ impl Decision {
     pub fn open(self) -> Result<Process> {
         let path = self.target.as_str();
         match self.handler {
+            Handler::FocusWriter => launch::open_with("com.yarixos.focuswriter", path),
             Handler::Archive => Command::new("/bin/archive").arg(path).spawn(),
             Handler::Web => Command::new("/bin/browser").arg(path).spawn(),
             Handler::Desktop(k) => k.open(path),
@@ -157,7 +160,17 @@ fn executable_entry(file: &fs::File, head: &[u8], size: u64) -> Result<bool> {
     Ok(false)
 }
 
-fn apk(file: &fs::File, size: u64) -> Result<bool> {
+fn writer_installed() -> bool {
+    fs::metadata("/Applications/FocusWriter.app/app.json").is_ok_and(|m| m.is_file())
+}
+
+enum ZipKind {
+    Apk,
+    Document(&'static str),
+    Archive,
+}
+
+fn zip_kind(file: &fs::File, size: u64, ext: &str, head: &[u8]) -> Result<ZipKind> {
     use yarixos_archive::zip;
     let mut tail = vec![0; size.min(zip::TAIL as u64) as usize];
     bytes_at(file, size - tail.len() as u64, &mut tail)?;
@@ -173,13 +186,26 @@ fn apk(file: &fs::File, size: u64) -> Result<bool> {
         .map_err(|_| Error::NO_MEMORY)?;
     directory.resize(d.size as usize, 0);
     bytes_at(file, d.offset, &mut directory)?;
+    let mut kind = ZipKind::Archive;
     for entry in zip::Entries::new(&directory, d.entries) {
         let e = entry.map_err(|_| Error::INVALID)?;
-        if e.name == b"AndroidManifest.xml" && !e.is_dir() && !e.is_special() {
-            return Ok(true);
+        if e.is_dir() || e.is_special() {
+            continue;
+        }
+        match e.name {
+            b"AndroidManifest.xml" => return Ok(ZipKind::Apk),
+            b"word/document.xml" if ext == "docx" => kind = ZipKind::Document("Word document"),
+            // Match FocusWriter's ODT reader. The first ZIP member must be
+            // the uncompressed text mimetype, including the name at byte 30.
+            b"content.xml" if ext == "odt"
+                && head.get(30..77) == Some(b"mimetypeapplication/vnd.oasis.opendocument.text") =>
+            {
+                kind = ZipKind::Document("OpenDocument text");
+            }
+            _ => {}
         }
     }
-    Ok(false)
+    Ok(kind)
 }
 
 pub fn recognize(input: &str) -> Result<Decision> {
@@ -329,19 +355,15 @@ pub fn recognize(input: &str) -> Result<Decision> {
                     "Player is unavailable in this image",
                 )
             }
+        } else if ext == "rtf" && head.starts_with(b"{\\rtf") && writer_installed() {
+            ("Rich text", Handler::FocusWriter, "RTF header")
         } else if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-            if apk(&file, meta.size)? {
-                (
-                    "Android APK",
-                    Handler::Apk,
-                    "ZIP contains AndroidManifest.xml",
-                )
-            } else {
-                (
-                    "ZIP archive",
-                    Handler::Archive,
-                    "ZIP central directory",
-                )
+            match zip_kind(&file, meta.size, &ext, head)? {
+                ZipKind::Apk => ("Android APK", Handler::Apk, "ZIP contains AndroidManifest.xml"),
+                ZipKind::Document(name) if writer_installed() => {
+                    (name, Handler::FocusWriter, "ZIP contains document XML")
+                }
+                _ => ("ZIP archive", Handler::Archive, "ZIP central directory"),
             }
         } else if head.starts_with(b"MZ") && head.len() >= 28 {
             let mut signature = [0; 4];
