@@ -96,7 +96,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                 volume.gui_admin(s)?;
                 return Ok(0);
             }
-            let out = volume.snapshot(&request, updater)?;
+            let package_snapshot = request == "auto" && proc::current().auth.load(core::sync::atomic::Ordering::Acquire)==5;
+            let out = volume.snapshot(&request, updater || package_snapshot)?;
             if out.len() > a[3] as usize { return Err(Error::BUFFER_TOO_SMALL); }
             if !out.is_empty() { copy_to_user(a[2] as usize, &out)?; }
             Ok(out.len() as u64)

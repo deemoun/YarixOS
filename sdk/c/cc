@@ -6,13 +6,14 @@ sdk=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 root=$(dirname "$(dirname "$sdk")")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-target=${YARIX_RUST_TARGET:-aarch64-unknown-none}
+. "$sdk/../target.sh"
+case "$target" in x86_64-*) triple=x86_64-none-elf;; *) triple=aarch64-none-elf;; esac
 build_dir=${YARIX_C_BUILD_DIR:-$root/target}
 case "$target" in x86_64-*) cpu_flags="-mcmodel=large -mno-red-zone"; image_flag="--image-base=0x400000000";; *) cpu_flags=; image_flag=;; esac
 (cd "$root" && cargo build --target-dir "$build_dir" --locked --release --target "$target" -p yarix-c ${YARIX_C_FEATURES:+--features "$YARIX_C_FEATURES"})
 lld=$(cd "$root" && rustc --print sysroot)/lib/rustlib/$(cd "$root" && rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
 compile() {
-    "${CLANG:-clang}" --target="${YARIX_C_TARGET:-aarch64-none-elf}" $cpu_flags -DUNIX -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector -Os -I"$sdk/include" -c "$1" -o "$2"
+    "${CLANG:-clang}" --target="${YARIX_C_TARGET:-$triple}" $cpu_flags -DUNIX -D__YARIXOS__ -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector -Os -I"$sdk/include" -c "$1" -o "$2"
 }
 case "$1" in
     *.cpp|*.cc|*.cxx)
@@ -22,8 +23,8 @@ case "$1" in
             if [ -n "${YARIX_CXX_SYSROOT:-}" ]; then
                 set -- "$@" "--sysroot=$YARIX_CXX_SYSROOT"
             fi
-            "${CXX_GUEST:-clang++}" --target="${YARIX_C_TARGET:-aarch64-none-elf}" \
-                $cpu_flags -std=c++17 -ffreestanding -fexceptions -ffunction-sections \
+            "${CXX_GUEST:-clang++}" --target="${YARIX_C_TARGET:-$triple}" \
+                $cpu_flags -std=c++17 -D__YARIXOS__ -ffreestanding -fexceptions -ffunction-sections \
                 -fdata-sections -fno-stack-protector -Os "$@" -idirafter "$sdk/include" \
                 -c "$src" -o "$tmp/program.o"
         }
@@ -34,5 +35,7 @@ esac
 output=$3
 shift 3
 for src in open stdio strings; do compile "$sdk/src/$src.c" "$tmp/$src.o"; done
-"$lld" -flavor gnu $image_flag -static --gc-sections -z max-page-size=4096 -z separate-loadable-segments -e _start \
+strip=
+if [ -n "${YARIX_ARCH:-}" ] && [ "${YARIX_DEBUG:-0}" = 0 ]; then strip=--strip-debug; fi
+"$lld" -flavor gnu $image_flag $strip -static --gc-sections -z max-page-size=4096 -z separate-loadable-segments -e _start \
     "$tmp"/*.o "$@" "$build_dir/$target/release/libyarix_c.a" -o "$output"

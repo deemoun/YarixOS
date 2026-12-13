@@ -20,7 +20,7 @@ fn flags_fail_closed() {
         ENABLE,
         ENABLE | 256 | 1,
         ENABLE | 256 | WRITE,
-        ENABLE | 256 | 64,
+        ENABLE | 256 | 64 | 1,
         ENABLE | 256 | 128,
     ] {
         assert!(!valid(b));
@@ -99,4 +99,36 @@ fn budgets() {
         assert_eq!(p.check(sys::VMO_CREATE, n), Err(err::NO_MEMORY));
     }
     assert_eq!(p.usage(), (p.bits(), 1048576, 2));
+}
+
+#[test]
+fn managed_policy() {
+    let flags = ENABLE | EXTENDED | DATA | (8 << 8) | (1 << 16);
+    let args = b"\x32\0/data/app\0argv";
+    let (p, rest) = Policy::decode(flags | THREADS, args).unwrap();
+    assert_eq!(rest, b"argv");
+    assert!(p.check(sys::THREAD_CREATE, 0).is_ok());
+    assert!(p.path("/data/app/a", fs::READ).is_ok());
+    for path in ["/data/apple", "/data/app/../b", "/data"] {
+        assert!(p.path(path, fs::READ).is_err());
+    }
+    assert!(!p.oversized(8 << 20));
+    assert!(p.oversized((8 << 20) + 1));
+    assert_eq!(p.account(30_000_000, 30_000_000), (false, 0));
+    assert_eq!(p.account(50_000_000, 20_000_000), (false, 50_000_000));
+    assert_eq!(p.account(110_000_000, 1), (false, 0));
+    assert!(p.account(2_000_000_000, 1_000_000_000).0);
+    let (workers, _) = Policy::decode(flags | 1 | THREADS, args).unwrap();
+    assert!(workers.linux_clone(0x3d0f00));
+    assert!(!workers.linux_clone(17));
+    assert!(!workers.linux_clone(0x4100 | 17));
+    assert!(!p.linux_clone(0x10f00 | 0x40000000));
+    let (linux, _) = Policy::decode(flags | 1, args).unwrap();
+    assert!(!linux.linux_clone(0x10f00));
+    assert!(linux.linux_open("/data/app/a", 0).is_ok());
+    assert!(linux.linux_open("/data/app/a", 1).is_err());
+    assert!(!linux.linux_call(59, false));
+    assert!(!linux.linux_call(221, true));
+    assert!(Policy::decode(flags, b"\x32\0/data/../etc\0").is_err());
+    assert!(Policy::decode(flags, b"\x32\x01short").is_err());
 }

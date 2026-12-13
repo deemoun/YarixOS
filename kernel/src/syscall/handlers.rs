@@ -387,10 +387,7 @@ fn read_u32s(addr: u64, n: usize) -> KResult<Vec<u32>> {
 
 fn process_spawn(args_ptr: u64) -> SysResult {
     let a: SpawnArgs = read_user(usize_arg(args_ptr))?;
-    let policy = a.flags & !yarixos_abi::SPAWN_LINUX;
-    if policy != 0 && !yarixos_abi::sandbox::valid(a.flags) {
-        return Err(Error::INVALID);
-    }
+
     let path_len = usize_arg(a.path_len);
     if path_len > limits::PATH_MAX {
         return Err(Error::NAME_TOO_LONG);
@@ -398,6 +395,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
     let path = copy_vec_from_user(usize_arg(a.path), path_len, limits::PATH_MAX)?;
     let path = core::str::from_utf8(&path).map_err(|_| Error::INVALID)?;
     let args = copy_vec_from_user(usize_arg(a.args), usize_arg(a.args_len), limits::ARGS_MAX)?;
+    let (policy,args) = crate::sandbox::Policy::decode(a.flags,&args).map_err(Error)?;
     let name = copy_vec_from_user(
         usize_arg(a.name),
         usize_arg(a.name_len),
@@ -416,7 +414,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
     let child = proc::spawn::launch(proc::spawn::Request {
         path,
         args: &args,
-        linux: a.flags == yarixos_abi::SPAWN_LINUX,
+        linux: a.flags & yarixos_abi::SPAWN_LINUX != 0,
         handles,
         name: Some(&name),
         parent: p.pid(),

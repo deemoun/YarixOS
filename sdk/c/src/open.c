@@ -119,11 +119,11 @@ fail:
     return NULL;
 }
 
-/* The native guest currently has one user and group. */
-uid_t getuid(void) { return 0; }
-uid_t geteuid(void) { return 0; }
-gid_t getgid(void) { return 0; }
-gid_t getegid(void) { return 0; }
+extern uid_t yarix_uid(void);
+uid_t getuid(void) { return yarix_uid(); }
+uid_t geteuid(void) { return yarix_uid(); }
+gid_t getgid(void) { return yarix_uid(); }
+gid_t getegid(void) { return yarix_uid(); }
 
 int gethostname(char *name, size_t capacity) {
     static const char hostname[] = "yarix";
@@ -135,3 +135,6 @@ int gethostname(char *name, size_t capacity) {
     memcpy(name, hostname, sizeof(hostname));
     return 0;
 }
+
+/* Ports with their own crash reporting may override this fallback. */
+__attribute__((weak, noreturn)) void abort(void) { exit(134); }

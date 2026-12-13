@@ -230,6 +230,85 @@ setuid executables and Linux xattr syscalls. Account and attribute records
 share a 32 KiB protected catalog. Account changes enable a filesystem
 feature that older kernels cannot mount. Back up the data volume first.
 
+### Portable applications
+
+See the [cross-compilation guide](docs/sdk.md#cross-compile-a-standalone-program)
+for native C, C++ and Rust programs, read-only shared libraries and
+signed Linux CLI packages. In the guest, run `linuxrun --compat` to check
+the bundled programs and `linuxrun --missing` for recent unsupported or
+denied Linux calls.
+
+### Managed applications and Software Center
+
+Open **Software Center** from the application menu or run `ypkg center`.
+The GUI and CLI use one per-user catalog and one launch policy. Try these
+commands in Terminal.
+
+```sh
+ypkg search
+ypkg install counter
+ypkg run counter
+ypkg install diagnostic
+ypkg info diagnostic
+ypkg run diagnostic threads-test
+ypkg permit diagnostic threads on
+ypkg run diagnostic threads-test
+ypkg history
+```
+
+The worker result changes from 0 to 42. Changes apply at next launch.
+The built-in catalog in `assets/etc/ypkg.conf` references existing
+executables in the system image. Installing one records its profile
+without duplicating the executable. Direct launches outside the manager
+retain their existing policies. No package daemon runs in the background.
+
+- A manifest sets the permission ceiling. Initially the app gets requested
+  GUI and private file access. Network and worker threads require opt-in.
+  Upgrades intersect existing grants with the new ceiling. Use
+  `ypkg scope NAME /data/projects` to substitute one existing directory,
+  or `ypkg scope NAME private` to switch back. Normal file permissions
+  still apply. The private directory is separate from other managed apps,
+  accessible to unrestricted programs running as the same user.
+- Managed native workers share the process policy and CPU budget. CPU
+  percentage uses 100 ms windows. The memory limit applies to allocation
+  charges and sampled resident memory (exit 153). Checks can overshoot
+  between samples. The BusyBox profile supports a subset of LinuxRun
+  with read-only files and runtime access, one thread and no network.
+- Installation validates dependencies before atomically replacing one
+  state file. `ypkg rollback` swaps the active and previous package sets.
+  UID 0 and 1000 also request an automatic volume snapshot before version
+  changes. Removal retains cached files and app data. The catalog holds
+  48 installed apps and the last 32 changes. After an interrupted write,
+  `ypkg unlock` clears a stale transaction lock.
+
+#### Signing and publishing native packages
+
+External packages are disabled until the image builder supplies a trust
+key. Keep the random 32-byte signing seed outside the repository. Export
+only the public key and rebuild the system image. To package a native ELF
+for the guest architecture, use the following host commands.
+
+```sh
+cargo run -p yarix-update --example pack -- "$SEED" --public-key assets/etc/ypkg.pub
+echo 'text-stats 1 read 32 50 30 counter@1' > manifest
+cargo run -p yarix-update --example ypkg -- "$SEED" manifest "$ELF" text-stats.ypkg
+echo text-stats > index
+```
+
+Fields are name, positive version, comma-separated permissions or `none`,
+MiB, CPU percent, CPU seconds (0 unlimited), and comma-separated minimum
+dependencies or `-`. Write includes read. Distribute `index` with up to
+32 names, one per line, alongside `NAME.ypkg` files. Use a separate
+directory for each architecture. In the guest run `ypkg update /data/repo`
+or supply an HTTPS base URL, then `ypkg install text-stats`. The index
+provides discovery only. Each package has an Ed25519 signature covering
+its manifest, architecture, size and SHA-256 payload digest. The manager
+verifies it again before launch and the kernel checks the loaded bytes.
+A repository can withhold new releases. There is no freshness guarantee.
+
+Run `python3 xtask/tests/ypkg.py aarch64` and repeat with `x86_64`
+using the release images and host filesystem tool.
+
 ### Native app sandbox
 
 Press **Ctrl+Alt+S** to choose Calculator, Counter or Lights Out. Use the
@@ -264,12 +343,11 @@ defaults. Native developers can pass a parsed policy to
 `process::Command::sandbox`. This clears inherited environment variables
 and sets the working directory to the root.
 
-- Native ARM64 and x86-64 use the same syscall allowlist. Sandbox launches
-  cannot combine Linux emulation with native policy flags. Processes run
-  single-threaded and cannot spawn children, control other tasks, change
+- Native ARM64 and x86-64 use the same syscall allowlist. Basic profiles
+  are single-threaded and native only. Confined apps cannot spawn children, control other tasks, change
   identity, register services or open local IPC endpoints. No extra
   service, container or virtual machine is started.
-- Fonts remain readable. Data access covers the entire data volume subject
+- Fonts remain readable. Basic profile data access covers the entire data volume subject
   to ordinary file permissions. Write access permits creating and writing
   files. Directory creation, rename and deletion remain disabled.
   Networking permits socket operations including listening. Desktop
@@ -285,12 +363,11 @@ and sets the working directory to the root.
   anonymous and file-backed VMO requests rounded up to pages. Closing
   handles and failed allocations do not refund the budget. Executable
   loading, initial stack, received objects and kernel buffers are outside
-  the charge. It limits allocations over the lifetime of the process,
-  not total resident memory.
+  the charge. Managed profiles also check resident memory.
 - Inspect `/proc/PID/status` from another process for `Sandbox` (zero
   means unrestricted), `SandboxBytes` and `SandboxDenied`. The low byte
   contains enable (2), compositor (4), sockets (8), data (16) and data
-  write (32). Bits 8–15 hold MiB and 16–31 hold CPU seconds.
+  write (32), extended policy (64) and workers (128). Bits 8–15 hold MiB and 16–31 hold CPU seconds.
   `sandbox status` queries the current process. `sandbox bench` times
   100,000 UID requests in each mode. The reported policy size excludes
   structure padding and runtime allocations. Repeat on target hardware

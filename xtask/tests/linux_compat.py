@@ -161,8 +161,11 @@ def run(arch, dn):
                 local = "05:45" if dn else "20:30"
                 check(bb + " date '+%H:%M %z'", local + " " + offset)
                 check(bb + " date -u '+%H:%M %z'", "00:00 +0000")
-            check(bb + " id -un", "\nroot\r\n")
-            check(bb + " id -gn", "\nroot\r\n")
+            # The default desktop user is UID/GID 1000 on both architectures.
+            check(bb + " id -u", "\n1000\r\n")
+            check(bb + " id -g", "\n1000\r\n")
+            check(bb + " id -un", "\nuser\r\n")
+            check(bb + " id -gn", "\nuser\r\n")
             check(bb + " cat /etc/nsswitch.conf", "passwd: files")
             check(bb + " sh -c 'printf hello | wc -c'", "\n5\r\n")
             check(bb + " sh -c 'printf hel > /data/redirect; printf lo >> /data/redirect; wc -c < /data/redirect'", "\n5\r\n")

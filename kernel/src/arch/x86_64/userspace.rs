@@ -35,7 +35,7 @@ pub(super) enum Object {
     Console,
     File(crate::image::Node, Rc<core::cell::Cell<usize>>),
     Channel(Endpoint),
-    Memory(Rc<Vec<memory::FramePage>>, bool),
+    Memory(Rc<Vec<memory::FramePage>>, u32),
     Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>),
 }
 pub(super) struct ProcessState {
@@ -52,7 +52,7 @@ pub(super) struct ProcessState {
     display_client: bool,
     terminal: bool,
     handles: Vec<Option<Object>>,
-    mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize)>,
+    pub(super) mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize)>,
     main: Option<alloc::sync::Weak<Thread>>,
     workers: Vec<alloc::sync::Weak<Thread>>,
     exit: Rc<Cell<Option<i64>>>,
@@ -828,7 +828,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 }
                 pages.push(frame);
             }
-            p.add(Object::Memory(Rc::new(pages), false))?
+            p.add(Object::Memory(Rc::new(pages), rights::EXECUTE))?
         }
         sys::DISPLAY_BRIGHTNESS | sys::DISPLAY_INFO | sys::DISPLAY_FRAMEBUFFER | sys::DISPLAY_PRESENT | sys::DISPLAY_SET_MODE => {
             let Object::Display(frames, seq) = p.get(a)?.clone() else {
@@ -861,7 +861,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     if b != 0 {
                         return Err(err::UNSUPPORTED);
                     }
-                    p.add(Object::Memory(frames.borrow().clone(), true))?
+                    p.add(Object::Memory(frames.borrow().clone(), rights::WRITE))?
                 }
                 _ => {
                     if c > abi::display::RECTS_MAX {
@@ -956,7 +956,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 crate::disk::snapshot(&alloc::format!("accounts {s}"), false)?;
                 return Ok(Some(0));
             }
-            let out = crate::disk::snapshot(request, p.module_updater)?;
+            let out = crate::disk::snapshot(request, p.module_updater || (request=="auto" && p.auth==5))?;
             if out.len() > d { return Err(err::BUFFER_TOO_SMALL); }
             if !out.is_empty() { root.copy_out(c, &out)?; }
             out.len() as i64
@@ -1011,13 +1011,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     }
                     ch.rights = b as u32;
                 }
-            } else if let Object::Memory(_, write) = &mut obj {
+            } else if let Object::Memory(_, extra) = &mut obj {
                 if b != rights::SAME as usize {
                     let base = rights::BASIC | rights::READ | rights::MAP;
                     if b != base as usize {
                         return Err(err::UNSUPPORTED);
                     }
-                    *write = false;
+                    *extra = 0;
                 }
             } else if b != rights::SAME as usize {
                 return Err(err::UNSUPPORTED);
@@ -1062,12 +1062,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     Object::Input => (obj::INPUT_QUEUE, rights::BASIC | rights::READ),
                     Object::Console => (obj::CONSOLE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Child(..) => (obj::PROCESS, rights::BASIC | rights::MANAGE),
-                    Object::Memory(_, w) => (
+                    Object::Memory(_, extra) => (
                         obj::VMO,
                         rights::BASIC
                             | rights::MAP
                             | rights::READ
-                            | if *w { rights::WRITE } else { 0 },
+                            | *extra,
                     ),
                     Object::Display(..) => (
                         obj::DISPLAY,
@@ -1157,11 +1157,11 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         .map(|_| memory::FramePage(memory::pages(0)))
                         .collect(),
                 ),
-                true,
+                rights::WRITE,
             ))?
         }
         sys::VM_MAP => {
-            let Object::Memory(frames, writable) = p.get(a)?.clone() else {
+            let Object::Memory(frames, extra) = p.get(a)?.clone() else {
                 return Err(err::WRONG_TYPE);
             };
             if !b.is_multiple_of(4096)
@@ -1169,7 +1169,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 || c > MAX_HEAP
                 || b.checked_add(c).is_none_or(|end| end > frames.len() * 4096)
                 || (d != abi::vm::READ as usize
-                    && !(writable && d == (abi::vm::READ | abi::vm::WRITE) as usize))
+                    && !(extra == rights::WRITE && d == (abi::vm::READ | abi::vm::WRITE) as usize)
+                    && !(extra == rights::EXECUTE && d == (abi::vm::READ | abi::vm::EXEC) as usize))
                 || f.r8 != 0
             {
                 return Err(err::UNSUPPORTED);
@@ -1190,7 +1191,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 root.map_borrowed(
                     start + off,
                     frames[(b + off) / 4096].0,
-                    USER | NX
+                    USER | if d & abi::vm::EXEC as usize == 0 { NX } else { 0 }
                         | if d & abi::vm::WRITE as usize != 0 {
                             WRITE
                         } else {
@@ -1690,14 +1691,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::PROCESS_SPAWN => {
             let req: abi::SpawnArgs = get(root, a)?;
-            let linux = req.flags == abi::SPAWN_LINUX;
+            let linux = req.flags & abi::SPAWN_LINUX != 0;
             if req.args_len as usize > abi::limits::ARGS_MAX
                 || req.handle_count > 16
-                || (req.flags != 0 && !linux && !abi::sandbox::valid(req.flags))
+
                 || req.cpu != abi::CPU_ANY
             {
                 return Err(err::INVALID);
             }
+            let packed_args = bytes(req.args as _, req.args_len as _, abi::limits::ARGS_MAX)?;
+            let (policy,args) = crate::sandbox::Policy::decode(req.flags,&packed_args)?;
             let path = bytes(req.path as _, req.path_len as _, 4096)?;
             let stored;
             let data = if let Some(local) = crate::disk::path(&path)? {
@@ -1738,6 +1741,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             });
             // Validate mutable native binaries before the bootstrap loader maps them.
             let data = module.as_deref().unwrap_or(data);
+            let data = if policy.digest().is_some() && data.starts_with(yarix_update::ypkg::MAGIC) {
+                data.get(yarix_update::ypkg::HEADER..).ok_or(err::BAD_ELF)?
+            } else {data};
             if !linux {
                 let candidate = data;
                 let parsed = elf::parse(
@@ -1764,7 +1770,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 crate::bootlog::append(alloc::format!("linuxrun launch {:?} parent={}\n", core::str::from_utf8(&path).unwrap_or("?"), s.current.pid).as_bytes());
             }
 
-            let args = bytes(req.args as _, req.args_len as _, abi::limits::ARGS_MAX)?;
+            if let Some(hash)=policy.digest() {
+                use yarixos_crypto::hash::{Hash,Sha256};
+                if Sha256::digest(data)!=hash {return Err(err::ACCESS)}
+            }
             let mut moved = Vec::new();
             let mut ids = Vec::new();
             for i in 0..req.handle_count as usize {
@@ -1790,6 +1799,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let id = s.next_pid;
             let child = if linux {
                 let env = b"MALLOC_ARENA_MAX=1\0DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0PATH=/linux/bin\0SHELL=/linux/bin/sh\0TERM=xterm-256color\0HOME=/data/home";
+                let restricted_env = policy.linux_env();
+                let env = restricted_env.as_ref().map_or(env.as_slice(), |v| v.as_bytes());
                 linux::prepare(root, data)?.thread(s.image, id, &args, moved, env)?
             } else {
                 thread(s.image, id, Some(data), &args, moved)
@@ -1797,10 +1808,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             // SAFETY: child is newly initialized and has never run.
             let status = unsafe {
                 let state = &mut *child.process.get();
-                let confined = !linux && req.flags != 0;
-                if confined {
-                    state.sandbox.flags.store(req.flags,Ordering::Relaxed);
-                }
+                let confined = policy.bits()!=0;
+                state.sandbox=policy;
                 state.parent = (current.pid - 5) as u64;
                 state.nice = p.nice;
                 state.nofile = p.nofile;
@@ -1812,6 +1821,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         b"/bin/passwd" => 2,
                         b"/bin/sudo" => 3,
                         b"/bin/compositor" => 4,
+                        b"/bin/ypkg" => 5,
                         _ => 0,
                     };
                 }
@@ -1822,6 +1832,11 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     state.lx.image_name = Rc::from(core::str::from_utf8(path.rsplit(|&b| b == b'/').next().unwrap_or(&path)).unwrap_or("?"));
                     state.lx.cwd = cwd;
                     (*child.context.get()).rdi = 0;
+                    if let Ok(Object::Channel(ctl)) = state.get(4)
+                        && ctl.rights & rights::READ != 0
+                    {
+                        state.lx.resize = Some(Rc::new((ctl.clone(), Cell::new([28,0,80,0,0,0,0,0]))));
+                    }
                     state.handles.truncate(3);
                     for i in 0..2 {
                         if let Ok(obj @ (Object::Channel(Endpoint { terminal: true, .. }) | Object::Console)) = state.get(i + 1) {

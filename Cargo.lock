@@ -1623,6 +1623,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ypkg"
+version = "0.2.0"
+dependencies = [
+ "yarix-sdk",
+ "yarix-update",
+ "yarixos-crypto",
+ "yarixos-http",
+ "yarixos-rt",
+]
+
+[[package]]
 name = "ys"
 version = "0.2.0"
 dependencies = [

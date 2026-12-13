@@ -1,0 +1,3 @@
+busybox	/linux/bin/busybox	CLI via linuxrun or ypkg, managed mode limits applets
+sh	/linux/bin/sh	Interactive Linux shell, requires unrestricted fork and exec
+python3	/linux/bin/python3	CPython CLI, bundled standard library and built-in extensions

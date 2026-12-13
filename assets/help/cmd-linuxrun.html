@@ -1,6 +1,9 @@
 <!doctype html><meta charset="utf-8"><title>linuxrun — Run a compatible Linux executable</title>
 <h1>linuxrun — Run a compatible Linux executable</h1>
-<h2>Syntax</h2><pre>linuxrun [--window] ELF [ARG...]</pre>
+<h2>Syntax</h2><pre>linuxrun [--window] ELF [ARG...]
+linuxrun --compat
+linuxrun --missing</pre>
+<p>--compat checks known programs against this image. --missing filters the recent boot log for unsupported or denied Linux calls. Some programs probe optional features and recover from these errors. Use ypkg run for managed Linux CLI packages.</p>
 <p>Supply a Linux ELF built for the running CPU. The guest compatibility layer implements a subset of Linux system calls. Use --window for a graphical launch. The bundled Linux shell searches /linux/bin and installed application command directories.</p>
 <h2>Try it</h2><pre>linuxrun /linux/bin/sh -c &quot;echo hello&quot;</pre>
 <h2>See also</h2><p><a href="cmd-appctl.html">appctl</a> · <a href="cmd-sh.html">sh</a></p>

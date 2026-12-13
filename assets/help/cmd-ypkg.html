@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>ypkg</title>
+<h1>ypkg — Install and launch applications with sandbox permissions</h1>
+<h2>Syntax</h2><pre>ypkg search [TEXT]
+ypkg list
+ypkg info NAME
+ypkg install NAME|PATH|HTTPS_URL
+ypkg update [DIRECTORY|HTTPS_BASE]
+ypkg upgrade [NAME]
+ypkg verify [NAME|PATH]
+ypkg run NAME [ARG...]
+ypkg permit NAME net|gui|read|write|threads on|off
+ypkg scope NAME private|DIRECTORY
+ypkg remove NAME
+ypkg rollback
+ypkg history
+ypkg center
+ypkg unlock</pre>
+<p>Use unlock for a stale transaction lock after an interruption. Permission changes take effect on the next managed launch. A selected directory replaces private storage for that launch. The system catalog references preinstalled programs. Direct launches retain their existing policy.</p>
+<p>External packages require an Ed25519 public key in /etc/ypkg.pub. Use absolute paths. Package permissions apply to ypkg launches. Network and worker threads default to off. Scope defaults to a private directory. Write implies read. Rollback exchanges the two most recent installation states. Removal retains data and cached packages.</p>
+<p>Linux CLI packages support read-only directory access. To allow a declared worker thread permission use ypkg permit NAME threads on. Fork and exec remain blocked.</p>
+<h2>Try it</h2><pre>ypkg install counter
+ypkg info counter
+ypkg run counter</pre>

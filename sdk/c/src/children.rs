@@ -31,6 +31,24 @@ pub(super) fn init_environ() -> (Vec<Vec<u8>>, Vec<*mut c_char>) {
 
 #[unsafe(no_mangle)]
 extern "C" fn pipe(ends: *mut i32) -> i32 {
+    pair(ends, 0, false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pipe2(ends: *mut i32, flags: i32) -> i32 {
+    pair(ends, flags, false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn socketpair(domain: i32, kind: i32, protocol: i32, ends: *mut i32) -> i32 {
+    if domain != 1 || kind & 15 != 1 || protocol != 0 {
+        return finish(Err(95)) as i32;
+    }
+    pair(ends, kind & !15, true)
+}
+
+fn pair(ends: *mut i32, flags: i32, duplex: bool) -> i32 {
+    if flags & !(2048 | 0x80000) != 0 { return finish(Err(22)) as i32; }
     finish((|| {
         if ends.is_null() {
             return Err(14);
@@ -44,20 +62,30 @@ extern "C" fn pipe(ends: *mut i32) -> i32 {
         let a = free.next().ok_or(24)?;
         let b = free.next().ok_or(24)?;
         let (r, w) = Channel::create().map_err(errno)?;
-        let r = Slot::new(description(
-            r.as_handle()
-                .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::READ)
-                .map_err(errno)?,
-            true,
-            false,
-        )?);
-        let w = Slot::new(description(
-            w.as_handle()
-                .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::WRITE)
-                .map_err(errno)?,
-            false,
-            true,
-        )?);
+        let (mut r, mut w) = if duplex {
+            (Slot::new(description(r.into_handle(), true, true)?),
+             Slot::new(description(w.into_handle(), true, true)?))
+        } else {
+            let r = Slot::new(description(
+                r.as_handle()
+                    .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::READ)
+                    .map_err(errno)?,
+                true,
+                false,
+            )?);
+            let w = Slot::new(description(
+                w.as_handle()
+                    .duplicate(yarixos_abi::rights::BASIC | yarixos_abi::rights::WRITE)
+                    .map_err(errno)?,
+                false,
+                true,
+            )?);
+            (r, w)
+        };
+        for slot in [&mut r, &mut w] {
+            slot.cloexec = flags & 0x80000 != 0;
+            slot.file.status.fetch_or(flags & 2048, Ordering::Relaxed);
+        }
         t[a] = Some(r);
         t[b] = Some(w);
         // SAFETY: pipe takes a writable array of two ints.
@@ -384,8 +412,12 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
                 if let Some(code) = child.try_wait().map_err(errno)? {
                     let (id, _) = children.swap_remove(i);
                     if !status.is_null() {
+                        let encoded = match code {
+                            -15 | -9 | -2 | -1 => -code as i32,
+                            _ => ((code as i32) & 255) << 8,
+                        };
                         // SAFETY: optional writable int supplied by caller.
-                        unsafe { status.write(((code as i32) & 255) << 8) };
+                        unsafe { status.write(encoded) };
                     }
                     return Ok(id as i64);
                 }

@@ -93,6 +93,18 @@ fn run() -> Option<i32> {
                 ["profiles"] => {
                     let _ = write!(io.out, "{}", sandbox::MANIFEST);
                 }
+                ["threads-test"] if info(0) & EXTENDED as i64 != 0 => {
+                    let worker = yarixos_rt::thread::spawn(|| 42u32).and_then(|t| t.join());
+                    let _ = writeln!(io.out, "worker={}", worker.unwrap_or(0));
+                }
+                ["storage-test"] if info(0) & EXTENDED as i64 != 0 => {
+                    let dir = yarixos_rt::env::var("YARIX_APP_DIR")?;
+                    let file = alloc::format!("{dir}/probe");
+                    let write = fs::write(&file, b"private-ok").is_ok();
+                    let read = fs::read(&file).is_ok();
+                    let outside = fs::read("/data/outside-test").is_ok();
+                    let _ = writeln!(io.out, "write={write} read={read} outside={outside}");
+                }
                 ["status"] => {
                     let _ = writeln!(
                         io.out,

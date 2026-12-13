@@ -907,7 +907,11 @@ impl Monitor {
                 used.clear();
                 fmt::bytes(&mut used,n);
             }
-            format!("/data {access}   Net {}   GUI {}\nCPU {cpu}   Denied {}\nAllocated {used} / {} MiB",
+            let path = field("SandboxScope:").filter(|s| !s.is_empty()).unwrap_or("/data");
+            let path = path.chars().take(34).collect::<String>();
+            let rate = field("SandboxCPU:").unwrap_or("100");
+            let workers = toggle(THREADS);
+            format!("{path} {access}   Net {}   GUI {}\nCPU {rate}% {cpu}   Threads {workers}   Denied {}\nAllocated {used} / {} MiB",
                 toggle(NETWORK), toggle(GUI), field("SandboxDenied:").unwrap_or("?"), (bits>>8)&255)
         };
         ui.set_text(self.policy, &summary);

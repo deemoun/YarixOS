@@ -32,6 +32,7 @@ cp /shared/ls /data/ls
 cp /shared/pathtest /data/pathtest
 cp /shared/processes /data/processes
 cd /data
+chmod 755 copy fdtest ls pathtest processes
 ./ls /shared > /data/shared-list
 cp /data/shared-list /shared/shared-list
 ./ls /data > /shared/data-list
@@ -49,9 +50,11 @@ echo $? > /shared/existing-status
 ./processes
 echo $? > /shared/process-status
 cp /shared/tty-probe /data/tty-probe
+chmod 755 /data/tty-probe
 /data/tty-probe
 echo $? > /shared/tty-status
 cp /shared/stdio-test /data/test-stdio
+chmod 755 /data/test-stdio
 /data/test-stdio > /shared/stdio-output
 echo $? > /shared/stdio-status
 /bin/xxd -l 64 /shared/input.bin > /shared/header.hex

@@ -24,6 +24,17 @@ pub fn dispatch(tf: &mut TrapFrame) {
     let (number, a) = tf.syscall();
     let process = crate::proc::current();
     if let Some(state) = &process.linux {
+        if number == 435 && process.sandbox.bits() != 0 {
+            // glibc retries with clone on ENOSYS.
+            tf.set_result((-38i64) as u64);
+            return;
+        }
+        if !process.sandbox.linux_call(number,true)
+            || (number == 220 && !process.sandbox.linux_clone(a[0])) {
+            crate::bootlog::linux_call(process.pid(), &state.image_name.lock(), number, a[0], None, -13);
+            tf.set_result((-13i64) as u64);
+            return;
+        }
         let path = match number {
             34 | 35 | 38 | 48 | 439 | 53 | 56 | 78 | 79 | 276 | 291 => linux::path(a[0], a[1]).ok(),
             49 | 221 => linux::path(-100i64 as u64, a[0]).ok(),

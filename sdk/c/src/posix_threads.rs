@@ -172,11 +172,6 @@ extern "C" fn getpagesize() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn abort() -> ! {
-    yarixos_rt::process::exit(134)
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn sysconf(name: i32) -> i64 {
     match name {
         30 => i64::from(getpagesize()),

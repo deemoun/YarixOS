@@ -480,8 +480,26 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
         }
         98 => match a[1] & 127 {
             1 => super::handlers::call(sys::FUTEX_WAKE, &[a[0], a[2], 0, 0, 0, 0]),
-            0 | 9 if a[3] == 0 => {
-                super::handlers::call(sys::FUTEX_WAIT, &[a[0], a[2], u64::MAX, 0, 0, 0])
+            op @ (0 | 9) => {
+                if op == 9 && a[5] as u32 != u32::MAX { return Err(Error::UNSUPPORTED); }
+                if op == 0 && a[1] & 256 != 0 { return Err(Error::UNSUPPORTED); }
+                let mut deadline = u64::MAX;
+                if a[3] != 0 {
+                    let mut buf = [0; 16];
+                    copy_from_user(&mut buf, a[3] as usize)?;
+                    let seconds = i64::from_ne_bytes(buf[..8].try_into().unwrap());
+                    let nanos = u64::from_ne_bytes(buf[8..].try_into().unwrap());
+                    if seconds < 0 || nanos >= 1_000_000_000 { return Err(Error::INVALID); }
+                    let time = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos);
+                    let now = crate::time::now_ns();
+                    deadline = if op == 0 { now.saturating_add(time) }
+                        else if a[1] & 256 == 0 { time }
+                        else {
+                            let wall = crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?;
+                            now.saturating_add(time.saturating_sub(wall))
+                        };
+                }
+                super::handlers::call(sys::FUTEX_WAIT, &[a[0], a[2], deadline, 0, 0, 0])
             }
             _ => Err(Error::UNSUPPORTED),
         },
@@ -924,9 +942,43 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             if a[1] != 0 { copy_to_user(a[1] as usize, &[0; 8])?; }
             Ok(0)
         }
+        123 => {
+            let tid = proc::current_thread().ok_or(Error::BAD_STATE)?.tid();
+            if ![0, tid, p.pid()].contains(&a[0]) { return Ok((-3i64) as u64); }
+            if a[1] < 8 || a[1] % 8 != 0 { return Err(Error::INVALID); }
+            let mut mask = 0u64;
+            for cpu in crate::percpu::online_cpus() {
+                mask |= 1u64.checked_shl(cpu.id() as u32).ok_or(Error::INVALID)?;
+            }
+            copy_to_user(a[2] as usize, &mask.to_ne_bytes())?;
+            Ok(8)
+        }
+        124 => {
+            crate::sched::yield_now();
+            Ok(0)
+        }
+        168 => {
+            let cpu = crate::percpu::id() as u32;
+            if a[0] != 0 { copy_to_user(a[0] as usize, &cpu.to_ne_bytes())?; }
+            if a[1] != 0 { copy_to_user(a[1] as usize, &0u32.to_ne_bytes())?; }
+            Ok(0)
+        }
+        114 => {
+            if !matches!(a[0], 0 | 1 | 4..=7) { return Err(Error::INVALID); }
+            let ns = if matches!(a[0], 0 | 5) { 1_000_000_000u64 } else {
+                1_000_000_000u64.div_ceil(crate::time::frequency())
+            };
+            if a[1] != 0 {
+                let mut buf = [0;16];
+                buf[..8].copy_from_slice(&(ns / 1_000_000_000).to_ne_bytes());
+                buf[8..].copy_from_slice(&(ns % 1_000_000_000).to_ne_bytes());
+                copy_to_user(a[1] as usize,&buf)?;
+            }
+            Ok(0)
+        }
         113 => {
             let ns = match a[0] {
-                0 => crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?,
+                0 | 5 => crate::drivers::rtc::wall_ns().ok_or(Error::UNSUPPORTED)?,
                 1 | 4 | 6 | 7 => crate::time::Instant::now().as_nanos(),
                 _ => return Err(Error::INVALID),
             };
@@ -1024,6 +1076,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
         }
         56 => {
             let path = path(a[0], a[1])?;
+            proc::current().sandbox.linux_open(&path,a[2]).map_err(Error)?;
             use yarixos_abi::fs as vf;
             let mut flags = match a[2] & 3 {
                 0 => vf::READ,
@@ -1202,6 +1255,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             let empty_fd = n != 80 && flags & 0x1000 != 0 && (a[1] == 0 || first[0] == 0);
             let stat = if n != 80 && !empty_fd {
                 let name = path(a[0], a[1])?;
+                p.sandbox.linux_open(&name,0).map_err(Error)?;
                 if name == "/dev/tty" {
                     crate::linux_statx::tty_stat()
                 } else if let Some(file) = proc_snapshot(&name) {
@@ -1214,7 +1268,9 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     stat
                 }
             } else if empty_fd && a[0] as i32 == -100 {
-                fs::ops::stat(&state.cwd.lock())?
+                let cwd = state.cwd.lock();
+                p.sandbox.linux_open(&cwd,0).map_err(Error)?;
+                fs::ops::stat(&cwd)?
             } else {
                 let h = handle(a[0])?;
                 let e = p.handle(h)?;

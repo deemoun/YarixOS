@@ -1885,9 +1885,12 @@ pub mod sandbox {
     pub const NETWORK: u32 = 8;
     pub const DATA: u32 = 16;
     pub const WRITE: u32 = 32;
+    pub const EXTENDED: u32 = 64;
+    pub const THREADS: u32 = 128;
     pub const CPU_EXIT: i64 = 152;
+    pub const MEMORY_EXIT: i64 = 153;
     pub const fn valid(flags: u32) -> bool {
-        flags & 0xc3 == ENABLE && flags & 0xff00 != 0
+        flags & 3 == ENABLE && (flags & THREADS == 0 || flags & EXTENDED != 0) && flags & 0xff00 != 0
             && (flags & WRITE == 0 || flags & DATA != 0)
     }
 }

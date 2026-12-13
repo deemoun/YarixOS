@@ -216,6 +216,11 @@ extern "C" fn fsync(fd: i32) -> i32 {
 extern "C" fn fdatasync(fd: i32) -> i32 { fsync(fd) }
 
 #[unsafe(no_mangle)]
+extern "C" fn yarix_uid() -> u32 {
+    yarixos_rt::fs::raw::identity(yarixos_abi::identity::UID, 0, 0).unwrap_or(u64::MAX) as u32
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn getpid() -> i32 { yarixos_rt::process::pid() as i32 }
 
 #[unsafe(no_mangle)]
@@ -244,3 +249,20 @@ extern "C" fn pathconf(p: *const c_char, name: i32) -> i64 {
         Ok(fs::NAME_MAX as i64)
     })())
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn kill(pid: i32, signal: i32) -> i32 {
+    if pid <= 0 || !matches!(signal, 0 | 1 | 2 | 9 | 15) {
+        return finish(Err(22)) as i32;
+    }
+    if pid == getpid() {
+        if signal == 0 { return 0; }
+        yarixos_rt::process::exit(-(signal as i64));
+    }
+    finish(fs::raw::identity(yarixos_abi::identity::SIGNAL, pid as u64, signal as u64)
+        .map(|_| 0)
+        .map_err(|e| if e == yarixos_rt::Error::NOT_FOUND { 3 } else { errno(e) })) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn raise(signal: i32) -> i32 { kill(getpid(), signal) }

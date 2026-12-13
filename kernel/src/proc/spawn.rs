@@ -35,15 +35,16 @@ pub struct Request<'a> {
 }
 
 pub fn spawn(req: Request) -> KResult<Arc<Process>> {
-    launch(req, 0)
+    launch(req, Default::default())
 }
 
-pub(crate) fn launch(req: Request, flags: u32) -> KResult<Arc<Process>> {
+pub(crate) fn launch(req: Request, policy: crate::sandbox::Policy) -> KResult<Arc<Process>> {
     let cpu = req.cpu;
-    let (process, pc, sp, arg) = prepare(req, None)?;
+    let flags = policy.bits();
+    let (process, pc, sp, arg) = prepare_policy(req, None, policy)?;
     if flags != 0 {
         use core::sync::atomic::Ordering::Relaxed;
-        process.sandbox.flags.store(flags, Relaxed);
+
         process.auth.store(0, Relaxed);
         process.session_diagnostics.store(false, Relaxed);
         process.module_updater.store(false, Relaxed);
@@ -53,6 +54,10 @@ pub(crate) fn launch(req: Request, flags: u32) -> KResult<Arc<Process>> {
 }
 
 pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>,u64,u64,u64)> {
+    prepare_policy(req,env,Default::default())
+}
+
+fn prepare_policy(req:Request,env:Option<&[u8]>,policy:crate::sandbox::Policy)->KResult<(Arc<Process>,u64,u64,u64)> {
     if req.args.len() > limits::ARGS_MAX || req.handles.len() > limits::SPAWN_HANDLES_MAX {
         return Err(Error::INVALID);
     }
@@ -80,10 +85,35 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
             (file.read_at(0, &mut buf).ok()? == len).then_some(buf)
         })
     };
+    let module = if let Some(hash) = policy.digest() {
+        use yarixos_crypto::hash::{Hash,Sha256};
+        let data = if let Some(m)=module {m} else {
+            node.check(4)?;
+            let len = node.size() as usize;
+            if len>yarix_update::MAX_PAYLOAD+yarix_update::ypkg::HEADER {return Err(Error::TOO_BIG)}
+            let mut v = Vec::new();
+            v.try_reserve_exact(len).map_err(|_|Error::NO_MEMORY)?;
+            v.resize(len,0);
+            let mut off=0;
+            while off<len {
+                let n=node.read_at(off as u64,&mut v[off..])?;
+                if n==0{return Err(Error::BAD_ELF)}
+                off+=n;
+            }
+            v
+        };
+        let mut data=data;
+        if data.starts_with(yarix_update::ypkg::MAGIC) {
+            if data.len()<=yarix_update::ypkg::HEADER{return Err(Error::BAD_ELF)}
+            data.drain(..yarix_update::ypkg::HEADER);
+        }
+        if Sha256::digest(&data)!=hash{return Err(Error::ACCESS)}
+        Some(data)
+    } else {module};
     let size = module.as_ref().map_or(node.size() as usize, Vec::len);
     let default_name = req.path.rsplit('/').next().unwrap_or(req.path).as_bytes();
     let name = req.name.filter(|n| !n.is_empty()).unwrap_or(default_name);
-    let p = Process::new_with_abi(name,req.parent,req.linux)?;
+    let p = Process::new_confined(name,req.parent,req.linux,policy)?;
 
     p.session_diagnostics.store(node.zero_copy() && matches!(req.path,"/bin/init"|"/bin/compositor"),core::sync::atomic::Ordering::Release);
     if node.zero_copy() && !req.linux && module.is_none() {
@@ -93,6 +123,7 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
                 "/bin/passwd" => 2,
                 "/bin/sudo" => 3,
                 "/bin/compositor" => 4,
+                "/bin/ypkg" => 5,
                 _ => 0,
             },
             core::sync::atomic::Ordering::Release,
@@ -214,7 +245,8 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
     };
 
     if req.linux {
-        let environment = env.unwrap_or(b"DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0SHELL=/linux/bin/sh\0PATH=/linux/bin\0");
+        let restricted_env = p.sandbox.linux_env();
+        let environment = restricted_env.as_ref().map(|v| v.as_bytes()).or(env).unwrap_or(b"DBUS_SESSION_BUS_ADDRESS=unix:abstract=yarix-session\0LD_PRELOAD=/linux/lib/libyarix-desktop.so\0LD_LIBRARY_PATH=/linux/lib\0TERM=xterm-256color\0HOME=/data/home\0SHELL=/linux/bin/sh\0PATH=/linux/bin\0");
         let env_off = stack_size - environment.len();
         stack.write(env_off,environment)?;
         let strings = env_off - args.len() - 1;

@@ -105,6 +105,7 @@ pub struct Command<'a> {
     cpu: u32,
     linux: bool,
     policy: u32,
+    restriction: Option<alloc::vec::Vec<u8>>,
     env: crate::env::Changes,
     /// The error stream ([`Command::stderr`]), moved in after the other handles.
     stderr: Option<Handle>,
@@ -127,6 +128,7 @@ impl<'a> Command<'a> {
             cpu: CPU_ANY,
             linux: false,
             policy: 0,
+            restriction: None,
             env: crate::env::Changes::default(),
             stderr: None,
             declarations: Vec::new(),
@@ -137,6 +139,19 @@ impl<'a> Command<'a> {
     pub fn sandbox(mut self, flags: u32) -> Self {
         self.policy = flags | yarixos_abi::sandbox::ENABLE;
         self.env_clear().current_dir("/")
+    }
+
+    /// The kernel consumes this prefix before decoding the initial argv.
+    pub fn confined(mut self, flags:u32, scope:&str, percent:u8, digest:Option<&[u8;32]>) -> Self {
+        use yarixos_abi::sandbox::*;
+        self = self.sandbox(flags | EXTENDED);
+        self.bad_arg |= scope.contains('\0') || !(1..=100).contains(&percent);
+        let mut prefix = alloc::vec![percent, u8::from(digest.is_some())];
+        if let Some(d) = digest { prefix.extend_from_slice(d); }
+        prefix.extend_from_slice(scope.as_bytes());
+        prefix.push(0);
+        self.restriction = Some(prefix);
+        self
     }
 
     pub fn linux(mut self) -> Self { self.linux = true; self }
@@ -257,7 +272,9 @@ impl<'a> Command<'a> {
             }
         }
         self.validate()?;
-        if self.policy != 0 && (self.linux || !yarixos_abi::sandbox::valid(self.policy)) {
+        if self.policy != 0 && ((!yarixos_abi::sandbox::valid(self.policy))
+            || (self.linux && self.restriction.is_none())
+            || (self.policy & yarixos_abi::sandbox::EXTENDED != 0) != self.restriction.is_some()) {
             return Err(crate::Error::INVALID);
         }
         if !self.linux {
@@ -276,6 +293,10 @@ impl<'a> Command<'a> {
         for (key, value) in self.declarations {
             crate::env::declare(&mut self.args, &key, value);
         }
+        if let Some(mut prefix) = self.restriction.take() {
+            prefix.append(&mut self.args);
+            self.args = prefix;
+        }
         if self.args.len() > yarixos_abi::limits::ARGS_MAX {
             return Err(crate::Error::TOO_BIG);
         }
@@ -290,7 +311,7 @@ impl<'a> Command<'a> {
             name: self.name.as_ptr() as u64,
             name_len: self.name.len() as u64,
             cpu: self.cpu,
-            flags: if self.linux { yarixos_abi::SPAWN_LINUX } else { self.policy },
+            flags: self.policy | u32::from(self.linux),
         };
         let r = sys::process_spawn(&a);
         if r.is_ok() {

@@ -13,6 +13,7 @@ const MAP_BASE: usize = 0x30_0000_0000;
 pub(in super::super) struct State {
     pub(in super::super) image_name: Rc<str>,
     pub(super) tty_io: [Option<Object>; 2],
+    pub(super) resize: Option<Rc<(Endpoint, Cell<[u8; 8]>)>>,
     pub(super) cwd: String,
     next: usize,
     brk: usize,
@@ -32,6 +33,7 @@ impl Default for State {
         Self {
             image_name: Rc::from(""),
             tty_io: [None, None],
+            resize: None,
             cwd: "/data".into(),
             next: MAP_BASE,
             brk: 0x28_0000_0000,
@@ -503,7 +505,9 @@ pub(in super::super) fn call(
         0 | 1 => return transfer(s, a, b, c, f.rax == 1,false),
         202 => {
             if a == 0 || a % 4 != 0 { return Err(-22) }
-            match b & !128 {
+            // glibc uses WAIT_BITSET | CLOCK_REALTIME in pthread_join.
+            if b & 256 != 0 && b & 127 != 9 { return Err(-38); }
+            match b & !(128 | 256) {
                 1 => wake_futex(s, a, c),
                 op @ (0 | 9) => {
                     if op == 9 && f.r9 as u32 != u32::MAX { return Err(-38) }
@@ -517,7 +521,13 @@ pub(in super::super) fn call(
                         let [sec, ns]: [i64; 2] = get(r, d).map_err(errno)?;
                         if sec < 0 || !(0..1_000_000_000).contains(&ns) { return Err(-22) }
                         let time = (sec as u64).saturating_mul(1_000_000_000).saturating_add(ns as u64);
-                        if op == 9 { time } else { (s.ticks * 10_000_000).saturating_add(time) }
+                        let now = s.ticks * 10_000_000;
+                        if op == 0 { now.saturating_add(time) }
+                        else if b & 256 == 0 { time }
+                        else {
+                            let wall = crate::rtc::wall_ns(s.ticks).ok_or(-38)? as u64;
+                            now.saturating_add(time.saturating_sub(wall))
+                        }
                     };
                     t.futex.set(Some(a));
                     t.deadline.set(deadline);
@@ -597,6 +607,7 @@ pub(in super::super) fn call(
             // Let QSaveFile fall back to a named temporary file.
             if flags & 0x400000 != 0 { return Err(-95); }
             let name = at_path(p, at as usize, string(r, ptr)?)?;
+            p.sandbox.linux_open(&name,flags as u64).map_err(|_|-13)?;
             let obj = if let Some(zone) = crate::linux_timezone::ZoneFile::open(&name) {
                 if flags & 3 != 0 { return Err(-30); }
                 if flags & 0x10000 != 0 { return Err(-20); }
@@ -666,6 +677,7 @@ pub(in super::super) fn call(
             if !crate::linux_statx::valid(c as u64, d as u64) { return Err(-22); }
             let raw = if b == 0 && c & 0x1000 != 0 { Vec::new() } else { string(r, b)? };
             let st = if raw.is_empty() && c & 0x1000 != 0 && a as i32 == -100 {
+                p.sandbox.linux_open(&p.lx.cwd, 0).map_err(|_| -13)?;
                 stat(&p.lx.cwd)?
             } else if raw.is_empty() && c & 0x1000 != 0 {
                 match p.get(fd(a)?).map_err(errno)? {
@@ -677,18 +689,28 @@ pub(in super::super) fn call(
                 }
             } else {
                 if raw.is_empty() { return Err(-2); }
-                stat(&at_path(p, a, raw)?)?
+                let name = at_path(p, a, raw)?;
+                p.sandbox.linux_open(&name, 0).map_err(|_| -13)?;
+                stat(&name)?
             };
             r.copy_out(f.r8 as usize, &crate::linux_statx::encode(&st)).map_err(errno)?;
             0
         }
-        4 | 6 | 262 => {
+        4 | 6 | 262 if !(f.rax == 262 && d & 0x1000 != 0
+            && (b == 0 || string(r, b)?.is_empty()) && a as i32 != -100) => {
             let (ptr, out) = if f.rax == 262 { (b, c) } else { (a, b) };
-            let name = path(&p.lx.cwd, string(r, ptr)?)?;
+            let raw = if ptr == 0 && f.rax == 262 && d & 0x1000 != 0 {
+                Vec::new()
+            } else { string(r, ptr)? };
+            let name = if f.rax == 262 && raw.is_empty() && d & 0x1000 != 0 {
+                p.lx.cwd.clone()
+            } else if f.rax == 262 { at_path(p, a, raw)? }
+            else { path(&p.lx.cwd, raw)? };
+            p.sandbox.linux_open(&name,0).map_err(|_| -13)?;
             statout(r, out, stat(&name)?)?;
             0
         }
-        5 => {
+        5 | 262 => {
             let st = match p.get(fd(a)?).map_err(errno)? {
                 Object::Media(n, _) => n.stat(),
                 Object::File(n, _) => n.stat(),
@@ -698,7 +720,7 @@ pub(in super::super) fn call(
                     ..Default::default()
                 },
             };
-            statout(r, b, st)?;
+            statout(r, if f.rax == 262 { c } else { b }, st)?;
             0
         }
         95 => core::mem::replace(&mut p.lx.umask, a as u16 & 0o777) as i64,
@@ -1046,6 +1068,23 @@ pub(in super::super) fn call(
             }
             used as i64
         }
+        204 => {
+            if ![0, t.id as usize, t.pid as usize].contains(&a) { return Err(-3); }
+            if b < 8 || b % 8 != 0 { return Err(-22); }
+            // The x86 scheduler runs guest processes on the boot CPU.
+            put(r, c, &1u64).map_err(errno)?;
+            8
+        }
+        309 => {
+            if a != 0 { put(r, a, &0u32).map_err(errno)?; }
+            if b != 0 { put(r, b, &0u32).map_err(errno)?; }
+            0
+        }
+        229 => {
+            if !matches!(a, 0 | 1 | 4..=7) { return Err(-22); }
+            if b != 0 { put(r, b, &[0u64, 10_000_000]).map_err(errno)?; }
+            0
+        }
         228 | 96 | 201 => {
             let ns = if f.rax == 228 && matches!(a, 1 | 4 | 6 | 7) { s.ticks * 10_000_000 }
                 else if f.rax != 228 || matches!(a, 0 | 5) { crate::rtc::wall_ns(s.ticks).ok_or(-38)? as u64 }
@@ -1140,7 +1179,22 @@ pub(in super::super) fn call(
             match b {
                 0x5401 => r.copy_out(c, &p.lx.term),
                 0x5402..=0x5404 => r.copy_in(c, &mut p.lx.term),
-                0x5413 => r.copy_out(c, &[28, 0, 80, 0, 0, 0, 0, 0]),
+                0x5413 => {
+                    let mut size = [28, 0, 80, 0, 0, 0, 0, 0];
+                    if let Some(control) = &p.lx.resize {
+                        // Match ARM64: consume queued resize notices without blocking.
+                        for _ in 0..64 {
+                            if control.0.front(|bytes, _| {
+                                if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = *bytes {
+                                    control.1.set([r0, r1, c0, c1, w0, w1, h0, h1]);
+                                }
+                                Ok(())
+                            }).is_err() { break; }
+                        }
+                        size = control.1.get();
+                    }
+                    r.copy_out(c, &size)
+                }
                 _ => return Err(-25),
             }
             .map_err(errno)?;
@@ -1357,6 +1411,7 @@ pub(in super::super) fn call(
                 cp.main = Some(Arc::downgrade(&child));
                 cp.lx.image_name = Rc::from(name.rsplit('/').next().unwrap_or(&name));
                 cp.lx.tty_io = p.lx.tty_io.clone();
+                cp.lx.resize = p.lx.resize.clone();
                 cp.lx.cwd = p.lx.cwd.clone();
                 cp.lx.umask = p.lx.umask;
                 cp.lx.children = core::mem::take(&mut p.lx.children);

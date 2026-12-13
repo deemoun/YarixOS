@@ -23,6 +23,7 @@ ssize_t readlink(const char *path, char *buffer, size_t size);
 int truncate(const char *path, off_t length);
 int rmdir(const char *path);
 int pipe(int ends[2]);
+int pipe2(int ends[2], int flags);
 int isatty(int fd);
 #ifdef __YARIXOS__
 #define _SC_PAGESIZE 30

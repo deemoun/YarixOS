@@ -23,6 +23,7 @@ fn bounded(path: &str, max: usize) -> Result<Vec<u8>, &'static str> {
     file.read_exact(&mut bytes).map_err(|_| "short read")?;
     Ok(bytes)
 }
+mod fetch;
 mod ota;
 mod store;
 fn release_key() -> Result<VerifyingKey, &'static str> {

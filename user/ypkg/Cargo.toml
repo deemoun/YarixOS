@@ -1,0 +1,16 @@
+[package]
+name = "ypkg"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ypkg"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+yarix-update = { path = "../../libs/update" }
+yarixos-crypto.workspace = true
+yarixos-http.workspace = true
+yarix-sdk.workspace = true

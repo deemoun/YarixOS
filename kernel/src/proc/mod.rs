@@ -146,6 +146,10 @@ impl Process {
     }
 
     pub(crate) fn new_with_abi(name:&[u8],parent:u64,linux:bool)->KResult<Arc<Self>> {
+        Self::new_confined(name,parent,linux,Default::default())
+    }
+
+    pub(crate) fn new_confined(name:&[u8],parent:u64,linux:bool,sandbox:crate::sandbox::Policy)->KResult<Arc<Self>> {
         if crate::mm::frame::stats().free_pages < crate::object::vmo::RESERVE_PAGES + 64 {
             return Err(Error::NO_MEMORY);
         }
@@ -183,7 +187,7 @@ impl Process {
             session_diagnostics: AtomicBool::new(false),
             uid: core::sync::atomic::AtomicU32::new(caller_uid()),
             nice: AtomicU64::new(current_thread().map_or(0, |t| t.process.nice.load(Ordering::Relaxed))),
-            sandbox: Default::default(),
+            sandbox,
             nofile: AtomicU64::new(current_thread().map_or(limits::HANDLES_PER_PROCESS as u64, |t| {
                 t.process.nofile.load(Ordering::Relaxed)
             })),
@@ -325,6 +329,7 @@ impl Process {
             linux_clear_tid: AtomicU64::new(clear),
             linux_mask: AtomicU64::new(0),
             cpu: core::sync::atomic::AtomicU32::new(0),
+            accounted: AtomicU64::new(0),
             final_cpu_ns: AtomicU64::new(0),
         });
         let mut name = [0u8; 24];
@@ -523,6 +528,7 @@ pub struct UserThread {
     /// CPU it was created on / last ran on (reported once the scheduler thread is gone).
     cpu: core::sync::atomic::AtomicU32,
     /// CPU time at exit (the scheduler thread may be gone by the time anyone asks).
+    accounted: AtomicU64,
     final_cpu_ns: AtomicU64,
 }
 
@@ -704,7 +710,20 @@ pub fn return_to_user_hook(_tf: &mut TrapFrame) {
     // SAFETY-free fast path: the current thread is alive while it runs.
     let t = sched::current();
     let Some(ut) = t.user() else { return };
-    if ut.process.sandbox.bits() >> 16 != 0 && ut.process.sandbox.expired(t.cpu_time_ns()) {
+    let policy=&ut.process.sandbox;
+    if policy.bits() & yarixos_abi::sandbox::EXTENDED != 0 {
+        let ns=t.cpu_time_ns();
+        let delta=ns.saturating_sub(ut.accounted.swap(ns, Ordering::Relaxed));
+        let (expired,sleep)=policy.account(crate::time::now_ns(),delta);
+        if expired {ut.process.kill(yarixos_abi::sandbox::CPU_EXIT)}
+        else if policy.oversized((ut.process.vm.resident_pages()*crate::mm::PAGE_SIZE) as u64) {
+            ut.process.kill(yarixos_abi::sandbox::MEMORY_EXIT);
+        } else if sleep>0 && !ut.process.is_killed() {
+            cpu::irq_enable();
+            sched::sleep(core::time::Duration::from_nanos(sleep));
+            cpu::irq_disable();
+        }
+    } else if policy.bits() >> 16 != 0 && policy.expired(t.cpu_time_ns()) {
         ut.process.kill(yarixos_abi::sandbox::CPU_EXIT);
     }
     let leave = ut.process.is_killed() || ut.exit_requested.load(Ordering::Acquire);

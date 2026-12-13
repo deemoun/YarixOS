@@ -36,3 +36,6 @@ int *__yarix_errno(void);
 #define ENOTTY 25
 #define ENOTSUP 95
 #define ESHUTDOWN 108
+#define ESRCH 3
+#define EDEADLK 35
+#define ETIMEDOUT 110

@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+[ "$#" = 3 ] && [ "$2" = "-o" ] || { echo "usage: $0 source.rs -o output" >&2; exit 2; }
+root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+. "$root/sdk/target.sh"
+src=$(CDPATH= cd -- "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$root/target"
+tmp=$(mktemp -d "$root/target/sdk-rust.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+ln -s "$src" "$tmp/main.rs"
+cat >"$tmp/Cargo.toml" <<'TOML'
+[workspace]
+[package]
+name = "sdk-app"
+edition = "2024"
+version = "0.1.0"
+[[bin]]
+name = "sdk-app"
+path = "main.rs"
+[dependencies]
+yarixos-rt = { path = "../../libs/rt" }
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true
+TOML
+(cd "$root" && cargo build --offline --manifest-path "$tmp/Cargo.toml" --target-dir "$tmp/out" --release --target "$target")
+cp "$tmp/out/$target/release/sdk-app" "$3"

@@ -5,6 +5,99 @@ A native desktop app is a Rust executable with its own process. Depend on
 opens one window, keeps a number in application state and updates a label when the user
 activates a button. Run `./run.sh` and select **Counter** in the launcher to try it.
 
+## Cross-compile a standalone program
+
+Use the pinned stable Rust toolchain, Clang and rust-lld. Set `YARIX_ARCH`
+to `aarch64` (also `arm64`) or `x86_64`. The x86 drivers use the same
+freestanding target selection as the image build. All build tools run on
+the host. No compiler or background service is added to the guest.
+
+```sh
+export YARIX_ARCH=x86_64
+sdk/c/cc sdk/c/examples/copy.c -o Shared/copy
+sdk/c/cc sdk/c/examples/worker.cpp -o Shared/worker
+sdk/rust/build sdk/rust/hello.rs -o Shared/hello
+```
+
+Copy the matching binary to the guest with `cp /shared/hello /data/hello`,
+then `chmod 755 /data/hello` and run `/data/hello`. The Rust helper
+builds one no_std source file using the local runtime. For a full Cargo
+project use the application layout below. The C++ example uses a
+freestanding C++17 subset and a C entry point. A hosted standard library
+and exception runtime are outside this SDK. Standalone C builds strip
+debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
+
+### Native POSIX subset
+
+- Include `pthread.h` for create, join, detach, identity, thread-specific
+  keys, stack size, normal mutexes, once initialization and condition
+  variables. Timed condition waits use absolute CLOCK_REALTIME. Contended
+  waits sleep on kernel futexes. Recursive and process-shared locks,
+  cancellation and custom signal handlers are unsupported.
+- `time.h` exposes clocks, time and nanosleep. `signal.h` exposes
+  positive-PID kill and raise for signal 0, HUP, INT, KILL and TERM.
+  Use WIFSIGNALED and WTERMSIG with waitpid. Native identity follows
+  the guest user, with primary GID equal to UID.
+- `pipe2` and `socketpair(AF_UNIX, SOCK_STREAM, 0, pair)` use kernel
+  channels. Both support close-on-exec and nonblocking flags. These
+  are local endpoints. Normal sandbox restrictions on channel creation
+  still apply.
+
+### Optional native libraries
+
+Build a self-contained position-independent C library for the target
+architecture. Add it to the immutable system image and rebuild that
+architecture. Keep the same architecture for the caller.
+
+```sh
+mkdir -p assets/lib
+sdk/c/so sdk/c/examples/mathlib.c -o assets/lib/math.so
+sdk/c/cc sdk/c/examples/plugin.c -o Shared/plugin
+```
+
+Run the example with `/data/plugin /lib/math.so` after copying it and
+setting the executable bit. The native loader accepts the SDK's single
+read/execute segment format under /lib. It resolves exported functions
+with dlopen(RTLD_NOW), dlsym, dlerror and dlclose. Repeated opens in
+one process reuse a mapping. Close only after all callers have finished.
+No imports, writable data, relocations, constructors, TLS or automatic
+startup linking are supported. Linux ELF programs use LinuxRun's separate
+dynamic linker. Native sandboxes do not grant /lib access by default.
+
+### Managed Linux CLI packages
+
+Use `linuxrun --compat` to list known programs and their presence in
+the image. `linuxrun --missing` shows recent ENOSYS and EACCES entries
+from the boot log, including optional libc probes. Presence alone
+does not guarantee all app features work.
+
+To sign a Linux executable with the [package tools](../README.md#signing-and-publishing-native-packages),
+append the word `linux` after the dependencies in its manifest.
+
+```text
+worker 1 read,threads 96 80 30 - linux
+```
+
+Both executable and PIE ELF files are supported for the matching CPU.
+Use a static binary or an interpreter and libraries in the guest runtime.
+The Linux CLI permission ceiling permits read access and shared-process
+workers. Set `ypkg permit worker threads on` to enable workers at the
+next launch. The kernel rejects fork, exec, GUI, networking and writable
+paths in this profile. HOME and YARIX_APP_DIR point to the selected
+scope. The loader gets /linux/lib without the desktop preload.
+
+### Compatibility checks
+
+With release images and the host yarix-fs example built, run
+`python3 xtask/tests/sdk_compat.py aarch64` and repeat with `x86_64`.
+This compiles and runs the native probes and a dynamically linked
+Linux pthread program. For the optional signed tests, build disposable
+images with a test public key and pass `--seed /path/to/test-seed`.
+The seed stays on the host. For `--plugins`, build the mathlib example
+for both targets into assets/lib/test-aarch64.so and
+assets/lib/test-x86_64.so before building both test images.
+Remove the fixtures and test public key before building release images.
+
 ## Make your first app
 
 1. From the repository root, run `cp -R user/counter user/myapp`. Change both occurrences
@@ -30,7 +123,7 @@ activates a button. Run `./run.sh` and select **Counter** in the launcher to try
 The SDK uses the same toolkit and compositor connection as the built-in apps. The runtime
 handles input delivery, repainting and desktop theme and scale changes. Keep handlers
 short so the window stays responsive. This first SDK builds against the same YarixOS
-checkout as the guest and targets its ARM64 userspace.
+checkout as the guest and targets ARM64 and x86-64 userspace.
 
 ## Keep the window responsive
 
@@ -62,12 +155,13 @@ Place an input file named `input.bin` in `Shared/`. In the guest shell:
 
 ```sh
 cp /shared/copy /data/copy
+chmod 755 /data/copy
 /data/copy /shared/input.bin /data/output.bin
 ```
 
 The example creates a new destination and returns status 1 if it exists.
 The compiler driver links a single freestanding C translation unit with the
-static ARM64 runtime. The headers cover `open`, `read`, `write`, `close`,
+static runtime for the selected CPU. The headers cover `open`, `read`, `write`, `close`,
 `lseek`, `dup`, `dup2`, and thread-local `errno`. The process has 128 descriptor
 slots, including inherited standard streams. Duplicates share the open file
 position and buffered channel input. Paths use UTF-8 and resolve against the

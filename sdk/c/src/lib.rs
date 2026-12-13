@@ -6,11 +6,11 @@ mod audio;
 #[cfg(feature = "window")]
 mod window;
 mod children;
+mod dynamic;
 mod clocks;
 #[cfg(feature = "window")]
 mod mapping;
 mod threads;
-#[cfg(feature = "window")]
 mod posix_threads;
 #[cfg(feature = "dosbox")]
 #[path = "../../../ports/dosbox-pure/window.rs"]

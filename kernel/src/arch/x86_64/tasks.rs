@@ -386,6 +386,19 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             f.rcx = f.rip;
             f.r11 = f.flags;
             let nr = f.rax;
+            // SAFETY: the boot CPU owns the current process during this trap.
+            let policy = unsafe { &(*s.current.process.get()).sandbox };
+            if nr == 435 && policy.bits() != 0 {
+                f.rax = (-38i64) as u64;
+                return s.current.root.0;
+            }
+            if !policy.linux_call(nr,false) || (nr == 56 && !policy.linux_clone(f.rdi)) {
+                // SAFETY: the scheduler retains exclusive access to the current process.
+                let image = unsafe { &(*s.current.process.get()).lx.image_name };
+                crate::bootlog::linux_call(s.current.pid as u64, image, nr, f.rdi, None, -13);
+                f.rax=(-13i64) as u64;
+                return s.current.root.0;
+            }
             let arg = f.rdi;
             let ptr = match nr {
                 2 | 4 | 6 | 21 | 59 | 80 => Some(arg),
@@ -399,6 +412,11 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             let trace = |result| crate::bootlog::linux_call(pid, &image, nr, arg,
                 path.as_deref().and_then(|p| core::str::from_utf8(p).ok()), result);
             match f.rax {
+                24 => {
+                    trace(0);
+                    f.vector = 128;
+                    f.rax = yarixos_abi::sys::THREAD_YIELD;
+                }
                 60 if s.current.id != s.current.pid => {
                     trace(0);
                     userspace::linux::clear_thread_tid(s);
@@ -430,10 +448,21 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.ticks += 1;
             let ticks = s.current.cpu_ticks.fetch_add(1, Ordering::Relaxed) + 1;
             // SAFETY: timer entry owns the boot CPU scheduler until interrupt return.
-            if unsafe { (*s.current.process.get()).sandbox.expired(ticks.saturating_mul(10_000_000)) } {
-                userspace::finish(s, yarixos_abi::sandbox::CPU_EXIT);
+            let p = unsafe { &*s.current.process.get() };
+            let ext=p.sandbox.bits() & yarixos_abi::sandbox::EXTENDED != 0;
+            let (cpu,delay)=if ext {p.sandbox.account(s.ticks*10_000_000,10_000_000)}
+                else {(p.sandbox.expired(ticks.saturating_mul(10_000_000)),0)};
+            let over=ext && p.sandbox.oversized(s.current.root.private_bytes()+p.mappings.iter().map(|m|m.3 as u64).sum::<u64>());
+            if cpu || over {
+                userspace::finish(s, if over {yarixos_abi::sandbox::MEMORY_EXIT} else {yarixos_abi::sandbox::CPU_EXIT});
                 exited = true;
                 s.exited += 1;
+            }
+            if !exited && delay>0 {
+                s.current.deadline.set(s.ticks*10_000_000+delay);
+                s.current.waiting.borrow_mut().clear();
+                s.parked.push(s.current.clone());
+                parked=true;
             }
             // SAFETY: the boot CPU has exclusive scheduler access at the timer interrupt.
             let nice = unsafe { (*s.current.process.get()).nice };

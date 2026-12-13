@@ -103,6 +103,8 @@ impl Tree {
     }
     pub fn process(&mut self, p: &ProcInfo, me: bool, policy: &crate::sandbox::Policy) {
         let (flags, charged, denied) = policy.usage();
+        let scope = policy.scope();
+        let percent = policy.percent();
         let name = core::str::from_utf8(p.name.split(|c| *c == 0).next().unwrap_or(&[])).unwrap_or("?");
         for entry in [Some(p.pid.to_string()), me.then(|| String::from("self"))]
             .into_iter()
@@ -112,7 +114,7 @@ impl Tree {
             d.file(
                 "status",
                 format!(
-                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\nSandbox:\t{flags:#x}\nSandboxBytes:\t{charged}\nSandboxDenied:\t{denied}\n",
+                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\nSandbox:\t{flags:#x}\nSandboxBytes:\t{charged}\nSandboxDenied:\t{denied}\nSandboxScope:\t{scope}\nSandboxCPU:\t{percent}\n",
                     p.pid,
                     p.parent,
                     p.state,
