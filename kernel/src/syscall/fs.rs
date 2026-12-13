@@ -137,6 +137,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         }
         sys::FS_STAT => {
             let p = path(a[0], a[1])?;
+            proc::current().sandbox.path(&p,0).map_err(Error)?;
             put_stat(a[2], a[3], &ops::stat(&p)?)
         }
         sys::FS_STATFS => {

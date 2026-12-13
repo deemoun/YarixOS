@@ -39,6 +39,7 @@ pub(super) enum Object {
     Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>),
 }
 pub(super) struct ProcessState {
+    pub(super) sandbox: crate::sandbox::Policy,
     pub(super) linux: bool,
     pub(super) lx: linux::State,
     pub(super) parent: u64,
@@ -59,6 +60,7 @@ pub(super) struct ProcessState {
 impl ProcessState {
     pub(super) fn new(handles: Vec<Object>) -> Self {
         Self {
+            sandbox: Default::default(),
             linux: false, lx: Default::default(),
             parent:0,nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
@@ -309,6 +311,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
     let root = &current.root;
     // SAFETY: this is the sole boot CPU, executing an interrupt gate with IF clear.
     let p = unsafe { &mut *current.process.get() };
+    if let Some(value) = p.sandbox.check(f.rax,f.rdi)? {
+        return Ok(Some(value as i64));
+    }
     let _actor=crate::disk::caller(p.uid);
     let (a, b, c, d) = (
         f.rdi as usize,
@@ -316,12 +321,17 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         f.rdx as usize,
         f.r10 as usize,
     );
+    let policy = &p.sandbox;
     let bytes = |addr, size, max| {
         if size > max {
             return Err(err::TOO_BIG);
         }
         let mut out = vec![0; size];
         root.copy_in(addr, &mut out)?;
+        if policy.bits()!=0 && matches!(f.rax,sys::FS_STAT|sys::FS_OPEN) {
+            policy.path(core::str::from_utf8(&out).map_err(|_|err::INVALID)?,
+                if f.rax==sys::FS_OPEN {c as u32} else {0})?;
+        }
         Ok(out)
     };
     let disk_path = |raw: &[u8]| {
@@ -363,7 +373,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         row.threads += 1;
                         row.cpu_ns += worker.cpu_ticks.load(Ordering::Relaxed) * 10000000;
                     }
-                    tree.process(&row, t.pid == current.pid)
+                    let policy = if t.pid == current.pid {
+                        &p.sandbox
+                    } else {
+                        // SAFETY: other processes cannot execute during this syscall.
+                        unsafe { &(*t.process.get()).sandbox }
+                    };
+                    tree.process(&row, t.pid == current.pid, policy)
                 }
             }
             let mut node: Arc<dyn crate::removable::Node> = Arc::new(tree);
@@ -622,6 +638,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 row.pid=(t.pid-5) as u64;
                 // SAFETY: different address spaces are quiescent during this serialized syscall.
                 row.parent=if t.pid==current.pid{p.parent}else{unsafe{(*t.process.get()).parent}};
+                row.sandbox = if t.pid == current.pid {
+                    p.sandbox.bits()
+                } else {
+                    // SAFETY: the boot CPU serializes access to the other process.
+                    unsafe { (*t.process.get()).sandbox.bits() }
+                };
                 row.name=t.name;
                 row.state=state;
                 for (worker,_) in threads().filter(|(worker,_)|worker.pid==t.pid) {
@@ -750,6 +772,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         }
         sys::SERVICE_REGISTER | sys::SERVICE_CONNECT => {
             let name = bytes(a, b, abi::limits::SERVICE_NAME_MAX)?;
+            p.sandbox.service(&name)?;
             let slot = match name.as_slice() {
                 b"compositor" => &mut s.compositor,
                 b"audio" => &mut s.audio,
@@ -792,6 +815,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::WRONG_TYPE);
             };
             let data = node.data.ok_or(err::IS_DIR)?;
+            p.sandbox.check(sys::VMO_CREATE,data.len() as u64)?;
             if data.len().div_ceil(4096) + 1024 > memory::available() {
                 return Err(err::NO_MEMORY);
             }
@@ -1669,7 +1693,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let linux = req.flags == abi::SPAWN_LINUX;
             if req.args_len as usize > abi::limits::ARGS_MAX
                 || req.handle_count > 16
-                || (req.flags != 0 && !linux)
+                || (req.flags != 0 && !linux && !abi::sandbox::valid(req.flags))
                 || req.cpu != abi::CPU_ANY
             {
                 return Err(err::INVALID);
@@ -1773,12 +1797,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             // SAFETY: child is newly initialized and has never run.
             let status = unsafe {
                 let state = &mut *child.process.get();
+                let confined = !linux && req.flags != 0;
+                if confined {
+                    state.sandbox.flags.store(req.flags,Ordering::Relaxed);
+                }
                 state.parent = (current.pid - 5) as u64;
                 state.nice = p.nice;
                 state.nofile = p.nofile;
                 state.uid = p.uid;
                 state.mask = p.mask;
-                if !linux && module.is_none() {
+                if !linux && !confined && module.is_none() {
                     state.auth = match path.as_slice() {
                         b"/bin/su" => 1,
                         b"/bin/passwd" => 2,
@@ -1802,9 +1830,9 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     }
                 }
                 state.main = Some(Arc::downgrade(&child));
-                state.terminal=path.as_slice()==b"/bin/terminal";
-                state.display_client = path.as_slice() == b"/bin/compositor";
-                state.module_updater = matches!(p.uid, 0 | 1000) && path.as_slice() == b"/bin/update";
+                state.terminal=!confined && path.as_slice()==b"/bin/terminal";
+                state.display_client = !confined && path.as_slice() == b"/bin/compositor";
+                state.module_updater = !confined && matches!(p.uid, 0 | 1000) && path.as_slice() == b"/bin/update";
                 state.exit.clone()
             };
             if path.as_slice() == b"/bin/update" {

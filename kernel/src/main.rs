@@ -18,6 +18,7 @@ mod bootlog;
 mod linux_statx;
 mod accounts;
 mod crash;
+mod sandbox;
 mod linux_timezone;
 #[cfg(feature="pi-zero-2w")] mod usb_mass;
 mod bootargs;

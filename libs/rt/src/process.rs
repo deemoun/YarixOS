@@ -104,6 +104,7 @@ pub struct Command<'a> {
     name: &'a str,
     cpu: u32,
     linux: bool,
+    policy: u32,
     env: crate::env::Changes,
     /// The error stream ([`Command::stderr`]), moved in after the other handles.
     stderr: Option<Handle>,
@@ -125,11 +126,17 @@ impl<'a> Command<'a> {
             name: "",
             cpu: CPU_ANY,
             linux: false,
+            policy: 0,
             env: crate::env::Changes::default(),
             stderr: None,
             declarations: Vec::new(),
             bad_arg: false,
         }
+    }
+
+    pub fn sandbox(mut self, flags: u32) -> Self {
+        self.policy = flags | yarixos_abi::sandbox::ENABLE;
+        self.env_clear().current_dir("/")
     }
 
     pub fn linux(mut self) -> Self { self.linux = true; self }
@@ -244,7 +251,15 @@ impl<'a> Command<'a> {
     /// arguments and environment take more than [`ARGS_ROOM`] bytes (with or without an
     /// error stream: the same command fits everywhere or nowhere).
     pub fn spawn(mut self) -> Result<Process> {
+        if self.policy == 0 && !self.linux && matches!(self.path, "/bin/counter" | "/bin/lightsout") {
+            if let Some(policy) = crate::sandbox::default_for(self.path) {
+                self = self.sandbox(policy);
+            }
+        }
         self.validate()?;
+        if self.policy != 0 && (self.linux || !yarixos_abi::sandbox::valid(self.policy)) {
+            return Err(crate::Error::INVALID);
+        }
         if !self.linux {
             crate::env::encode_for_child(&self.env, &mut self.args);
         } else {
@@ -275,7 +290,7 @@ impl<'a> Command<'a> {
             name: self.name.as_ptr() as u64,
             name_len: self.name.len() as u64,
             cpu: self.cpu,
-            flags: if self.linux { yarixos_abi::SPAWN_LINUX } else { 0 },
+            flags: if self.linux { yarixos_abi::SPAWN_LINUX } else { self.policy },
         };
         let r = sys::process_spawn(&a);
         if r.is_ok() {

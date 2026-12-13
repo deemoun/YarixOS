@@ -1,0 +1,12 @@
+[package]
+name = "sandbox"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sandbox"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

@@ -11,7 +11,8 @@ yarixos_rt::entry!(main);
 
 fn main() -> i32 {
     let mut args = process::args().skip(1).peekable();
-    let Some(path) = args.next() else {
+    let python = process::args().next().is_some_and(|s| s.rsplit('/').next() == Some("python3"));
+    let Some(path) = (if python { Some("/linux/bin/python3") } else { args.next() }) else {
         yarixos_rt::println!("usage: linuxrun [--window] ELF [arguments...]");
         return 2;
     };
@@ -23,7 +24,9 @@ fn main() -> i32 {
         };
     }
     let path = env::absolute(path);
-    let mut command = if (path.as_ref() == "/linux/bin/busybox" && args.peek() == Some(&"sh")) || path.as_ref() == "/linux/bin/sh" {
+    let mut command = if python {
+        Command::new("/linux/bin/python3").linux().argv0("/linux/bin/python3").arg("-B").args(args)
+    } else if (path.as_ref() == "/linux/bin/busybox" && args.peek() == Some(&"sh")) || path.as_ref() == "/linux/bin/sh" {
         let mut search=alloc::string::String::from("PATH=/linux/bin");
         if let Ok(entries)=yarixos_rt::fs::read_dir(yarixos_rt::bundle::INSTALLED) {
             let mut dirs=alloc::vec::Vec::new();

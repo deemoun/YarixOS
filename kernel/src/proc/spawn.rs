@@ -35,8 +35,19 @@ pub struct Request<'a> {
 }
 
 pub fn spawn(req: Request) -> KResult<Arc<Process>> {
+    launch(req, 0)
+}
+
+pub(crate) fn launch(req: Request, flags: u32) -> KResult<Arc<Process>> {
     let cpu = req.cpu;
     let (process, pc, sp, arg) = prepare(req, None)?;
+    if flags != 0 {
+        use core::sync::atomic::Ordering::Relaxed;
+        process.sandbox.flags.store(flags, Relaxed);
+        process.auth.store(0, Relaxed);
+        process.session_diagnostics.store(false, Relaxed);
+        process.module_updater.store(false, Relaxed);
+    }
     process.create_thread(pc, sp, arg, cpu)?;
     Ok(process)
 }

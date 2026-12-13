@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>sandbox</title>
+<h1>sandbox — Run a native application with limited access</h1>
+<h2>Syntax</h2><pre>sandbox run PROFILE /bin/PROGRAM [ARG ...]
+sandbox profiles
+sandbox status
+sandbox test
+sandbox cpu-test
+sandbox bench</pre>
+<p>Profiles are strict (16 MiB, 10 CPU seconds), read (read /data), network (sockets), desktop (compositor, 64 MiB, unlimited CPU time) and app (manifest defaults). Read and network allow 32 MiB and 30 CPU seconds. All profiles can read fonts and use delegated streams. They cannot spawn, create threads or register services.</p>
+<p>A custom profile has five fields in quotes. Select /data access (none, ro or rw), networking (on or off), compositor access (on or off), cumulative VMO allocation in MiB (1–255), and CPU seconds (0–65535, zero disables the CPU limit). Allocation charges include file VMOs and do not reset on close. CPU exhaustion exits with 152.</p>
+<h2>Try it</h2><pre>sandbox run strict /bin/sandbox status
+sandbox run 'none off on 64 30' /bin/counter
+sandbox run read /bin/head /data/notes.txt</pre>
+<p>Status describes this process. Test checks denied operations. Bench compares two runs of 100000 identity queries. Ctrl+Alt+S opens the desktop permission panel. Settings apply to one launch.</p>

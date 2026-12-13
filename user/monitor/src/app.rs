@@ -119,6 +119,7 @@ struct Monitor {
     detail_empty: WidgetId,
     detail_name: WidgetId,
     detail_ids: WidgetId,
+    policy: WidgetId,
     detail_values: [WidgetId; 6],
     threads: WidgetId,
     selected: Option<u64>,
@@ -175,7 +176,11 @@ impl Monitor {
         let si = sysinfo::system().ok();
         let ncpu = si.map_or(1, |s| s.cpu_count as usize).clamp(1, MAX_CPUS);
         let trace = yarixos_rt::process::args().any(|a| a == "--trace");
-        let tab = if yarixos_rt::process::args().any(|a| a == "--network") { 2 } else { 0 };
+        let tab = yarixos_rt::process::args().find_map(|arg| match arg {
+            "--processes" => Some(1),
+            "--network" => Some(2),
+            _ => None,
+        }).unwrap_or(0);
         let mut m = Monitor {
             cx: cx.clone(),
             timer: cx.every_visible(1000, Msg::Sample),
@@ -220,6 +225,7 @@ impl Monitor {
             detail_empty: WidgetId::NONE,
             detail_name: WidgetId::NONE,
             detail_ids: WidgetId::NONE,
+            policy: WidgetId::NONE,
             detail_values: [WidgetId::NONE; 6],
             threads: WidgetId::NONE,
             selected: None,
@@ -362,7 +368,7 @@ impl Monitor {
                         b.heading("Connected sockets");
                         b.label("").wrap().bind(&mut m.connections);
                     });
-                    m.processes = b.column().fill().visible(false).children(|b| {
+                    m.processes = b.column().fill().visible(tab == 1).children(|b| {
                         b.row().insets(Insets::xy(16, 10)).spacing(8).children(|b| {
                             b.text_field("")
                                 .placeholder("Filter by name or PID")
@@ -386,11 +392,12 @@ impl Monitor {
                             b.list(Table::new())
                                 .columns(vec![
                                     Column::flex("Name", 1),
-                                    Column::fixed("PID", 64).right(),
-                                    Column::fixed("State", 96),
-                                    Column::fixed("CPU", 84).right(),
+                                    Column::fixed("PID", 56).right(),
+                                    Column::fixed("State", 82),
+                                    Column::fixed("CPU", 72).right(),
                                     Column::fixed("Memory", 96).right(),
-                                    Column::fixed("Threads", 96).right(),
+                                    Column::fixed("Threads", 76).right(),
+                                    Column::fixed("Sandbox", 86),
                                 ])
                                 .header(true)
                                 .fill()
@@ -430,6 +437,7 @@ impl Monitor {
                                             b.column().spacing(2).children(|b| {
                                                 b.heading("").bind(&mut m.detail_name);
                                                 b.caption("").bind(&mut m.detail_ids);
+                                                b.caption("").wrap().bind(&mut m.policy);
                                             });
                                             b.card().spacing(0).insets(Insets::xy(14, 6)).children(
                                                 |b| {
@@ -676,6 +684,7 @@ impl Monitor {
                     threads: p.threads,
                     cpu_ns: p.cpu_ns,
                     mem: p.pss_bytes,
+                    sandbox: p.sandbox,
                     handles: p.handles,
                     start_ns: p.start_ns,
                 }
@@ -882,6 +891,26 @@ impl Monitor {
         ui.set_visible(self.detail_empty, p.is_none());
         let Some(p) = p else { return };
         ui.set_text(self.detail_name, &p.name);
+        let summary = if p.sandbox == 0 {
+            String::from("Sandbox off")
+        } else {
+            use yarixos_rt::abi::sandbox::*;
+            let bits = p.sandbox;
+            let access = if bits & WRITE != 0 { "read/write" } else if bits & DATA != 0 { "read" } else { "none" };
+            let toggle = |flag| if bits & flag != 0 { "on" } else { "off" };
+            let cpu = if bits >> 16 == 0 { String::from("unlimited") } else { format!("{} s", bits >> 16) };
+            // Only read counters for the selected process. The table uses the bulk syscall.
+            let status = yarixos_rt::fs::read_to_string(&format!("/proc/{}/status",p.pid)).unwrap_or_default();
+            let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+            let mut used = String::from("?");
+            if let Some(n) = field("SandboxBytes:").and_then(|v|v.parse().ok()) {
+                used.clear();
+                fmt::bytes(&mut used,n);
+            }
+            format!("/data {access}   Net {}   GUI {}\nCPU {cpu}   Denied {}\nAllocated {used} / {} MiB",
+                toggle(NETWORK), toggle(GUI), field("SandboxDenied:").unwrap_or("?"), (bits>>8)&255)
+        };
+        ui.set_text(self.policy, &summary);
         ui.set_text(
             self.detail_ids,
             &format!("PID {} \u{b7} parent {}", p.pid, p.parent),
@@ -1105,7 +1134,7 @@ impl App for Monitor {
                 // The detail pane needs room beside a readable table; the cost figure
                 // gives way to the status text in narrow windows. (Logical widths.)
                 let sz = Size::new(ui.scale().logical(sz.w), ui.scale().logical(sz.h));
-                let wide = sz.w >= 820;
+                let wide = sz.w >= 894;
                 for id in self.side {
                     ui.set_visible(id, wide);
                 }
@@ -1213,7 +1242,7 @@ impl App for Monitor {
 
 fn main() -> i32 {
     yarixos_app::run(
-        WindowOptions::new("System Monitor", 860, 600)
+        WindowOptions::new("System Monitor", 960, 640)
             .app("System Monitor", Icon::Monitor)
             .min_size(560, 420),
         Monitor::new,

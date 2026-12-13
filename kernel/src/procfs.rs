@@ -101,7 +101,8 @@ impl Tree {
         }
         tree
     }
-    pub fn process(&mut self, p: &ProcInfo, me: bool) {
+    pub fn process(&mut self, p: &ProcInfo, me: bool, policy: &crate::sandbox::Policy) {
+        let (flags, charged, denied) = policy.usage();
         let name = core::str::from_utf8(p.name.split(|c| *c == 0).next().unwrap_or(&[])).unwrap_or("?");
         for entry in [Some(p.pid.to_string()), me.then(|| String::from("self"))]
             .into_iter()
@@ -111,7 +112,7 @@ impl Tree {
             d.file(
                 "status",
                 format!(
-                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\n",
+                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\nSandbox:\t{flags:#x}\nSandboxBytes:\t{charged}\nSandboxDenied:\t{denied}\n",
                     p.pid,
                     p.parent,
                     p.state,
@@ -190,7 +191,7 @@ impl super::FileSystem for Mount {
         if !self.0 {
             let me = crate::proc::current_thread().map(|t| t.process.pid());
             for p in crate::proc::all_processes() {
-                tree.process(&p.info(), me == Some(p.pid()))
+                tree.process(&p.info(), me == Some(p.pid()), &p.sandbox)
             }
         }
         Arc::new(tree)

@@ -428,7 +428,13 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             // SAFETY: acknowledge the PIC master timer interrupt.
             unsafe { asm!("out 0x20,al",in("al")0x20u8,options(nostack)) };
             s.ticks += 1;
-            s.current.cpu_ticks.fetch_add(1, Ordering::Relaxed);
+            let ticks = s.current.cpu_ticks.fetch_add(1, Ordering::Relaxed) + 1;
+            // SAFETY: timer entry owns the boot CPU scheduler until interrupt return.
+            if unsafe { (*s.current.process.get()).sandbox.expired(ticks.saturating_mul(10_000_000)) } {
+                userspace::finish(s, yarixos_abi::sandbox::CPU_EXIT);
+                exited = true;
+                s.exited += 1;
+            }
             // SAFETY: the boot CPU has exclusive scheduler access at the timer interrupt.
             let nice = unsafe { (*s.current.process.get()).nice };
             s.current.vruntime.fetch_add(5 + nice, Ordering::Relaxed);

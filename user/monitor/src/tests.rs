@@ -103,6 +103,7 @@ fn p(pid: u64, name: &'static str, cpu_ms: u64, mem: u64) -> ProcSample<'static>
         threads: 1,
         cpu_ns: cpu_ms * 1_000_000,
         mem,
+        sandbox: 0,
         handles: 3,
         start_ns: pid * 1000,
     }
@@ -472,4 +473,20 @@ fn network_graph_two_series() {
     // The key draws its swatches at the top left, after the scale.
     assert!((40..160).any(|x| near(surf.pixel(x, 9).unwrap(), rx_c)));
     assert!((40..160).any(|x| near(surf.pixel(x, 9).unwrap(), tx_c)));
+}
+
+#[test]
+fn sandbox_status_follows_process_when_sorted() {
+    let mut table = Table::new();
+    let mut restricted = p(2, "counter", 1, 42);
+    restricted.sandbox = 0x4006;
+    table.update([restricted, p(1, "init", 0, 1)].into_iter(), S, 1);
+    table.set_sort(Col::Sandbox, true);
+    table.refresh(&mut Vec::new());
+    assert_eq!(table.pid_at(0), Some(2));
+    assert_eq!(table.lines()[0].cells[Col::Sandbox.index()], "On");
+    assert_eq!(table.lines()[1].cells[Col::Sandbox.index()], "Off");
+    table.click_column(Col::Sandbox);
+    table.refresh(&mut Vec::new());
+    assert_eq!(table.pid_at(0), Some(1));
 }

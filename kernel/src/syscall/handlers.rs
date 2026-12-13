@@ -387,7 +387,8 @@ fn read_u32s(addr: u64, n: usize) -> KResult<Vec<u32>> {
 
 fn process_spawn(args_ptr: u64) -> SysResult {
     let a: SpawnArgs = read_user(usize_arg(args_ptr))?;
-    if a.flags & !yarixos_abi::SPAWN_LINUX != 0 {
+    let policy = a.flags & !yarixos_abi::SPAWN_LINUX;
+    if policy != 0 && !yarixos_abi::sandbox::valid(a.flags) {
         return Err(Error::INVALID);
     }
     let path_len = usize_arg(a.path_len);
@@ -412,7 +413,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
         return Err(Error::LIMIT);
     }
     let handles = take_handles(&p, &values)?;
-    let child = proc::spawn::spawn(proc::spawn::Request {
+    let child = proc::spawn::launch(proc::spawn::Request {
         path,
         args: &args,
         linux: a.flags == yarixos_abi::SPAWN_LINUX,
@@ -420,7 +421,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
         name: Some(&name),
         parent: p.pid(),
         cpu: (a.cpu != CPU_ANY).then_some(a.cpu as usize),
-    })?;
+    }, policy)?;
     match p.add_handle(child.clone(), PROCESS_RIGHTS) {
         Ok(h) => Ok(h as u64),
         Err(e) => {
@@ -689,6 +690,7 @@ fn service_register(ptr: u64, len: u64, authority: u64) -> SysResult {
 fn service_connect(ptr: u64, len: u64, authority: u64) -> SysResult {
     let name = service_name(ptr, len)?;
     let p = proc::current();
+    p.sandbox.service(&name).map_err(Error)?;
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
     }
@@ -749,6 +751,7 @@ fn timer_set(h: u32, dl: u64) -> SysResult {
 fn fs_open(ptr: u64, len: u64, flags: u64) -> SysResult {
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
     let path = super::fs::path(ptr, len)?;
+    proc::current().sandbox.path(&path,flags).map_err(Error)?;
     let p = proc::current();
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
@@ -862,6 +865,7 @@ fn file_readdir(h: u32, buf: u64, count: u64) -> SysResult {
 fn file_get_vmo(h: u32) -> SysResult {
     let p = proc::current();
     let f = p.get::<File>(h, rights::READ)?;
+    p.sandbox.check(sys::VMO_CREATE,f.node().size()).map_err(Error)?;
     let v = f.node().vmo()?;
     let h = add(&p, v, FILE_VMO_RIGHTS)?;
     fs::activity::note("Get VMO", &f.opened_path, None, None);

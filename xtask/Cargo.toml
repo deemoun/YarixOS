@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+yarixos-archive = { workspace = true }
 yarixos-abi = { workspace = true }
 yarix-fs = { workspace = true, features = ["std"] }
 yarixos-http = { workspace = true }

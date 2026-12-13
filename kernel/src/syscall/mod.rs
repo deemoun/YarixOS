@@ -43,8 +43,13 @@ pub fn dispatch(tf: &mut TrapFrame) {
         tf.set_result(result as u64);
         return;
     }
+    let decision = process.sandbox.check(number,a[0]);
     drop(process);
-    let r = handlers::call(number, &a);
+    let r = match decision {
+        Ok(None) => handlers::call(number, &a),
+        Ok(Some(value)) => Ok(value),
+        Err(code) => Err(Error(code)),
+    };
     tf.set_result(match r {
         Ok(v) => v,
         Err(e) => (-e.0) as u64,
@@ -57,6 +62,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
 /// Name of a syscall number (diagnostics).
 pub fn name(nr: u64) -> &'static str {
     match nr {
+        sys::SANDBOX => "sandbox",
         sys::NOP => "nop",
         sys::DEBUG_WRITE => "debug_write",
         sys::CLOCK_GET => "clock_get",

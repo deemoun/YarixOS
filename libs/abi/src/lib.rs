@@ -482,7 +482,8 @@ pub mod sys {
     pub const AUDIO_SET_VOLUME: u64 = 163;
 
     /// One past the highest syscall number.
-    pub const COUNT: u64 = 173;
+    pub const SANDBOX: u64 = 173;
+    pub const COUNT: u64 = 174;
     /// Adjust native framebuffer gain by signed 10% steps (20..100%), display handle required.
     pub const DISPLAY_BRIGHTNESS: u64 = 172;
     /// Native HDA input, MANAGE handle and a 100 ms stereo S16LE output buffer.
@@ -1538,7 +1539,7 @@ pub struct SpawnArgs {
     pub name_len: u64,
     /// CPU to pin the main thread to, or `CPU_ANY`.
     pub cpu: u32,
-    /// Zero for native startup, or SPAWN_LINUX for Linux ELF startup.
+    /// Zero or sandbox flags for native startup, or SPAWN_LINUX for Linux ELF startup.
     pub flags: u32,
 }
 
@@ -1602,7 +1603,8 @@ pub struct ProcInfo {
     /// Resident user memory (mapped pages), shared pages included in full.
     pub mem_bytes: u64,
     pub handles: u32,
-    pub _reserved: u32,
+    /// Native sandbox flags. Zero means no sandbox. Uses the original reserved word.
+    pub sandbox: u32,
     /// Monotonic time (ns since boot) the process was created.
     pub start_ns: u64,
     /// Part of `mem_bytes` mapped by this process only (anonymous memory).
@@ -1873,5 +1875,19 @@ pub mod card {
         }
         sector[510..].copy_from_slice(&[0x55, 0xaa]);
         sector
+    }
+}
+
+/// Native SpawnArgs flags. A zero policy leaves the existing ABI unchanged.
+pub mod sandbox {
+    pub const ENABLE: u32 = 2;
+    pub const GUI: u32 = 4;
+    pub const NETWORK: u32 = 8;
+    pub const DATA: u32 = 16;
+    pub const WRITE: u32 = 32;
+    pub const CPU_EXIT: i64 = 152;
+    pub const fn valid(flags: u32) -> bool {
+        flags & 0xc3 == ENABLE && flags & 0xff00 != 0
+            && (flags & WRITE == 0 || flags & DATA != 0)
     }
 }

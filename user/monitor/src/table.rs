@@ -19,17 +19,19 @@ pub enum Col {
     Cpu,
     Memory,
     Threads,
+    Sandbox,
 }
 
 impl Col {
     /// All columns, in display order.
-    pub const ALL: [Col; 6] = [
+    pub const ALL: [Col; 7] = [
         Col::Name,
         Col::Pid,
         Col::State,
         Col::Cpu,
         Col::Memory,
         Col::Threads,
+        Col::Sandbox,
     ];
 
     /// The column at display index `i`.
@@ -87,6 +89,7 @@ pub struct ProcSample<'a> {
     /// Cumulative CPU time of all its threads.
     pub cpu_ns: u64,
     pub mem: u64,
+    pub sandbox: u32,
     pub handles: u32,
     /// Creation time, ns since boot.
     pub start_ns: u64,
@@ -103,6 +106,7 @@ pub struct Proc {
     pub cpu_ns: u64,
     pub mem: u64,
     pub handles: u32,
+    pub sandbox: u32,
     pub start_ns: u64,
     /// Share of the whole machine (0..=1) since the previous sample.
     pub cpu: f32,
@@ -213,7 +217,7 @@ pub struct Table {
     last_ns: u64,
     sort: (Col, bool),
     filter: String,
-    lines: Lines<6>,
+    lines: Lines<7>,
 }
 
 impl Default for Table {
@@ -276,6 +280,7 @@ impl Table {
                 cpu_ns: s.cpu_ns,
                 mem: s.mem,
                 handles: s.handles,
+                sandbox: s.sandbox,
                 start_ns: s.start_ns,
                 cpu: share(delta, elapsed, cpus),
             });
@@ -345,6 +350,7 @@ impl Table {
             Col::State => state_rank(a.state).cmp(&state_rank(b.state)),
             Col::Cpu => a.cpu.partial_cmp(&b.cpu).unwrap_or(Ordering::Equal),
             Col::Memory => a.mem.cmp(&b.mem),
+            Col::Sandbox => a.sandbox.cmp(&b.sandbox),
             Col::Threads => a.threads.cmp(&b.threads),
         };
         let o = if desc { o.reverse() } else { o };
@@ -374,6 +380,7 @@ impl Table {
                 if hot { Tone::Normal } else { Tone::Dim },
                 Tone::Dim,
                 Tone::Dim,
+                if p.sandbox == 0 { Tone::Dim } else { Tone::Accent },
             ];
             let icon = Some((
                 icon_for(&p.name),
@@ -385,7 +392,8 @@ impl Table {
                 2 => s.push_str(state_name(p.state)),
                 3 => fmt::percent(s, p.cpu),
                 4 => fmt::bytes(s, p.mem),
-                _ => fmt::int(s, p.threads as u64),
+                5 => fmt::int(s, p.threads as u64),
+                _ => s.push_str(if p.sandbox == 0 { "Off" } else { "On" }),
             });
             if c {
                 changed.push(k);
@@ -406,7 +414,7 @@ impl Table {
     }
 
     /// Displayed rows.
-    pub fn lines(&self) -> &[Line<6>] {
+    pub fn lines(&self) -> &[Line<7>] {
         &self.lines.rows
     }
 }

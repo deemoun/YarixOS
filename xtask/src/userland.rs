@@ -356,6 +356,33 @@ pub fn image_path(root: &Path, release: bool) -> PathBuf {
         })
 }
 
+fn add_python_modules(package: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    use yarixos_archive::tar::{BLOCK, Event, Kind, Reader};
+    let archive = std::fs::read(package.join("stdlib.tar.gz")).map_err(|e| e.to_string())?;
+    let data = yarixos_flate::gzip::decompress(&archive, 16 << 20).map_err(|e| format!("stdlib: {e:?}"))?;
+    let mut reader = Reader::new();
+    let mut modules = Vec::new();
+    for block in data.chunks_exact(BLOCK) {
+        match reader.block(block.try_into().unwrap()).map_err(|e| e.to_string())? {
+            Event::Entry(entry) => {
+                let path = String::from_utf8(entry.name).map_err(|e| e.to_string())?;
+                if entry.kind != Kind::File || !path.ends_with(".py")
+                    || path.split('/').any(|c| matches!(c, "" | "." | "..")) {
+                    return Err(format!("unexpected Python module {path}"));
+                }
+                modules.push((format!("linux/lib/python3.11/{path}"), Vec::new()));
+            }
+            Event::Data(n) => modules.last_mut().ok_or("missing module")?.1.extend_from_slice(&block[..n]),
+            Event::Skip => {}
+            Event::End => break,
+        }
+    }
+    reader.finish().map_err(|e| e.to_string())?;
+    files.extend(modules);
+    files.push(("linux/lib/python3.11/lib-dynload/README".into(), b"Built-in extensions only.\n".to_vec()));
+    Ok(())
+}
+
 pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,Vec<u8>)>) -> Result<(),String> {
     let (_, apps) = files.iter_mut().find(|(name, _)| name == "etc/apps.conf").ok_or("missing desktop launcher configuration")?;
     apps.extend_from_slice(b"Linux Shell, terminal, /bin/terminal /bin/linuxrun /linux/bin/busybox sh -i\n");
@@ -364,6 +391,21 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
         "x86_64" => 62,
         _ => return Err(format!("unsupported guest architecture {arch}")),
     };
+    let package = root.join("ports/python/packages");
+    add_python_modules(&package, files)?;
+    for (name, dest) in [("python3","linux/bin"), ("libz.so.1","linux/lib")] {
+        let data = std::fs::read(package.join(format!("{name}-{arch}.gz"))).map_err(|e| e.to_string())?;
+        let elf = yarixos_flate::gzip::decompress(&data, 12 << 20).map_err(|e| format!("{name}: {e:?}"))?;
+        if !elf.starts_with(b"\x7fELF") || elf.get(18..20) != Some(&machine.to_le_bytes()) {
+            return Err(format!("invalid {arch} ELF for {name}"));
+        }
+        files.push((format!("{dest}/{name}"),elf));
+    }
+    for (name, dest) in [("python3.11-minimal.txt","licenses"), ("zlib1g.txt","licenses")] {
+        files.push((format!("{dest}/{name}"),std::fs::read(package.join(name)).map_err(|e|e.to_string())?));
+    }
+    let wrapper = files.iter().find(|(name,_)| name=="bin/linuxrun").ok_or("missing linuxrun")?.1.clone();
+    files.push(("bin/python3".into(), wrapper));
     let dbus = root.join("ports/dbus/packages").join(arch);
     for name in [
         "dbus-daemon", "dbus-send", "qt-dbus-echo", "desktop-services", "libapparmor.so.1", "libaudit.so.1",

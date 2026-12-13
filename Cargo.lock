@@ -950,6 +950,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "scrypt"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1366,6 +1373,7 @@ dependencies = [
  "yarix-fs",
  "yarixos-abi",
  "yarixos-agent",
+ "yarixos-archive",
  "yarixos-crypto",
  "yarixos-flate",
  "yarixos-http",

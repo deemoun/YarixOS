@@ -630,6 +630,9 @@ impl Compositor {
                         for i in 0..n {
                             let was_active=self.session.active();
                             if self.session.consume(&self.evs[i]){
+                                if let Some((path,policy)) = self.session.isolated.take() {
+                                    self.queue_launch(None,move || Command::new(path).sandbox(policy).spawn());
+                                }
                                 if start<i{self.decoder.feed(&mut self.eng,now,&self.evs[start..i]);}
                                 if !was_active{
                                     for code in [29,97,56,100]{self.eng.key(now,code,false);}

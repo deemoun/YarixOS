@@ -112,6 +112,7 @@ impl LinuxState {
 }
 
 pub struct Process {
+    pub(crate) sandbox: crate::sandbox::Policy,
     pub(crate) uid: core::sync::atomic::AtomicU32,
     pub(crate) nice: AtomicU64,
     pub(crate) nofile: AtomicU64,
@@ -182,6 +183,7 @@ impl Process {
             session_diagnostics: AtomicBool::new(false),
             uid: core::sync::atomic::AtomicU32::new(caller_uid()),
             nice: AtomicU64::new(current_thread().map_or(0, |t| t.process.nice.load(Ordering::Relaxed))),
+            sandbox: Default::default(),
             nofile: AtomicU64::new(current_thread().map_or(limits::HANDLES_PER_PROCESS as u64, |t| {
                 t.process.nofile.load(Ordering::Relaxed)
             })),
@@ -467,7 +469,7 @@ impl Process {
             cpu_ns: cpu,
             mem_bytes: (self.vm.resident_pages() * crate::mm::PAGE_SIZE) as u64,
             handles: self.handle_count() as u32,
-            _reserved: 0,
+            sandbox: self.sandbox.bits(),
             start_ns: self.start_ns,
             private_bytes: mem.private,
             shared_bytes: mem.shared,
@@ -702,6 +704,9 @@ pub fn return_to_user_hook(_tf: &mut TrapFrame) {
     // SAFETY-free fast path: the current thread is alive while it runs.
     let t = sched::current();
     let Some(ut) = t.user() else { return };
+    if ut.process.sandbox.bits() >> 16 != 0 && ut.process.sandbox.expired(t.cpu_time_ns()) {
+        ut.process.kill(yarixos_abi::sandbox::CPU_EXIT);
+    }
     let leave = ut.process.is_killed() || ut.exit_requested.load(Ordering::Acquire);
     drop(t);
     if leave {

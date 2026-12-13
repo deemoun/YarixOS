@@ -230,7 +230,103 @@ setuid executables and Linux xattr syscalls. Account and attribute records
 share a 32 KiB protected catalog. Account changes enable a filesystem
 feature that older kernels cannot mount. Back up the data volume first.
 
+### Native app sandbox
+
+Press **Ctrl+Alt+S** to choose Calculator, Counter or Lights Out. Use the
+arrow keys to switch apps. D toggles read access to `/data`, N toggles
+sockets, M selects 32 or 64 MiB of allocations and C selects 30 CPU
+seconds or unlimited time. Enter launches once. Esc cancels.
+
+The standard Rust launcher applies the compiled `assets/etc/sandbox.conf`
+defaults automatically to `/bin/counter` and `/bin/lightsout`. Calculator
+is opt-in so ordinary launches can save scientific mode. A sandboxed
+Calculator can change modes during use but cannot save that preference.
+Other launchers and executable paths require explicit opt-in. The policy
+is fixed before the first instruction. A program cannot turn it off.
+
+```sh
+sandbox profiles
+sandbox run strict /bin/sandbox status
+sandbox run read /bin/head /data/notes.txt
+sandbox run app /bin/counter
+sandbox run 'none off on 64 30' /bin/calc
+sandbox test
+sandbox cpu-test
+sandbox bench
+```
+
+Use `man sandbox` for presets. Custom profiles follow the executable
+column of the manifest in order. The five fields are data access
+(`none`, `ro`, `rw`), sockets and desktop connection (`off` or `on`),
+allocation budget (1–255 MiB), and CPU time (0–65535 seconds, zero
+unlimited). Edit the manifest in the source tree and rebuild to change
+defaults. Native developers can pass a parsed policy to
+`process::Command::sandbox`. This clears inherited environment variables
+and sets the working directory to the root.
+
+- Native ARM64 and x86-64 use the same syscall allowlist. Sandbox launches
+  cannot combine Linux emulation with native policy flags. Processes run
+  single-threaded and cannot spawn children, control other tasks, change
+  identity, register services or open local IPC endpoints. No extra
+  service, container or virtual machine is started.
+- Fonts remain readable. Data access covers the entire data volume subject
+  to ordinary file permissions. Write access permits creating and writing
+  files. Directory creation, rename and deletion remain disabled.
+  Networking permits socket operations including listening. Desktop
+  access includes the compositor protocol and shared clipboard. No
+  separate clipboard, destination or individual document grants exist.
+- Startup handles and received handles are explicit capabilities. A
+  trusted caller must inspect what it delegates. The CLI passes standard
+  streams, including any redirected files. The permission panel launches
+  without delegated streams. Use a separate trust boundary for hostile
+  inputs until this implementation has undergone a security review.
+- CPU time is checked on kernel return or scheduler ticks. Exhaustion
+  terminates the process with status 152. Memory accounting charges
+  anonymous and file-backed VMO requests rounded up to pages. Closing
+  handles and failed allocations do not refund the budget. Executable
+  loading, initial stack, received objects and kernel buffers are outside
+  the charge. It limits allocations over the lifetime of the process,
+  not total resident memory.
+- Inspect `/proc/PID/status` from another process for `Sandbox` (zero
+  means unrestricted), `SandboxBytes` and `SandboxDenied`. The low byte
+  contains enable (2), compositor (4), sockets (8), data (16) and data
+  write (32). Bits 8–15 hold MiB and 16–31 hold CPU seconds.
+  `sandbox status` queries the current process. `sandbox bench` times
+  100,000 UID requests in each mode. The reported policy size excludes
+  structure padding and runtime allocations. Repeat on target hardware
+  before drawing performance conclusions.
+
+Run `cargo test -p xtask --test sandbox` for policy tests. With release
+images and the host filesystem tool built, run
+`python3 xtask/tests/sandbox.py aarch64` or substitute `x86_64`
+(with optional `--bios`) for disposable guest checks.
+
+### Python in the guest
+
+Run `python3` in Terminal for the interactive prompt. Use `exit()` to
+return to the shell. For a quick script, try these commands.
+
+```sh
+python3 -c 'import json, math; print(json.dumps([math.sqrt(81)]))'
+echo 'import sys; print(int(sys.argv[1]) * 7)' > /data/example.py
+python3 /data/example.py 6
+man python3
+```
+
+Both native images include Debian CPython 3.11.2 and pure Python standard
+library modules. It uses YarixOS's Linux compatibility layer. The native
+sandbox does not cover Python scripts. Run trusted scripts only. Pip,
+third-party packages and optional native extensions are outside this
+build. See [the package notes](ports/python/README.md) for details.
+
 ### Process tools
+
+Run `monitor --processes` or open System Monitor → Processes. Click
+**Sandbox** to sort all processes by sandbox state. Select a sandboxed
+process to see its data, network and GUI grants, CPU limit, allocation
+charges and denied operations. Widen the window to show the details pane.
+Off means the native sandbox is inactive. Ordinary permissions still apply.
+[View a guest screenshot](docs/screenshots/monitor-sandbox.png).
 
 Each native open captures a read-only view of `/proc/meminfo`,
 `/proc/cpuinfo`, `/proc/uptime`, `/proc/self/status` or

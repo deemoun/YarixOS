@@ -41,6 +41,7 @@ mod bootlog;
 mod linux_statx;
 #[path="../../accounts.rs"] mod accounts;
 #[path="../../crash.rs"] mod crash;
+#[path="../../sandbox.rs"] mod sandbox;
 #[path="../../linux_timezone.rs"]
 mod linux_timezone;
 #[path="../../usb_mass.rs"] mod usb_mass;
