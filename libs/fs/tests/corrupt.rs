@@ -320,3 +320,73 @@ fn io_errors_poison_but_never_corrupt() {
         assert_eq!(fs.read_file("/keep").unwrap(), b"committed");
     }
 }
+
+#[test]
+fn data_damage_fails_closed_on_read_scrub_and_partial_overwrite() {
+    let mut fs = new_fs(4 * MIB);
+    let ino = fs.write_file("/bad", &vec![0xa7; 40 * 4096]).unwrap();
+    fs.write_file("/good", b"recover me").unwrap();
+    fs.sync().unwrap();
+    let mut image = fs.into_device().into_image();
+    let d = image
+        .chunks_exact(4096)
+        .enumerate()
+        .filter(|(_, b)| b.iter().all(|&v| v == 0xa7))
+        .nth(20)
+        .unwrap()
+        .0;
+    image[d * 4096 + 100] ^= 1;
+    for mode in 0..4 {
+        let mut fs = Fs::mount(MemDevice::from_image(image.clone()), MountOptions::default()).unwrap();
+        assert!(fs.data_checksums());
+        let r = fs.fsck().unwrap();
+        assert!(r.errors.iter().any(|e| e.contains(&format!("disk block {d}: CRC32C"))));
+        match mode {
+            0 => assert_eq!(fs.read_at(ino, 20 * 4096, &mut [0; 1]), Err(Error::Corrupt)),
+            1 => assert_eq!(fs.read_at(ino, 0, &mut vec![0; 40 * 4096]), Err(Error::Corrupt)),
+            2 => {
+                let mut scan = yarix_fs::Scrub::default();
+                assert_eq!(fs.scrub_step(&mut scan), Ok(false));
+                assert_eq!(scan.blocks, 16);
+                assert_eq!(fs.scrub_step(&mut scan), Err(Error::Corrupt));
+            }
+            _ => assert_eq!(fs.write_at(ino, 20 * 4096, b"x"), Err(Error::Corrupt)),
+        }
+        let fault = fs.data_fault().unwrap();
+        assert_eq!((fault.inode, fault.file_block, fault.disk_block), (ino, 20, d as u64));
+        assert_ne!(fault.expected, fault.actual);
+        assert!(fs.is_read_only());
+        assert_eq!(fs.write_at(ino, 0, b"x"), Err(Error::ReadOnly));
+        let mut rescue = Fs::mount(
+            fs.into_device(),
+            MountOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rescue.read_file("/good").unwrap(), b"recover me");
+        assert_eq!(rescue.device().counts().writes, 0);
+    }
+}
+
+#[test]
+fn legacy_volume_keeps_original_extent_format() {
+    let dev = new_fs(4 * MIB).into_device();
+    dev.with_image(|img| {
+        for sb in img[..8192].chunks_exact_mut(4096) {
+            if sb.starts_with(b"VIBEFS") {
+                sb[12..16].fill(0);
+                let crc = crc32c(&sb[..4092]);
+                sb[4092..].copy_from_slice(&crc.to_le_bytes());
+            }
+        }
+    });
+    let mut fs = Fs::mount(dev, MountOptions::default()).unwrap();
+    let data = vec![17; 8192];
+    fs.write_file("/old", &data).unwrap();
+    let mut fs = remount(fs);
+    assert!(!fs.data_checksums());
+    assert_eq!(fs.read_file("/old").unwrap(), data);
+    assert_eq!(fs.scrub_step(&mut Default::default()), Err(Error::Unsupported));
+}

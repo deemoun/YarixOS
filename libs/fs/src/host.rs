@@ -309,6 +309,9 @@ fn cli_inner(args: &[String]) -> std::result::Result<i32, String> {
         }
         "fsck" => {
             let mut fs = open_image(img, true)?;
+            if !fs.data_checksums() {
+                std::eprintln!("legacy volume: extent data has no checksums");
+            }
             let r = fs.fsck().map_err(|e| format!("fsck: {e}"))?;
             for e in &r.errors {
                 println!("error: {e}");

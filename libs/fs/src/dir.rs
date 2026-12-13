@@ -83,6 +83,36 @@ impl<D: BlockDevice> Fs<D> {
 
     /// The inode named `name` in directory `dir`.
     pub fn lookup(&mut self, dir: Ino, name: &str) -> Result<Ino> {
+        let mut parent = dir;
+        let mut ino = self.raw_lookup(dir, name)?;
+        if !self.storage {
+            return Ok(ino);
+        }
+        for _ in 0..40 {
+            if self.inode(ino)?.flags & SYMBOLIC == 0 {
+                return Ok(ino);
+            }
+            let target = self.link_bytes(ino)?;
+            let path = core::str::from_utf8(&target).map_err(|_| Error::Corrupt)?;
+            if path.starts_with('/') {
+                parent = ROOT_INO;
+            }
+            let mut parts = crate::storage::target_path(path)?.split('/').peekable();
+            while let Some(part) = parts.next() {
+                ino = self.raw_lookup(parent, part)?;
+                if self.inode(ino)?.is_dir() {
+                    parent = ino;
+                } else if parts.peek().is_some() {
+                    return Err(Error::NotDir);
+                }
+            }
+            if self.inode(ino)?.is_dir() {
+                return Err(Error::IsDir);
+            }
+        }
+        Err(Error::Invalid)
+    }
+    fn raw_lookup(&mut self, dir: Ino, name: &str) -> Result<Ino> {
         let nm = valid_name(name)?;
         self.dir_inode(dir)?;
         self.find_entry(dir, nm)?.map(|f| f.1).ok_or(Error::NotFound)
@@ -139,7 +169,15 @@ impl<D: BlockDevice> Fs<D> {
                 Kind::File => KIND_FILE,
                 Kind::Dir => KIND_DIR,
             };
-            let i = Inode { kind: k, mode, nlink: 1, parent: dir, crtime: now, mtime: now, ..Inode::default() };
+            let i = Inode {
+                kind: k,
+                mode,
+                nlink: 1,
+                parent: dir,
+                crtime: now,
+                mtime: now,
+                ..Inode::default()
+            };
             fs.tree_put(k_inode(ino), &i.encode())?;
             fs.put_dirent(key, ino, k, nm)?;
             d.nentries = d.nentries.saturating_add(1);
@@ -180,6 +218,10 @@ impl<D: BlockDevice> Fs<D> {
 
     /// Frees a file whose last name is gone (or turns it into an orphan while open).
     fn drop_inode(&mut self, ino: Ino, mut ci: Inode) -> Result<()> {
+        if ci.nlink > 1 {
+            ci.nlink -= 1;
+            return self.put_inode(ino, &ci);
+        }
         if !self.is_open(ino) && self.space.free() >= self.meta_bound(ci.blocks.saturating_add(3), 0) {
             return self.reclaim(ino, false);
         }
@@ -244,6 +286,9 @@ impl<D: BlockDevice> Fs<D> {
         let dst = self.find_entry(ddir, dn)?;
         let mut victim = None;
         if let Some((_, dino, dkind)) = dst {
+            if sino == dino {
+                return Ok(());
+            }
             let di = self.inode(dino)?;
             match (skind == KIND_DIR, dkind == KIND_DIR) {
                 (false, true) => return Err(Error::IsDir),
@@ -298,7 +343,9 @@ impl<D: BlockDevice> Fs<D> {
     /// added or removed meanwhile may or may not appear.
     pub fn readdir(&mut self, dir: Ino, cursor: u64) -> Result<Option<(DirEntry, u64)>> {
         self.dir_inode(dir)?;
-        let Some(p) = self.seek(&k_dirent(dir, cursor))? else { return Ok(None) };
+        let Some(p) = self.seek(&k_dirent(dir, cursor))? else {
+            return Ok(None);
+        };
         self.path_with(&p, |k, v| {
             if k.a != obj(dir, T_DIRENT) {
                 return Ok(None);
@@ -308,7 +355,10 @@ impl<D: BlockDevice> Fs<D> {
                 return Err(Error::Corrupt);
             }
             let kind = if kind == KIND_DIR { Kind::Dir } else { Kind::File };
-            Ok(Some((DirEntry::new(child, kind, name), k.b.checked_add(1).ok_or(Error::Corrupt)?)))
+            Ok(Some((
+                DirEntry::new(child, kind, name),
+                k.b.checked_add(1).ok_or(Error::Corrupt)?,
+            )))
         })?
     }
 
@@ -384,8 +434,12 @@ impl<D: BlockDevice> Fs<D> {
     /// Removes the file or empty directory at `path`.
     pub fn remove(&mut self, path: &str) -> Result<()> {
         let (dir, name) = self.resolve_parent(path)?;
-        let ino = self.lookup(dir, name)?;
-        if self.inode(ino)?.is_dir() { self.rmdir(dir, name) } else { self.unlink(dir, name) }
+        let ino = self.raw_lookup(dir, name)?;
+        if self.inode(ino)?.is_dir() {
+            self.rmdir(dir, name)
+        } else {
+            self.unlink(dir, name)
+        }
     }
 
     /// Renames by path.
@@ -393,5 +447,64 @@ impl<D: BlockDevice> Fs<D> {
         let (sd, sn) = self.resolve_parent(from)?;
         let (dd, dn) = self.resolve_parent(to)?;
         self.rename(sd, sn, dd, dn)
+    }
+}
+
+impl<D: BlockDevice> Fs<D> {
+    fn link_bytes(&mut self, ino: Ino) -> Result<Vec<u8>> {
+        if self.inode(ino)?.flags & SYMBOLIC == 0 {
+            return Err(Error::Invalid);
+        }
+        self.tree_with(&k_inline(ino), |v| v.to_vec())?.ok_or(Error::Corrupt)
+    }
+    /// Return the stored target without following the final component.
+    pub fn readlink(&mut self, path: &str) -> Result<Vec<u8>> {
+        let (dir, name) = self.resolve_parent(path)?;
+        let ino = self.raw_lookup(dir, name)?;
+        self.link_bytes(ino)
+    }
+    /// Create a file symlink. Targets stay within the volume.
+    pub fn symlink(&mut self, target: &str, path: &str) -> Result<()> {
+        crate::storage::target_path(target)?;
+        if target.len() > crate::INLINE_MAX {
+            return Err(Error::NameTooLong);
+        }
+        let (dir, name) = self.resolve_parent(path)?;
+        self.ensure_space(self.meta_bound(5, 3), Class::Normal)?;
+        let ino = self.create_mode(dir, name, Kind::File, 0o777)?;
+        self.storage = true;
+        self.op(|fs| {
+            let mut i = fs.inode(ino)?;
+            i.flags = SYMBOLIC | F_INLINE;
+            i.size = target.len() as u64;
+            fs.tree_put(k_inline(ino), target.as_bytes())?;
+            fs.put_inode(ino, &i)
+        })
+    }
+    /// Add a second name for a regular file.
+    pub fn hard_link(&mut self, source: &str, path: &str) -> Result<()> {
+        self.writable()?;
+        let ino = self.resolve(source)?;
+        let mut i = self.inode(ino)?;
+        if i.is_dir() {
+            return Err(Error::IsDir);
+        }
+        let (dir, name) = self.resolve_parent(path)?;
+        let mut d = self.dir_inode(dir)?;
+        let nm = valid_name(name)?;
+        if self.find_entry(dir, nm)?.is_some() {
+            return Err(Error::Exists);
+        }
+        i.nlink = i.nlink.checked_add(1).ok_or(Error::NoSpace)?;
+        self.ensure_space(self.meta_bound(3, 1), Class::Normal)?;
+        self.op(|fs| {
+            let key = fs.free_slot(dir, nm)?;
+            fs.storage = true;
+            fs.put_dirent(key, ino, KIND_FILE, nm)?;
+            d.nentries += 1;
+            d.mtime = fs.now();
+            fs.put_inode(dir, &d)?;
+            fs.put_inode(ino, &i)
+        })
     }
 }

@@ -73,6 +73,9 @@ choice:
  je set_choice
  inc ah
  cmp al,'d'
+ je set_choice
+ inc ah
+ cmp al,'r'
  jne timeout
 set_choice:
  mov byte ptr [0x5418],ah
@@ -286,7 +289,7 @@ gdtr: .word 31
  .long gdt
 #if NATIVE
 loading_hint: .asciz "Checking memory and reading the system image from boot media...\r\n"
-try_hint: .asciz "YarixOS: Enter Normal | T Try | S Safe | D Diagnostics (T/S/D RAM only)\r\n"
+try_hint: .asciz "YarixOS: Enter Normal | T Try | S Safe | D Diagnostics | R Read-only data\r\nT/S/D RAM only\r\n"
 #endif
 drive: .byte 0
 count: .word 0

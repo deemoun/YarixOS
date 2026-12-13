@@ -285,6 +285,7 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
     }
     crate::userland::add_linux_shell(&root,"x86_64",&mut files)?;
     crate::userland::add_featherpad(&root, "x86_64", &mut files)?;
+    crate::manuals::install(&mut files)?;
     fs::write(dest.join("system.img"), crate::userland::pack(&files)).map_err(|e| e.to_string())?;
     Ok(())
 }

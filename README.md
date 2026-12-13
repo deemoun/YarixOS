@@ -7,7 +7,22 @@ It boots to a graphical desktop on QEMU’s `virt` machine and includes tools fo
 
 An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and SDHOST or SDHCI storage. The optional `--image --firmware DIR` build packages a FAT32 boot partition and a separate data partition. The experimental `--gadget` profile provides a USB shell and desktop preview through [Connect.html](boards/pi-zero-2w/Connect.html) on trusted hosts. QEMU `virt` remains the desktop target.
 
-Open **Help** in the desktop launcher for searchable offline examples of shell commands, CLI tools and YarixScript automation.
+Open **Help** in the desktop launcher or read the same offline manuals in Terminal.
+Use `man --list` for the command index. Quote punctuation such as `man '['`.
+
+```sh
+man storage
+man 1 snapshot
+man -k file
+man -f ls grep
+man printf | grep -F count
+```
+
+When adding a native command or shell builtin, add its page in `assets/help/cmd-NAME.html`
+and link it from `commands.html` or `builtins.html`. The image builder uses the
+heading, Syntax block, paragraphs and examples to generate plain-text pages
+under `/share/man/man1`. It checks the actual installed programs and the shell
+name table on every build.
 
 Terminal saves interactive commands in `$HOME/.sh_history` (normally
 `/data/.sh_history`). New shells recall the last 4,096 entries with Up/Down or
@@ -17,6 +32,127 @@ history in memory only. Press **Ctrl+R** and type any part of a saved command. O
 same history file can search one another’s newly submitted commands immediately.
 Press **Ctrl+R** again for an older match, **Enter** to run it, **Tab** to edit
 it, or **Ctrl+G** to return to your draft.
+
+## YarixFS integrity and recovery
+
+New YarixFS volumes store a CRC32C for each 4 KiB data block. The metadata
+checksum covers inline files. Older volumes remain writable in their original
+format. To gain data checksums, copy verified files to a newly formatted
+volume and keep the original until you have checked the copy. Older kernels
+will reject volumes with the new format bit.
+
+A background scrub starts once per boot on the persistent data volume. It
+checks up to 16 tree items and 64 KiB of data per step, pausing during
+uncommitted changes. Native x86 runs these steps during idle time. An active
+workload can delay completion or change files already visited. For a full
+check, run the host tool on an offline whole-volume image.
+
+```sh
+cargo run -p yarix-fs --features std --example yarix-fs -- fsck data.img
+```
+
+A checksum mismatch fails the read. The kernel logs the inode, file block,
+volume block and expected and observed CRCs, then attempts to reopen the last
+commit read-only. Unsynced edits can be lost. To start with writes disabled
+on `/data`, press **R** at the native x86 boot menu or pass `data-ro` on the
+ARM kernel command line. Copy readable files to separate storage. Recovery
+still validates checksums and requires mountable metadata. It cannot
+reconstruct damaged bytes.
+
+### Snapshots
+
+Use Terminal to capture the whole persistent `/data` volume. Each name can
+contain 1–48 ASCII letters, digits, dots, hyphens or underscores. The prefix
+`pre-update-` is reserved. Names must be unique. Up to 16 manual snapshots
+remain until explicitly deleted.
+
+```sh
+snapshot create before-edit
+snapshot list
+snapshot cat before-edit /data/notes.txt
+snapshot restore before-edit /data/notes.txt /data/notes-old.txt
+snapshot restore before-edit /data/notes.txt
+```
+
+Omitting the destination replaces the original. Use absolute paths under
+`/data` and an existing destination directory. Restore streams a temporary
+file, preserves permission bits and renames it into place after all reads
+succeed. It needs enough free space for the restored file. Individual reads
+exclude the protected secret store and module directory.
+
+`update install` and `update apply` save a snapshot before changing the
+module store. The default is four automatic snapshots. `snapshot retain 2`
+immediately removes older automatic snapshots and keeps the newest two
+going forward. The range is 1–16. `snapshot delete before-edit` removes a
+specific name. Deletion and pruning scan the retained trees to reclaim space.
+
+**Volume rollback replaces all current data on the next normal boot**, including
+installed modules, settings and stored secrets. Save any newer files you
+need first. Boot with **R** on native x86 or `data-ro` on ARM, run
+`snapshot list`, then explicitly schedule the desired version.
+
+```sh
+snapshot rollback before-edit --confirm
+```
+
+Recovery keeps showing the current volume until reboot. The command validates
+the chosen root and writes the rollback request to the superblock. Normal
+boot switches roots before opening files. The base OS image is unchanged.
+
+A snapshot shares storage with the live volume. It protects against accidental
+edits, but disk failure can destroy all versions. Keep separate backups.
+Creating a snapshot or changing retention can enable a format feature older
+YarixOS kernels cannot mount. Existing volumes retain their checksum policy.
+
+## YarixFS storage efficiency
+
+Use `storage` on the persistent `/data` volume. Clone and link destinations
+must be new names. Keep a separate backup before using these operations.
+Shared extents enable incompatibility bit 3. Hard links, symbolic links and
+packed data enable bit 2. Older kernels and disk tools can refuse the volume
+after these flags are set, even after the new files are removed.
+
+```sh
+storage clone /data/notes.txt /data/draft.txt
+storage link /data/notes.txt /data/other-name.txt
+storage symlink notes.txt /data/shortcut
+storage readlink /data/shortcut
+storage compress /data/draft.txt
+storage trim
+```
+
+- **Clone** flushes the source and copies its extent descriptors into an independent
+  inode. It shares data until a write and copies inline bytes directly. Cost scales
+  with extent count. Writable mounts rebuild shared ranges before reclaiming orphans.
+- **Hard links** share content, mode and timestamps. Removing the last name frees
+  the inode after the last open handle closes. **Symbolic links** follow a stored
+  path. This version supports regular file targets relative to the link's directory
+  or absolute under `/data/`. Directory targets, dot components, empty components,
+  `.secrets` and `modules` are excluded. A dangling link can be read or removed.
+- **Compression** is an explicit one-time LZ4 operation for files up to 64 KiB.
+  The compressed bytes must fit a 1 KiB inline record and save space. Inline data
+  is protected by the tree node checksum. Subsequent edits use ordinary storage.
+  Larger files return an unsupported-operation error.
+- **TRIM** synchronizes the volume and submits committed free runs to a
+  discard-capable virtio block device. Active files and snapshot pins stay
+  allocated. Unsupported drivers decline the operation. Discard gives storage
+  a reclamation hint and provides no secure erase guarantee.
+
+### Permission model
+
+YarixOS currently stores mode bits and supports chmod. The single-user kernel
+does not enforce separate user identities. The policy helpers in
+[permissions.rs](libs/fs/src/permissions.rs) cover mode selection, umask and
+sticky directories. They are a foundation for Unix-compatible access checks.
+
+For multi-user support, store 32-bit UID and GID on each inode and expose them
+through stat. Keep effective IDs, supplementary groups and umask in kernel-owned
+process credentials. Check directory search on every component and write plus
+search on the parent when creating or removing names. Check both parents on
+rename. Follow symlinks using the caller's credentials. Preserve the secret
+store and signed updater restrictions independently of mode bits. Require
+source read access for cloning and apply creation policy to the new inode.
+Reserve volume management for an explicit administrative capability.
 
 ## x86-64 live desktop
 

@@ -232,7 +232,7 @@ fn large_file_contiguous() {
     let mut fs = new_fs(128 * MIB);
     let ino = file(&mut fs, "/big");
     let data: Vec<u8> = (0..40u32 << 20).map(|i| (i ^ (i >> 13)) as u8).step_by(1).take(40 << 20).collect();
-    // Many medium appends (like a write(2) loop) still produce one extent.
+    // Many medium appends (like a write(2) loop) should pack the 40 KiB of CRCs into at most 24 nodes.
     for c in data.chunks(64 * 1024) {
         let off = fs.stat(ino).unwrap().size;
         fs.write_at(ino, off, c).unwrap();
@@ -241,7 +241,7 @@ fn large_file_contiguous() {
     assert_eq!(read_all(&mut fs, ino), data);
     let r = fs.fsck().unwrap();
     assert!(r.is_clean());
-    assert!(r.nodes <= 3, "extents should merge: {} nodes", r.nodes);
+    assert!(r.nodes <= 24, "extents should merge: {} nodes", r.nodes);
     let mut fs = remount(fs);
     assert_eq!(read_all(&mut fs, ino), data);
 }

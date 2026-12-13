@@ -496,7 +496,9 @@ fn hostile() {
     check_eq!(fs::chmod(&target, 0o1751), Err(Error::INVALID));
     check_eq!(ro.metadata().unwrap().mode, 0o751);
     check_eq!(fs::chmod("/bin/init", 0o777), Err(Error::READ_ONLY));
-    for n in nr::FS_CHMOD + 1..=nr::FS_LAST {
+    check_eq!(nr::FS_SNAPSHOT, nr::FS_CHMOD + 1);
+    check_eq!(fs::raw::snapshot("auto"), Err(Error::INVALID));
+    for n in nr::FS_SNAPSHOT + 1..=nr::FS_LAST {
         check_eq!(raw(n, [0; 6]), err(E::NOSYS));
     }
     for n in [nr::SECRET_READ, nr::SECRET_WRITE, nr::SECRET_REMOVE] {

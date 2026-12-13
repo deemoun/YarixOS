@@ -133,6 +133,13 @@ VirtIO PCI block or SATA AHCI. Closing a writable file and creating, renaming or
 
 ### Native recovery and hardware reports
 
+Press **R** to mount an existing YarixFS data volume read-only for recovery.
+The system still reads the persistent disk. Test with
+`python3 xtask/tests/x86_try.py --mode recovery` and again with `--bios`.
+Use `python3 xtask/tests/x86_scrub.py` with the same firmware options to
+inject a data error and check automatic read-only recovery. Both tests
+use disposable images and require `cargo build -p yarix-fs --features std --example yarix-fs`.
+
 At the BIOS or UEFI prompt press **S** for safe mode or **D** for diagnostics.
 Both use temporary RAM storage like **T**. Safe mode skips Ethernet, audio,
 dynamic ACPI evaluation and xHCI MSI-X. Diagnostics keeps device discovery

@@ -686,6 +686,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "man"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "module-version"
 version = "0.2.0"
 dependencies = [
@@ -1058,6 +1065,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapshot"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "sort"
 version = "0.2.0"
 dependencies = [
@@ -1089,6 +1103,13 @@ dependencies = [
  "yarixos-crypto",
  "yarixos-rt",
  "yarixos-ssh",
+]
+
+[[package]]
+name = "storage"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
 ]
 
 [[package]]

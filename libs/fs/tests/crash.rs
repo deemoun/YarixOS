@@ -223,3 +223,39 @@ fn crash_soak() {
     let (points, writes) = run_seeds(1000..1600, 120, 1);
     println!("crash soak: {points} crash images checked over {writes} logged device ops");
 }
+
+#[test]
+fn torn_checksum_extent_split() {
+    let mut fs = new_fs(4 * MIB);
+    let old = vec![0x51; 260 * 4096];
+    let ino = fs.write_file("/large", &old).unwrap();
+    fs.sync().unwrap();
+    let base = fs.into_device().into_image();
+    let mut fs = Fs::mount(RecDev::new(base.clone()), MountOptions::default()).unwrap();
+    let mut new = old.clone();
+    let range = 234 * 4096 + 5..258 * 4096 + 13;
+    new[range.clone()].fill(0xc3);
+    fs.write_at(ino, range.start as u64, &new[range]).unwrap();
+    fs.sync().unwrap();
+    let log = fs.into_device().log.into_inner();
+    let mut rng = Rng::new(381);
+    for cut in 0..=log.len() {
+        for land in [false, true] {
+            let img = crash_image(&base, &log, cut, &mut rng, land);
+            let mut fs = Fs::mount(MemDevice::from_image(img), MountOptions::default()).unwrap();
+            let got = fs.read_file("/large").unwrap();
+            assert!(got == old || got == new, "mixed generations at {cut}");
+            if cut == log.len() {
+                assert_eq!(got, new);
+            }
+            assert_fsck(&mut fs, "torn extent split");
+            let mut cursor = yarix_fs::Scrub::default();
+            for _ in 0..32 {
+                if fs.scrub_step(&mut cursor).unwrap() {
+                    break;
+                }
+            }
+            assert_eq!(cursor.blocks, 260);
+        }
+    }
+}

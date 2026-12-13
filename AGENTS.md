@@ -188,6 +188,15 @@ With an i8042 keyboard and a firmware framebuffer, init receives the display and
 handles to start the desktop. Base-system mode preserves the framebuffer console.
 Use bootlog for recent startup diagnostics. The native firmware surface uses a supervisor-only
 mapping and a separate userspace shadow VMO. Keep the standalone live desktop independent.
+New yarix-fs volumes use incompat bit 0 for CRC32C extent data. Preserve
+legacy unchecked volumes and keep the boot scrub bounded. Snapshot catalogs use incompat bit 1 and store their bitmap selector in
+superblock byte 146. Recovery (R on native x86, data-ro on ARM) must not format
+or write the data volume except to commit an explicitly requested snapshot
+rollback marker. Apply the marker only on writable mount before orphan cleanup.
+Test `xtask/tests/x86_snapshots.py` with both firmware paths. After `cargo xtask build`,
+build the yarix-fs and yarix-update pack examples and run
+`python3 xtask/tests/snapshot_update.py` with its isolated temporary key. Run
+`python3 xtask/tests/x86_try.py --mode recovery` under both firmware paths.
 Native BIOS and UEFI S/D modes share the temporary T storage policy. Never
 write a crash snapshot to a persistent disk in those modes. Verify with
 xtask/tests/x86_try.py --mode safe and --mode diagnostics under both firmware

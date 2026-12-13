@@ -34,7 +34,9 @@ impl Rng {
     }
     pub fn bytes(&mut self, n: usize) -> Vec<u8> {
         let tag = self.next() as u8;
-        (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(tag) ^ (i >> 9) as u8).collect()
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(tag) ^ (i >> 9) as u8)
+            .collect()
     }
 }
 
@@ -61,7 +63,11 @@ pub fn parent_of(p: &str) -> &str {
 }
 
 pub fn join(dir: &str, name: &str) -> String {
-    if dir == "/" { format!("/{name}") } else { format!("{dir}/{name}") }
+    if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
 }
 
 impl Model {
@@ -86,7 +92,11 @@ impl Model {
         None
     }
     pub fn children(&self, dir: &str) -> Vec<String> {
-        let pre = if dir == "/" { String::from("/") } else { format!("{dir}/") };
+        let pre = if dir == "/" {
+            String::from("/")
+        } else {
+            format!("{dir}/")
+        };
         self.m
             .range(pre.clone()..)
             .take_while(|(k, _)| k.starts_with(&pre))
@@ -95,11 +105,20 @@ impl Model {
             .collect()
     }
     pub fn files(&self) -> Vec<String> {
-        self.m.iter().filter(|(_, v)| matches!(v, Node::File(_))).map(|(k, _)| k.clone()).collect()
+        self.m
+            .iter()
+            .filter(|(_, v)| matches!(v, Node::File(_)))
+            .map(|(k, _)| k.clone())
+            .collect()
     }
     pub fn dirs(&self) -> Vec<String> {
         let mut v: Vec<String> = vec!["/".into()];
-        v.extend(self.m.iter().filter(|(_, v)| matches!(v, Node::Dir)).map(|(k, _)| k.clone()));
+        v.extend(
+            self.m
+                .iter()
+                .filter(|(_, v)| matches!(v, Node::Dir))
+                .map(|(k, _)| k.clone()),
+        );
         v
     }
 
@@ -110,7 +129,14 @@ impl Model {
         if self.exists(p) {
             return Err(Error::Exists);
         }
-        self.m.insert(p.into(), if kind == Kind::Dir { Node::Dir } else { Node::File(vec![]) });
+        self.m.insert(
+            p.into(),
+            if kind == Kind::Dir {
+                Node::Dir
+            } else {
+                Node::File(vec![])
+            },
+        );
         Ok(())
     }
 
@@ -179,7 +205,9 @@ impl Model {
         if let Some(e) = self.parent_err(to) {
             return Err(e);
         }
-        let Some(src) = self.m.get(from).cloned() else { return Err(Error::NotFound) };
+        let Some(src) = self.m.get(from).cloned() else {
+            return Err(Error::NotFound);
+        };
         if from == to {
             return Ok(());
         }
@@ -195,7 +223,12 @@ impl Model {
         }
         self.m.remove(to);
         let pre = format!("{from}/");
-        let moved: Vec<String> = self.m.range(pre.clone()..).take_while(|(k, _)| k.starts_with(&pre)).map(|(k, _)| k.clone()).collect();
+        let moved: Vec<String> = self
+            .m
+            .range(pre.clone()..)
+            .take_while(|(k, _)| k.starts_with(&pre))
+            .map(|(k, _)| k.clone())
+            .collect();
         let v = self.m.remove(from).unwrap();
         self.m.insert(to.into(), v);
         for k in moved {
@@ -250,7 +283,11 @@ pub fn assert_same(fs_model: &Model, model: &Model, ctx: &str) {
             Some(x) if x != v => {
                 if let (Node::File(a), Node::File(b)) = (x, v) {
                     let first = a.iter().zip(b).position(|(x, y)| x != y);
-                    panic!("{ctx}: {k} differs: fs len {} model len {} first diff {first:?}", a.len(), b.len());
+                    panic!(
+                        "{ctx}: {k} differs: fs len {} model len {} first diff {first:?}",
+                        a.len(),
+                        b.len()
+                    );
                 }
                 panic!("{ctx}: {k} differs in kind");
             }
@@ -271,7 +308,15 @@ pub fn assert_fsck<D: BlockDevice>(fs: &mut Fs<D>, ctx: &str) {
 
 pub fn new_fs(bytes: u64) -> Fs<MemDevice> {
     let dev = MemDevice::new(bytes);
-    yarix_fs::format(&dev, &FormatOptions { blocks: None, uuid: 42, time: 1 }).unwrap();
+    yarix_fs::format(
+        &dev,
+        &FormatOptions {
+            blocks: None,
+            uuid: 42,
+            time: 1,
+        },
+    )
+    .unwrap();
     Fs::mount(dev, MountOptions::default()).unwrap()
 }
 
@@ -302,7 +347,10 @@ pub struct RecDev {
 
 impl RecDev {
     pub fn new(image: Vec<u8>) -> RecDev {
-        RecDev { image: RefCell::new(image), log: RefCell::new(Vec::new()) }
+        RecDev {
+            image: RefCell::new(image),
+            log: RefCell::new(Vec::new()),
+        }
     }
     pub fn log_len(&self) -> usize {
         self.log.borrow().len()
@@ -335,7 +383,10 @@ impl BlockDevice for RecDev {
             return Err(Error::Io);
         }
         img[s..s + buf.len()].copy_from_slice(buf);
-        self.log.borrow_mut().push(Op::Write { lba, data: buf.to_vec() });
+        self.log.borrow_mut().push(Op::Write {
+            lba,
+            data: buf.to_vec(),
+        });
         Ok(())
     }
     fn flush(&self) -> Result<()> {
@@ -349,7 +400,10 @@ impl BlockDevice for RecDev {
 /// all, or torn (a random subset of its sectors), in random order.
 pub fn crash_image(base: &[u8], log: &[Op], cut: usize, rng: &mut Rng, all_land: bool) -> Vec<u8> {
     let mut img = base.to_vec();
-    let last_flush = log[..cut].iter().rposition(|o| matches!(o, Op::Flush)).map_or(0, |i| i + 1);
+    let last_flush = log[..cut]
+        .iter()
+        .rposition(|o| matches!(o, Op::Flush))
+        .map_or(0, |i| i + 1);
     let apply = |img: &mut Vec<u8>, lba: u64, data: &[u8]| {
         let s = lba as usize * 512;
         img[s..s + data.len()].copy_from_slice(data);

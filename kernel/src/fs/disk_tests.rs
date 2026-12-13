@@ -257,6 +257,28 @@ ktest!(
 );
 
 ktest!(
+    fn diskfs_crc_recovery() {
+        let (ram, fs) = fresh(4 << 20);
+        let root = fs.root();
+        let f = fs.create(&*root, "damaged", vfs::KIND_FILE, true).unwrap();
+        write_all(&*f, 0, &vec![0x5b; 8192]);
+        fs.sync().unwrap();
+        {
+            let mut image = ram.data.lock();
+            let block = image.chunks_exact_mut(4096).find(|b| b.iter().all(|&v| v == 0x5b)).unwrap();
+            block[47] ^= 1;
+        }
+        let writes = ram.writes.load(Ordering::Acquire);
+        let mounted = DiskFs::mount(ram.clone(), false, false).unwrap();
+        let bad = mounted.walk(&["damaged"]).unwrap();
+        assert_eq!(bad.read_at(0, &mut vec![0; 8192]), Err(Error::IO));
+        assert!(mounted.read_only() && mounted.has_errors());
+        assert_eq!(bad.write_at(0, b"x"), Err(Error::READ_ONLY));
+        assert_eq!(ram.writes.load(Ordering::Acquire), writes);
+    }
+);
+
+ktest!(
     fn diskfs_error_goes_read_only() {
         let (ram, fs) = fresh(4 << 20);
         let root = fs.root();

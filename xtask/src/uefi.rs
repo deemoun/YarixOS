@@ -4,8 +4,8 @@
 //!
 //! | partition | type | LBA range | contents |
 //! |---|---|---|---|
-//! | 1 `EFI System` | ESP (`C12A7328-…`) | 1 MiB .. 65 MiB | FAT32: `EFI/BOOT/BOOTAA64.EFI` (the loader), `vibeos/kernel`, `vibeos/system.img`, `vibeos/cmdline.txt` |
-//! | 2 `vibeOS data` | [`gpt::YARIX_DATA_TYPE`] | 65 MiB .. end | blank: the kernel formats it as yarix-fs and mounts it at `/data` when no other data disk is found |
+//! | 1 `EFI System` | ESP (`C12A7328-…`) | 1 MiB .. end of ESP | FAT32: `EFI/BOOT/BOOTAA64.EFI` (the loader), `vibeos/kernel`, `vibeos/system.img`, `vibeos/cmdline.txt` |
+//! | 2 `vibeOS data` | [`gpt::YARIX_DATA_TYPE`] | after ESP .. end | blank: the kernel formats it as yarix-fs and mounts it at `/data` when no other data disk is found |
 //!
 //! The file is sparse: only the GPT, the FAT metadata and the files are written.
 
@@ -17,8 +17,8 @@ use crate::fat;
 use crate::gpt::{self, Guid, Partition};
 
 const MIB: u64 = 1 << 20;
-/// ESP size: FAT32 with 512-byte clusters (see `fat.rs`), room for a few kernels and images.
-pub const ESP_MIB: u64 = 64;
+/// Minimum FAT32 system partition size.
+const ESP_MIB: u64 = 64;
 /// Default size of the data partition (like `disk.img`).
 pub const DATA_MIB: u64 = 256;
 
@@ -30,10 +30,18 @@ pub struct Contents<'a> {
     pub cmdline: &'a str,
 }
 
+impl Contents<'_> {
+    pub fn esp_mib(&self) -> u64 {
+        let bytes = (self.loader.len() + self.kernel.len() + self.system.len() + self.cmdline.len()) as u64;
+        // Reserve space for both FATs, directories, cluster rounding and the command header.
+        ESP_MIB.max((bytes + bytes / 32).div_ceil(MIB) + 2)
+    }
+}
+
 /// Writes the disk image at `out` (replacing it). Returns the bytes of ESP data used.
 pub fn write_image(out: &Path, c: &Contents<'_>, data_mib: u64) -> Result<u64, String> {
     let esp_first = MIB / gpt::SECTOR;
-    let esp_sectors = ESP_MIB * MIB / gpt::SECTOR;
+    let esp_sectors = c.esp_mib() * MIB / gpt::SECTOR;
     let data_first = esp_first + esp_sectors;
     let data_sectors = data_mib * MIB / gpt::SECTOR;
     // Backup GPT: entry array + header.
@@ -227,6 +235,19 @@ pub fn firmware() -> Result<(PathBuf, PathBuf), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esp_grows_for_large_system_images() {
+        let system = vec![0; 64 << 20];
+        let contents = Contents { loader: b"loader", kernel: b"kernel", system: &system, cmdline: "" };
+        assert!(contents.esp_mib() > ESP_MIB);
+        let path = crate::root().join("target").join(format!("large-esp-{}.img", std::process::id()));
+        write_image(&path, &contents, 16).unwrap();
+        verify_image(&path, &contents).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(len, (1 + contents.esp_mib() + 16) * MIB + 33 * 512);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn image_round_trip() {

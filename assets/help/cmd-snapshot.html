@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>snapshot — Manage read-only snapshots and recover files</title>
+<h1>snapshot — Manage read-only snapshots and recover files</h1>
+<h2>Syntax</h2><pre>snapshot list
+snapshot create NAME
+snapshot cat NAME /data/FILE
+snapshot restore NAME /data/FILE [/data/DEST]
+snapshot delete NAME
+snapshot retain COUNT
+snapshot rollback NAME --confirm</pre>
+<p>Create pins the committed /data tree. Choose a unique name outside the reserved pre-update- prefix. Cat reads historical bytes. Restore replaces the original unless you specify another destination. Use an alternate path to compare versions. Delete releases one snapshot. Retain sets the automatic update history to 1 through 16 and immediately prunes older automatic entries. Manual snapshots are separate. Rollback requires recovery boot (R on native x86 or data-ro on ARM) and replaces the whole volume at the next normal boot, including secrets and modules. Back up newer files first. Snapshots share the disk and cannot protect against device failure. Older kernels may refuse the snapshot format.</p>
+<h2>Try it</h2><pre>snapshot create before-edit
+snapshot list
+snapshot restore before-edit /data/notes.txt /data/old-notes.txt</pre>
+<h2>See also</h2><p><a href="cmd-storage.html">storage</a> · <a href="cmd-update.html">update</a> · <a href="cmd-sync.html">sync</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

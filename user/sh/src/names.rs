@@ -1,0 +1,10 @@
+/// Every builtin (for Tab completion; `run` is a prefix, not a command).
+pub const NAMES: &[&str] = &[
+    "cat", "cd", "clear", "cp", "date", "df", "echo", "exit", "export", "help", "history", "jobs",
+    "kill", "ls", "mem", "mic-test", "svc", "mkdir", "mv", "poweroff", "shutdown", "ps", "pwd", "reboot", "rm",
+    "rmdir", "run", "shift", "stat", "sync", "threads", "touch", "uname", "unset", "uptime",
+    "write", ":", ".", "[", "break", "continue", "false", "local", "printf", "read", "return",
+    "set", "source", "test", "true", "wait", "basename", "command", "dirname", "mktemp", "seq",
+    "sleep", "tee", "type", "which",
+];
+

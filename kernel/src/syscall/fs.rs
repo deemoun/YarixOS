@@ -26,6 +26,15 @@ pub const IO_CHUNK: usize = 256 * 1024;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
+        sys::FS_SNAPSHOT => {
+            let request = path(a[0], a[1])?;
+            let updater = proc::current().module_updater.load(core::sync::atomic::Ordering::Acquire);
+            let volume = fs::secret_volume().ok_or(Error::NOT_FOUND)?;
+            let out = volume.snapshot(&request, updater)?;
+            if out.len() > a[3] as usize { return Err(Error::BUFFER_TOO_SMALL); }
+            if !out.is_empty() { copy_to_user(a[2] as usize, &out)?; }
+            Ok(out.len() as u64)
+        }
         sys::FS_CHMOD => {
             if a[2] > 0o777 { return Err(Error::INVALID); }
             let p = path(a[0], a[1])?;

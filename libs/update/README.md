@@ -27,7 +27,11 @@ interface expected by the package. The host packer currently targets ABI 1.
 in the base image. Use `module-version` on both targets, or `calendar` on
 ARM64. Compile the module-version example with `YARIX_MODULE_VERSION=2` to
 give the updated executable visible output. The signed numeric version is
-supplied independently to the packer. Install publishes the package before
+supplied independently to the packer. After validation and version checks, both local install and remote apply
+require a durable pre-update snapshot of /data before the first store write.
+If snapshot creation fails, installation stops. Use `snapshot list` to inspect
+the saved generations and `snapshot retain N` to set automatic retention (1–16).
+Install publishes the package before
 switching the active record. `update status NAME` and `update list` display
 the active and previous versions. Zero selects the bundled copy.
 `update rollback NAME` swaps the two entries.

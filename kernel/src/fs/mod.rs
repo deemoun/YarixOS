@@ -119,6 +119,9 @@ pub trait FileSystem: Send + Sync {
     fn root(&self) -> Arc<dyn Node>;
     fn name(&self) -> &str;
     fn read_only(&self) -> bool;
+    fn snapshot(&self, _request: &str, _updater: bool) -> KResult<Vec<u8>> {
+        Err(Error::UNSUPPORTED)
+    }
     /// Resolves `comps` (no `.`/`..`) below the root.
     fn walk(&self, comps: &[&str]) -> KResult<Arc<dyn Node>> {
         let mut node = self.root();

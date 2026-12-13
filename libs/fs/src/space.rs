@@ -6,8 +6,8 @@
 //! the extent is queued in `pending`; [`Space::release_pending`] clears them at commit time.
 //! Blocks allocated by the open transaction are freed immediately.
 //!
-//! The bitmap is persisted at commit into one of two fixed regions (ping-pong by commit
-//! parity). `dirty_cur`/`dirty_prev` track which bitmap blocks changed in the last two
+//! The bitmap is persisted at commit into one of two fixed regions (ping-pong by allocation commit
+//! parity, skipping catalog-only commits). `dirty_cur`/`dirty_prev` track which bitmap blocks changed in the last two
 //! transactions: those are exactly the blocks in which the target region (last written two
 //! commits ago) differs from the new state.
 
@@ -21,6 +21,8 @@ const WORDS_PER_BM: usize = (BM_BITS / 64) as usize;
 
 pub(crate) struct Space {
     words: Vec<u64>,
+    // One bit per 64-block word. A set bit skips a fully allocated word.
+    full: Vec<u64>,
     pub total: u64,
     pub used: u64,
     pub pending: Vec<(u64, u64)>,
@@ -41,6 +43,7 @@ impl Space {
     pub fn new(total: u64, first: u64) -> Space {
         let nbm = total.div_ceil(BM_BITS);
         let mut s = Space {
+            full: vec![0; (nbm as usize * WORDS_PER_BM).div_ceil(64)],
             words: vec![0; nbm as usize * WORDS_PER_BM],
             total,
             used: 0,
@@ -104,7 +107,17 @@ impl Space {
             let lo = b % 64;
             let n = (64 - lo).min(end - b);
             let mask = if n == 64 { !0 } else { ((1u64 << n) - 1) << lo };
-            if used { self.words[w] |= mask } else { self.words[w] &= !mask }
+            if used {
+                self.words[w] |= mask
+            } else {
+                self.words[w] &= !mask
+            }
+            let bit = 1u64 << (w % 64);
+            if self.words[w] == u64::MAX {
+                self.full[w / 64] |= bit;
+            } else {
+                self.full[w / 64] &= !bit;
+            }
             b += n;
         }
         let mut g = start / BM_BITS;
@@ -112,12 +125,16 @@ impl Space {
             self.mark_dirty(g * BM_BITS);
             g += 1;
         }
-        if used { self.used += len } else { self.used -= len }
+        if used {
+            self.used += len
+        } else {
+            self.used -= len
+        }
         true
     }
 
     /// First free block in `from..to`.
-    fn next_free(&self, from: u64, to: u64) -> Option<u64> {
+    pub(crate) fn next_free(&self, from: u64, to: u64) -> Option<u64> {
         let mut b = from;
         while b < to {
             let w = self.words[(b / 64) as usize] | ((1u64 << (b % 64)) - 1);
@@ -125,13 +142,18 @@ impl Space {
                 let r = (b & !63) + (!w).trailing_zeros() as u64;
                 return (r < to).then_some(r);
             }
-            b = (b & !63) + 64;
+            let next = (b / 64 + 1) as usize;
+            if next * 64 >= to as usize {
+                return None;
+            }
+            let mask = !self.full[next / 64] & (u64::MAX << (next % 64));
+            b = ((next & !63) + mask.trailing_zeros() as usize) as u64 * 64;
         }
         None
     }
 
     /// Length of the free run at `b` (which is free), capped at `max`.
-    fn run_len(&self, b: u64, max: u64) -> u64 {
+    pub(crate) fn run_len(&self, b: u64, max: u64) -> u64 {
         let end = self.total.min(b + max);
         let mut x = b;
         while x < end {
@@ -229,7 +251,11 @@ impl Space {
 
     /// Marks `start..start+len` used (mount/format bookkeeping and allocation by callers).
     pub fn mark_used(&mut self, start: u64, len: u64) -> Result<()> {
-        if self.set_range(start, len, true) { Ok(()) } else { Err(Error::Corrupt) }
+        if self.set_range(start, len, true) {
+            Ok(())
+        } else {
+            Err(Error::Corrupt)
+        }
     }
 
     pub fn nbm(&self) -> u64 {
@@ -281,6 +307,12 @@ impl Space {
 
     /// Recounts `used` from the bits (after loading).
     pub fn recount(&mut self) -> u64 {
+        self.full.fill(0);
+        for (w, &bits) in self.words.iter().enumerate() {
+            if bits == u64::MAX {
+                self.full[w / 64] |= 1 << (w % 64);
+            }
+        }
         self.used = self.words.iter().map(|w| w.count_ones() as u64).sum();
         self.used
     }

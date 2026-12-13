@@ -61,7 +61,11 @@ impl<D: BlockDevice> Fs<D> {
     /// an orphan) by a directory of the right kind, the tree reachable from the root and
     /// acyclic. Returns `Err` only for device errors.
     pub fn fsck(&mut self) -> Result<FsckReport> {
-        let mut r = FsckReport { total_blocks: self.total, height: self.root_level as u64 + 1, ..Default::default() };
+        let mut r = FsckReport {
+            total_blocks: self.total,
+            height: self.root_level as u64 + 1,
+            ..Default::default()
+        };
         let total = self.total;
         let mut refs = vec![0u64; total.div_ceil(64) as usize];
         let err = |r: &mut FsckReport, s: String| {
@@ -80,6 +84,7 @@ impl<D: BlockDevice> Fs<D> {
         }
 
         let mut inodes: BTreeMap<Ino, Inode> = BTreeMap::new();
+        let mut data = vec![0u64; refs.len()];
         let mut inline: BTreeMap<Ino, u64> = BTreeMap::new();
         let mut exts: BTreeMap<Ino, Vec<Ext>> = BTreeMap::new();
         let mut dents: Vec<Dent> = Vec::new();
@@ -114,7 +119,11 @@ impl<D: BlockDevice> Fs<D> {
             }
             let g = node::txn(b);
             // Children are pushed in reverse so they pop (and items arrive) in key order.
-            let order: Vec<usize> = if level > 0 { (0..n).rev().collect() } else { (0..n).collect() };
+            let order: Vec<usize> = if level > 0 {
+                (0..n).rev().collect()
+            } else {
+                (0..n).collect()
+            };
             for s in order {
                 let k = node::key(b, s);
                 let low_ok = lo.is_none_or(|lo| k >= lo) || (level > 0 && s == 0);
@@ -138,12 +147,41 @@ impl<D: BlockDevice> Fs<D> {
                         Err(_) => err(&mut r, format!("inode {ino}: bad record")),
                     },
                     T_INLINE if k.b == 0 && ino > 0 => {
+                        if let Some(i) = inodes.get(&ino)
+                            && i.flags & PACKED != 0
+                        {
+                            let mut plain = vec![0; i.size as usize];
+                            if item.len() > crate::INLINE_MAX || crate::lz4::decode(&item, &mut plain).is_err() {
+                                err(&mut r, format!("inode {ino}: invalid LZ4 block"));
+                            }
+                        }
                         inline.insert(ino, item.len() as u64);
                     }
-                    T_EXTENT if ino > 0 => match Ext::decode(k.b, &item, self.data_start, total, g) {
+                    T_EXTENT if ino > 0 => match Ext::decode(k.b, &item, self.data_start, total, g, self.checked) {
                         Ok(e) => {
                             for d in e.disk..e.disk + e.len {
-                                if !mark(&mut refs, d) {
+                                if self.checked {
+                                    let expected = get32(&item, EXT_LEN + (d - e.disk) as usize * 4);
+                                    let actual = if e.txn == self.txn
+                                        && let Some(ci) = self.cache.find(d)
+                                    {
+                                        crate::crc::crc32c(&self.cache.buf(ci)[..])
+                                    } else {
+                                        self.disk.read(d, &mut self.stage[..BS])?;
+                                        crate::crc::crc32c(&self.stage[..BS])
+                                    };
+                                    if actual != expected {
+                                        err(
+                                            &mut r,
+                                            format!(
+                                                "inode {ino} file block {} disk block {d}: CRC32C expected {expected:08x}, got {actual:08x}",
+                                                e.fb + d - e.disk
+                                            ),
+                                        );
+                                    }
+                                }
+                                let fresh = mark(&mut data, d);
+                                if !mark(&mut refs, d) && (!self.shared || fresh) {
                                     err(&mut r, format!("block {d} referenced twice (extent of {ino})"));
                                 }
                             }
@@ -172,6 +210,12 @@ impl<D: BlockDevice> Fs<D> {
             }
         }
 
+        if let Err(e) = self.trace_snapshots(&mut refs, true) {
+            if e != Error::Corrupt {
+                return Err(e);
+            }
+            err(&mut r, format!("invalid snapshot tree or file checksum"));
+        }
         // Space map.
         let pending: BTreeSet<u64> = self.space.pending.iter().flat_map(|&(s, l)| s..s + l).collect();
         let mut used = 0;
@@ -223,11 +267,14 @@ impl<D: BlockDevice> Fs<D> {
                 if names != 0 {
                     err(&mut r, String::from("root has a directory entry"));
                 }
-            } else if x.nlink == 1 {
-                if names != 1 {
+            } else if x.nlink > 0 {
+                if names != x.nlink as usize {
                     err(&mut r, format!("inode {ino} has {names} names"));
-                } else if named[&ino][0].dir != x.parent {
-                    err(&mut r, format!("inode {ino}: parent {} but named in {}", x.parent, named[&ino][0].dir));
+                } else if x.is_dir() && named[&ino][0].dir != x.parent {
+                    err(
+                        &mut r,
+                        format!("inode {ino}: parent {} but named in {}", x.parent, named[&ino][0].dir),
+                    );
                 }
                 if orphans.contains(&ino) {
                     err(&mut r, format!("inode {ino} is linked and an orphan"));
@@ -242,7 +289,10 @@ impl<D: BlockDevice> Fs<D> {
                 }
                 let n = entries.get(&ino).copied().unwrap_or(0);
                 if n != x.nentries {
-                    err(&mut r, format!("directory {ino}: {} entries recorded, {n} found", x.nentries));
+                    err(
+                        &mut r,
+                        format!("directory {ino}: {} entries recorded, {n} found", x.nentries),
+                    );
                 }
                 continue;
             }
@@ -252,9 +302,12 @@ impl<D: BlockDevice> Fs<D> {
                 err(&mut r, format!("file {ino}: inline flag mismatch"));
             }
             if let Some(&l) = has_inline
-                && (l != x.size || exts.contains_key(&ino) || x.blocks != 0)
+                && ((x.flags & PACKED == 0 && l != x.size) || exts.contains_key(&ino) || x.blocks != 0)
             {
-                err(&mut r, format!("file {ino}: inline length {l} vs size {} / has extents", x.size));
+                err(
+                    &mut r,
+                    format!("file {ino}: inline length {l} vs size {} / has extents", x.size),
+                );
             }
             let mut sum = 0;
             let mut prev_end = 0;
@@ -264,13 +317,19 @@ impl<D: BlockDevice> Fs<D> {
                     err(&mut r, format!("file {ino}: overlapping extents at {}", e.fb));
                 }
                 if e.end() > limit {
-                    err(&mut r, format!("file {ino}: extent {}+{} beyond size {}", e.fb, e.len, x.size));
+                    err(
+                        &mut r,
+                        format!("file {ino}: extent {}+{} beyond size {}", e.fb, e.len, x.size),
+                    );
                 }
                 prev_end = e.end();
                 sum += e.len;
             }
             if sum != x.blocks {
-                err(&mut r, format!("file {ino}: {} blocks recorded, {sum} mapped", x.blocks));
+                err(
+                    &mut r,
+                    format!("file {ino}: {} blocks recorded, {sum} mapped", x.blocks),
+                );
             }
         }
         for &ino in exts.keys().chain(inline.keys()) {
@@ -285,7 +344,7 @@ impl<D: BlockDevice> Fs<D> {
         }
         r.orphans = orphans.len() as u64;
 
-        // Reachability: every linked inode is reachable from the root exactly once.
+        // Reachability: every linked inode is reachable, directories exactly once.
         let mut children: BTreeMap<Ino, Vec<Ino>> = BTreeMap::new();
         for d in &dents {
             children.entry(d.dir).or_default().push(d.child);
@@ -297,13 +356,13 @@ impl<D: BlockDevice> Fs<D> {
             for &c in children.get(&x).map(|v| v.as_slice()).unwrap_or(&[]) {
                 if seen.insert(c) {
                     q.push_back(c);
-                } else {
-                    err(&mut r, format!("inode {c} reached twice (cycle or hard link)"));
+                } else if inodes.get(&c).is_none_or(|i| i.is_dir()) {
+                    err(&mut r, format!("directory {c} reached twice"));
                 }
             }
         }
         for (&ino, x) in &inodes {
-            if x.nlink == 1 && !seen.contains(&ino) {
+            if x.nlink > 0 && !seen.contains(&ino) {
                 err(&mut r, format!("inode {ino} unreachable from the root"));
             }
         }

@@ -55,19 +55,33 @@
 //!   |------|------------|-------|
 //!   | inode | 0 | 64 bytes: kind, mode, nlink, size, blocks, parent, crtime, mtime (ns), entry count, flags |
 //!   | inline data | 0 | the file's bytes, for files of at most [`INLINE_MAX`] bytes |
-//!   | extent | file block | disk block, length, generation (64-bit everything) |
+//!   | extent | file block | disk block, length, generation (u64), then one CRC32C per block with DATA_CRC |
 //!   | dir entry | `hash48(name) << 16 \| collision` | child inode, kind, name (≤ 255 bytes UTF-8) |
 //!   | orphan | inode (under inode 0) | — (unlinked while open; reclaimed at mount) |
 //!
-//!   Small files cost one tree item next to their inode (no data block); large files are a
-//!   handful of extents (allocation keeps appends contiguous, so a file written sequentially
-//!   is typically one extent); holes are unmapped ranges. A directory's entries are
+//!   Small files cost one tree item next to their inode (no data block); checked extents
+//!   span up to 256 blocks (1 MiB); holes are unmapped ranges. A directory's entries are
 //!   contiguous in key space and found with one descent by name hash, so directories with
 //!   many thousands of entries stay O(log n).
 //!
 //! **Limits**: volumes 1 MiB to 256 TiB (2^36 blocks; the bitmap is kept in RAM at 32 KiB
 //! per GiB), files up to 2^50 bytes, names up to 255 bytes, 2^60 inode numbers (never
 //! reused), 65535 names per 48-bit hash value. No hard links or symlinks.
+//!
+//! ## Snapshots
+//!
+//! Incompat bit 2 enables multiple names per regular inode and tagged inline
+//! symlink or LZ4 records. Bit 3 permits shared file extents. The live extra
+//! owner counts are derived on writable mount, before orphan reclamation.
+//!
+//! Incompat bit 1 enables the snapshot catalog in the checksummed superblock.
+//! Bytes 128..148 store the active base, pending rollback, retention count,
+//! entry count and bitmap parity adjustment. Up to 32 records start at byte 160.
+//! A catalog-only commit flips the adjustment so both slots name the same bitmap.
+//! Regular commits alternate bitmap regions as before. A clean snapshot requires
+//! one superblock write and a flush. Deletion traces all surviving roots before
+//! publishing reclaimed space. When a base is deleted, an exact pin bitmap
+//! protects extents still shared with other branches until a new base is saved.
 //!
 //! ## Crash consistency
 //!
@@ -76,7 +90,7 @@
 //! or torn at sector granularity. Nothing is assumed about sector atomicity.
 //!
 //! **Mechanism: copy-on-write with an atomic superblock switch.** The disk always holds a
-//! complete committed state (superblock *S*, the tree it points to, bitmap region *S % 2*),
+//! complete committed state (superblock *S*, the tree it points to, bitmap region selected by *S*),
 //! and the open transaction never writes any block of it:
 //!
 //! - a tree node or file block from an older generation is never modified: it is copied to a
@@ -105,7 +119,9 @@
 //! Every node is fully validated when read (bounds of every slot and value, no overlap, key
 //! order), so damaged metadata yields [`Error::Corrupt`], never a panic or out-of-bounds
 //! access; every loop over the tree advances monotonically, so damage cannot cause a hang.
-//! File data is not checksummed.
+//! New volumes set incompat bit 0 (DATA_CRC). Every mapped 4 KiB file block, including
+//! padding, has a CRC32C in its extent item. Inline bytes share the leaf checksum.
+//! Volumes without this bit retain their original unchecked extent format.
 //!
 //! **Failures**: an I/O or corruption error in the middle of a modification poisons the
 //! open transaction ([`Error::Poisoned`] for every later modification and `sync`); the disk
@@ -210,6 +226,12 @@ const _: () = {
     assert_send::<Fs<MemDevice>>();
 };
 pub use fsck::FsckReport;
+mod integrity;
+mod snapshot;
+mod lz4;
+mod storage;
+pub mod permissions;
+pub use integrity::{DataFault, Scrub};
 pub use mem::{IoCounts, MemDevice};
 
 /// Filesystem block size in bytes.
@@ -248,7 +270,7 @@ pub enum Error {
     Invalid,
     /// The offset or size is beyond the maximum file size.
     FileTooLarge,
-    /// On-disk metadata failed validation (checksum, bounds, structure).
+    /// On-disk metadata or file data failed validation (checksum, bounds, structure).
     Corrupt,
     /// The filesystem is mounted read-only (or the device is read-only).
     ReadOnly,
@@ -291,6 +313,10 @@ pub trait BlockDevice {
     fn write_blocks(&self, lba: u64, buf: &[u8]) -> Result<()>;
     /// Makes every completed write durable.
     fn flush(&self) -> Result<()>;
+    /// Deallocate an unused sector range.
+    fn discard(&self, _sector: u64, _count: u64) -> Result<()> {
+        Err(Error::Unsupported)
+    }
 }
 
 macro_rules! forward_dev {
@@ -302,6 +328,7 @@ macro_rules! forward_dev {
             fn read_blocks(&self, lba: u64, buf: &mut [u8]) -> Result<()> { (**self).read_blocks(lba, buf) }
             fn write_blocks(&self, lba: u64, buf: &[u8]) -> Result<()> { (**self).write_blocks(lba, buf) }
             fn flush(&self) -> Result<()> { (**self).flush() }
+            fn discard(&self, s: u64, n: u64) -> Result<()> { (**self).discard(s, n) }
         }
     )*};
 }
@@ -335,7 +362,7 @@ pub struct Stat {
     pub mtime: u64,
     /// Directories: number of entries.
     pub entries: u64,
-    /// Containing directory (the root is its own parent).
+    /// Canonical parent for directories. A file with multiple names has no unique parent.
     pub parent: Ino,
     /// 0 once unlinked (the inode lives on while open).
     pub nlink: u32,

@@ -71,6 +71,15 @@ pub mod raw {
     }
     use crate::env::absolute as abs;
 
+    /// Manage persistent data snapshots or read one versioned file chunk.
+    pub fn snapshot(request: &str) -> Result<Vec<u8>> {
+        let (a, l) = p(request);
+        let mut out = alloc::vec![0; 32768 + 10];
+        let n = call(nr::FS_SNAPSHOT, [a, l, out.as_mut_ptr() as u64, out.len() as u64, 0, 0])?;
+        out.truncate(n as usize);
+        Ok(out)
+    }
+
     pub fn chmod(path: &str, mode: u32) -> Result<()> {
         let path = abs(path);
         let (a, l) = p(&path);

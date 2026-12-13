@@ -1,6 +1,7 @@
 //! vibeOS build tool: `cargo xtask <build|run|test> [options]`.
 
 mod agentkey;
+mod manuals;
 mod consolecheck;
 mod disk;
 mod e2e;
@@ -447,7 +448,7 @@ fn write_uefi_image(
         out.display(),
         loader.len().div_ceil(1024),
         used / 1024,
-        uefi::ESP_MIB,
+        c.esp_mib(),
         data_mib
     );
     Ok(())

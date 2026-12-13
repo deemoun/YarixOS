@@ -329,6 +329,7 @@ pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, Str
             hosts.extend_from_slice(crate::tlsserve::TEST_HOSTS.as_bytes());
         }
     }
+    crate::manuals::install(&mut files)?;
     let img = pack(&files);
     std::fs::write(&out, &img).map_err(|e| e.to_string())?;
     eprintln!(

@@ -14,6 +14,7 @@ struct Blk {
     buf: usize,
     hdr: usize,
     sectors: u64,
+    discard_max: u32,
     ro: bool,
     failed: core::cell::Cell<bool>,
 }
@@ -23,7 +24,7 @@ impl Blk {
         if dev.config_len() < 8 {
             return None;
         }
-        let features = dev.begin((1 << 5) | (1 << 9))?;
+        let features = dev.begin((1 << 5) | (1 << 9) | (1 << 13))?;
         let queue = dev.queue(0)?;
         let sectors = dev.config(0, 4) as u64 | ((dev.config(4, 4) as u64) << 32);
         dev.enable();
@@ -33,13 +34,18 @@ impl Blk {
             buf: memory::pages(0),
             hdr: memory::pages(0),
             sectors,
+            discard_max: if features & (1 << 13) != 0 && dev.config_len() >= 48 && dev.config(40, 4) > 0 {
+                dev.config(36, 4)
+            } else {
+                0
+            },
             ro: features & (1 << 5) != 0 || features & (1 << 9) == 0,
             failed: false.into(),
         })
     }
     fn request(&self, op: u32, lba: u64, len: usize) -> yarix_fs::Result<()> {
         if self.failed.get()
-            || !len.is_multiple_of(512)
+            || (!len.is_multiple_of(512) && !(op == 11 && len == 16))
             || len > 4096
             || lba
                 .checked_add((len / 512) as u64)
@@ -108,6 +114,30 @@ impl BlockDevice for Blk {
                 core::ptr::copy_nonoverlapping(chunk.as_ptr(), self.buf as *mut u8, chunk.len());
             }
             self.request(1, lba + i as u64 * 8, chunk.len())?;
+        }
+        Ok(())
+    }
+    fn discard(&self, mut lba: u64, mut n: u64) -> yarix_fs::Result<()> {
+        if self.ro {
+            return Err(Error::ReadOnly);
+        }
+        if self.discard_max == 0 {
+            return Err(Error::Unsupported);
+        }
+        if self.failed.get() || lba.checked_add(n).is_none_or(|end| end > self.sectors) {
+            return Err(Error::Io);
+        }
+        while n > 0 {
+            let chunk = n.min(self.discard_max as u64);
+            // SAFETY: serialized requests own the aligned bounce page until completion.
+            // The high 32 bits of chunk encode zero flags on little endian x86.
+            unsafe {
+                (self.buf as *mut u64).write_volatile(lba);
+                ((self.buf + 8) as *mut u64).write_volatile(chunk);
+            }
+            self.request(11, 0, 16)?;
+            n -= chunk;
+            lba += chunk;
         }
         Ok(())
     }
@@ -194,12 +224,14 @@ pub fn mount() {
         let _=DEVICE.set(node);
         *PARTITIONS.0.borrow_mut()=crate::storage_inventory::partitions(&*dev,0);
         crate::warn!("data disk: {} sectors", dev.num_blocks());
-        let options = MountOptions {clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default()};
+        let options = MountOptions {read_only: super::platform::recovery(), clock: Some(alloc::boxed::Box::new(crate::tasks::file_time_ns)), ..Default::default()};
         let dev: &'static dyn BlockDevice = alloc::boxed::Box::leak(dev);
         // SAFETY: boot owns this slot until userspace starts.
         unsafe { *RAW.0.get() = Some(dev); }
         match data_partition::data_device(dev).and_then(|data|Fs::mount(data, options)) {
             Ok(fs) => {
+                if fs.is_read_only() { crate::console::output(b"Read-only /data recovery\n"); }
+                if !fs.data_checksums() { crate::warn!("legacy /data: no data checksums"); }
                 // SAFETY: one-time installation before init starts.
                 unsafe {
                     *VOLUME.0.get() = Some(fs);
@@ -253,9 +285,32 @@ fn with<T>(
     if FS_BUSY.swap(true,Ordering::Acquire){return Err(yarixos_abi::err::BUSY)}
     // SAFETY: no reentrancy; IRQ handlers do not access the mounted FS.
     let volume = unsafe { &mut *VOLUME.0.get() };
-    let result=volume.as_mut().ok_or(yarixos_abi::err::NOT_FOUND).and_then(|v|f(v).map_err(errno));
+    let result = volume.as_mut().map(f);
+    if let Some(fs) = volume.as_ref()
+        && (fs.is_poisoned() || fs.data_fault().is_some()
+            || (!fs.is_read_only() && matches!(result, Some(Err(Error::Corrupt | Error::Io)))))
+    {
+        DATA_ERROR.store(true, Ordering::Release);
+        crate::warn!("/data failure {:?}, reopening read-only", fs.data_fault());
+        crate::bootlog::append(b"/data error: reopening read-only\n");
+        let dev = volume.take().unwrap().into_device();
+        *volume = Fs::mount(dev, MountOptions { read_only:true, ..Default::default() }).ok();
+    }
     FS_BUSY.store(false,Ordering::Release);
-    result
+    result.ok_or(yarixos_abi::err::NOT_FOUND)?.map_err(errno)
+}
+pub fn snapshot(request: &str, updater: bool) -> Result<Vec<u8>, i64> {
+    with(|fs| fs.snapshot_request(request, super::platform::recovery(), updater))
+}
+
+pub fn scrub(cursor: &mut yarix_fs::Scrub) -> bool {
+    match with(|fs| if fs.data_checksums() {fs.scrub_step(cursor)} else {Ok(true)}) {
+        Ok(done) => done,
+        Err(e) => {
+            crate::warn!("scrub stopped after {} blocks: {}", cursor.blocks, e);
+            true
+        }
+    }
 }
 pub fn sync() -> Result<(), i64> {
     with(|fs| fs.sync())
@@ -393,7 +448,7 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
     with(|fs| {fs.rename_path(from,to)?; fs.sync()})
 }
 
-pub fn stats()->Result<yarixos_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=yarixos_abi::StatFs{fs_id:2,flags:if fs.is_read_only(){yarixos_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..b"yarix-fs".len()].copy_from_slice(b"yarix-fs");Ok(st)})}
+pub fn stats()->Result<yarixos_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=yarixos_abi::StatFs{fs_id:2,flags:if DATA_ERROR.load(Ordering::Acquire){yarixos_abi::fs::FLAG_READ_ONLY | yarixos_abi::fs::FLAG_ERRORS}else if fs.is_read_only(){yarixos_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..b"yarix-fs".len()].copy_from_slice(b"yarix-fs");Ok(st)})}
 
 pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
     with(|fs| { fs.set_mode(ino,mode)?; fs.sync() })
@@ -402,6 +457,7 @@ pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
 // Keep the last fault on a mounted data volume. Never enter a failing
 // filesystem recursively, allocate during allocator failure or touch raw media.
 use core::sync::atomic::{AtomicBool,Ordering};
+static DATA_ERROR:AtomicBool=AtomicBool::new(false);
 static FS_BUSY:AtomicBool=AtomicBool::new(false);
 static MOUNTED:AtomicBool=AtomicBool::new(false);
 static SAVING:AtomicBool=AtomicBool::new(false);

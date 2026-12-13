@@ -1,0 +1,12 @@
+[package]
+name = "man"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "man"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

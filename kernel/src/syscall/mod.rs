@@ -112,6 +112,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::CLOCK_TIMEZONE => "clock_timezone",
         sys::CLOCK_SET_TIMEZONE => "clock_set_timezone",
         sys::FS_CHMOD => "fs_chmod",
+        sys::FS_SNAPSHOT => "fs_snapshot",
         sys::FS_MKDIR => "fs_mkdir",
         sys::FS_UNLINK => "fs_unlink",
         sys::FS_RMDIR => "fs_rmdir",

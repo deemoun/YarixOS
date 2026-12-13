@@ -84,6 +84,9 @@ impl yarix_fs::BlockDevice for KDev {
     fn flush(&self) -> yarix_fs::Result<()> {
         self.0.flush().map_err(blk_err)
     }
+    fn discard(&self, lba: u64, n: u64) -> yarix_fs::Result<()> {
+        self.0.discard(lba, n).map_err(blk_err)
+    }
 }
 
 /// yarix-fs error -> syscall error.
@@ -234,7 +237,11 @@ impl DiskFs {
             return Err(Error::IO);
         };
         let r = f(fs);
-        self.after(&mut g);
+        if matches!(r, Err(yarix_fs::Error::Corrupt)) && fs.data_fault().is_none() && !fs.is_read_only() {
+            self.degrade(&mut g);
+        } else {
+            self.after(&mut g);
+        }
         r.map_err(map_err)
     }
 
@@ -300,7 +307,10 @@ impl DiskFs {
 
     fn after(&self, g: &mut Inner) {
         let Some(fs) = g.fs.as_ref() else { return };
-        if fs.is_poisoned() {
+        if let Some(fault) = fs.data_fault() {
+            warn!("fs: {}: CRC32C mismatch {:?}", self.label, fault);
+            self.degrade(g);
+        } else if fs.is_poisoned() {
             self.degrade(g);
         } else if fs.has_unsynced_changes() && self.due.load(Ordering::Acquire) == 0 {
             self.due
@@ -323,6 +333,28 @@ impl DiskFs {
         match Fs::mount(fs.into_device(), mount_options(true)) {
             Ok(f) => g.fs = Some(f),
             Err(e) => warn!("fs: {}: read-only remount failed ({}); unusable", self.label, e),
+        }
+    }
+
+    fn scrub(self: Arc<Self>) {
+        let mut cursor = yarix_fs::Scrub::default();
+        loop {
+            crate::sched::sleep(core::time::Duration::from_millis(25));
+            let mut g = self.lock();
+            let Some(fs) = g.fs.as_mut() else { return };
+            if !fs.data_checksums() {
+                info!("fs: {}: legacy volume, data checksums unavailable", self.label);
+                return;
+            }
+            match fs.scrub_step(&mut cursor) {
+                Ok(false) => continue,
+                Ok(true) => info!("fs: {}: scrub verified {} data blocks", self.label, cursor.blocks),
+                Err(e) => {
+                    warn!("fs: {}: scrub failed after {} blocks: {} {:?}", self.label, cursor.blocks, e, fs.data_fault());
+                    self.degrade(&mut g);
+                }
+            }
+            return;
         }
     }
 
@@ -388,6 +420,10 @@ impl DiskFs {
 }
 
 impl FileSystem for DiskFs {
+    fn snapshot(&self, request: &str, updater: bool) -> KResult<Vec<u8>> {
+        self.op(|fs| fs.snapshot_request(request, bootargs::has("data-ro"), updater))
+    }
+
     fn root(&self) -> Arc<dyn Node> {
         self.node(ROOT_INO, vfs::KIND_DIR)
     }
@@ -659,6 +695,7 @@ impl Node for DiskNode {
 
 /// Boot: finds the data disk and mounts it at `/data` (see the module docs).
 pub fn mount_data() {
+    let recovery = bootargs::has("data-ro");
     let want = bootargs::value("data");
     if want == Some("none") {
         info!("fs: data=none, no data disk");
@@ -684,7 +721,7 @@ pub fn mount_data() {
         let probe = yarix_fs::probe(&KDev(dev.clone()));
         let fresh = match probe {
             Ok(Probe::YarixFs) => false,
-            Ok(Probe::Blank) if !dev.read_only() => {
+            Ok(Probe::Blank) if !recovery && !dev.read_only() => {
                 if let Err(e) = DiskFs::format(&dev) {
                     warn!("fs: {}: format failed: {}", name, e);
                     continue;
@@ -704,7 +741,7 @@ pub fn mount_data() {
                 continue;
             }
         };
-        let fs = match DiskFs::mount(dev.clone(), dev.read_only(), true) {
+        let fs = match DiskFs::mount(dev.clone(), recovery || dev.read_only(), true) {
             Ok(f) => f,
             Err(e) => {
                 warn!("fs: {}: yarix-fs volume does not mount ({}), left untouched", name, e);
@@ -738,6 +775,10 @@ pub fn mount_data() {
         let st = fs.statfs().unwrap_or_default();
         if super::mount_with("/data", fs.clone(), true).is_err() {
             return;
+        }
+        let scan = fs.clone();
+        if crate::sched::spawn("fs-scrub", move || scan.scrub()).is_err() {
+            warn!("fs: cannot start background scrub");
         }
         info!(
             "fs: /data: {} MiB on {}{}{}, {} MiB free, mounted in {} us",

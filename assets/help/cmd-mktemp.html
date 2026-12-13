@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>mktemp — Create a unique temporary file or directory</title>
+<h1>mktemp — Create a unique temporary file or directory</h1>
+<h2>Syntax</h2><pre>mktemp [-d] [TEMPLATE]</pre>
+<p>Use -d for a directory. A template ends in X characters replaced with random characters. The default location is TMPDIR, normally /data/tmp. Save the printed name and remove it after use.</p>
+<h2>Try it</h2><pre>tmp=$(mktemp) &amp;&amp; echo &quot;$tmp&quot;</pre>
+<h2>See also</h2><p><a href="cmd-rm.html">rm</a> · <a href="cmd-rmdir.html">rmdir</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

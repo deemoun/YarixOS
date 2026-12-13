@@ -59,6 +59,16 @@ impl BlockDevice for Partition {
     fn flush(&self) -> Result<(), BlockError> {
         self.disk.flush()
     }
+    fn discard(&self, lba: u64, n: u64) -> Result<(), BlockError> {
+        if self.read_only() {
+            return Err(BlockError::ReadOnly);
+        }
+        if lba.checked_add(n).is_none_or(|end| end > self.num_blocks()) {
+            return Err(BlockError::OutOfRange);
+        }
+        self.disk
+            .discard(self.start.checked_add(lba).ok_or(BlockError::OutOfRange)?, n)
+    }
 }
 
 /// CRC-32 (IEEE, reflected) as GPT uses it.

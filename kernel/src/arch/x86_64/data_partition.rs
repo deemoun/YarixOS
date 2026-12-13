@@ -42,6 +42,15 @@ impl BlockDevice for Slice {
     fn flush(&self) -> Result<()> {
         self.disk.flush()
     }
+    fn discard(&self, lba: u64, n: u64) -> Result<()> {
+        if self.read_only() {
+            return Err(Error::ReadOnly);
+        }
+        if lba.checked_add(n).is_none_or(|end| end > self.count) {
+            return Err(Error::Invalid);
+        }
+        self.disk.discard(self.first.checked_add(lba).ok_or(Error::Invalid)?, n)
+    }
 }
 
 pub(super) fn data_device(

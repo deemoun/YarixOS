@@ -38,7 +38,11 @@ pub struct MountOptions {
 
 impl Default for MountOptions {
     fn default() -> Self {
-        MountOptions { read_only: false, cache_bytes: 4 << 20, clock: None }
+        MountOptions {
+            read_only: false,
+            cache_bytes: 4 << 20,
+            clock: None,
+        }
     }
 }
 
@@ -74,7 +78,15 @@ pub struct Fs<D: BlockDevice> {
     pub(crate) next_ino: u64,
     uuid: u64,
     format_time: u64,
-    ro: bool,
+    pub(crate) ro: bool,
+    pub(crate) storage: bool,
+    pub(crate) shared: bool,
+    pub(crate) extra: crate::storage::Shares,
+    pub(crate) pins: Vec<u64>,
+    pub(crate) recovery: bool,
+    pub(crate) catalog: crate::snapshot::Catalog,
+    pub(crate) checked: bool,
+    pub(crate) fault: Option<crate::DataFault>,
     /// `mutations` at the last commit: the open transaction has changes iff they differ.
     clean_mark: u64,
     poisoned: Option<Error>,
@@ -163,6 +175,7 @@ pub fn format<D: BlockDevice>(dev: &D, opts: &FormatOptions) -> Result<()> {
     }
     disk.flush()?;
     let sb = Super {
+        incompat: DATA_CRC,
         total,
         seq: 1,
         root,
@@ -232,12 +245,13 @@ impl<D: BlockDevice> Fs<D> {
     ///
     /// Reads both superblocks, the bitmap of the newest valid commit (32 KiB per GiB, in a few
     /// large requests) and the root node. A read-write mount then reclaims orphans (files
-    /// unlinked while open when the system went down). No full-disk scan ever happens.
+    /// unlinked while open when the system went down). Rollback and rebuilding pins after base deletion also trace retained trees.
     pub fn mount(dev: D, opts: MountOptions) -> Result<Fs<D>> {
         let (spb, dev_blocks) = geometry(&dev)?;
         let disk = Disk { dev, spb };
         let mut b = boxed_block();
         let mut best: Option<Super> = None;
+        let mut selected = boxed_block();
         let mut foreign = false;
         for slot in 0..SB_SLOTS {
             disk.read(slot, &mut b[..])?;
@@ -249,6 +263,7 @@ impl<D: BlockDevice> Fs<D> {
                 && best.is_none_or(|x| s.seq > x.seq)
             {
                 best = Some(s);
+                core::mem::swap(&mut selected, &mut b);
             }
         }
         let sb = match best {
@@ -262,11 +277,13 @@ impl<D: BlockDevice> Fs<D> {
         if !sb.sane(dev_blocks) {
             return Err(Error::Corrupt);
         }
+        let catalog = crate::snapshot::Catalog::decode(&sb, &selected[..])?;
+        let recovery = opts.read_only && !disk.dev.read_only() && sb.ro_compat == 0 && sb.compat == 0;
         let ro = opts.read_only || disk.dev.read_only() || sb.ro_compat & !RO_COMPAT_KNOWN != 0;
         let nbm = sb.bm_blocks;
         let data_start = SB_SLOTS + 2 * nbm;
         let mut space = Space::new(sb.total, data_start);
-        let region = sb.bm_start[(sb.seq % 2) as usize];
+        let region = sb.bm_start[(sb.seq % 2) as usize ^ catalog.flip as usize];
         let mut stage = vec![0u8; IO_MAX * BS];
         let mut g = 0;
         while g < nbm {
@@ -300,6 +317,14 @@ impl<D: BlockDevice> Fs<D> {
             uuid: sb.uuid,
             format_time: sb.format_time,
             ro,
+            catalog,
+            recovery,
+            storage: sb.incompat & STORAGE != 0,
+            shared: sb.incompat & SHARED != 0,
+            extra: Default::default(),
+            pins: Vec::new(),
+            checked: sb.incompat & DATA_CRC != 0,
+            fault: None,
             clean_mark: 0,
             poisoned: None,
             mutations: 0,
@@ -310,6 +335,13 @@ impl<D: BlockDevice> Fs<D> {
             stage,
             clock: opts.clock,
         };
+        if !fs.ro {
+            fs.apply_rollback()?;
+            fs.rebuild_pins()?;
+            if fs.shared {
+                fs.rebuild_shares()?;
+            }
+        }
         fs.nget(fs.root, fs.root_level, fs.seq)?;
         let ri = fs.inode(ROOT_INO)?;
         if !ri.is_dir() {
@@ -364,6 +396,9 @@ impl<D: BlockDevice> Fs<D> {
     /// the changed bitmap blocks and a superblock, with two device flushes). No-op when
     /// nothing changed.
     pub fn sync(&mut self) -> Result<()> {
+        if self.fault.is_some() {
+            return Err(Error::Corrupt);
+        }
         if self.ro {
             return Ok(());
         }
@@ -386,7 +421,9 @@ impl<D: BlockDevice> Fs<D> {
             return Err(Error::Unsupported);
         }
         self.sync()?;
-        if blocks == self.total { return Ok(()); }
+        if blocks == self.total {
+            return Ok(());
+        }
         if (blocks..self.total).any(|block| self.space.is_used(block)) {
             return Err(Error::NoSpace);
         }
@@ -407,6 +444,19 @@ impl<D: BlockDevice> Fs<D> {
             uuid: self.uuid,
             seq: self.seq,
         }
+    }
+
+    /// Whether all extent blocks carry CRC32C checksums.
+    pub fn data_checksums(&self) -> bool {
+        self.checked
+    }
+    /// First data mismatch since mount.
+    pub fn data_fault(&self) -> Option<crate::DataFault> {
+        self.fault
+    }
+    pub(crate) fn freeze(&mut self, fault: crate::DataFault) {
+        self.fault.get_or_insert(fault);
+        self.ro = true;
     }
 
     /// Format time recorded in the superblock.
@@ -473,7 +523,7 @@ impl<D: BlockDevice> Fs<D> {
         let s = self.txn;
         self.space.release_pending()?;
         self.cache.writeback(&self.disk)?;
-        let region = self.bm_start[(s % 2) as usize];
+        let region = self.bm_start[(s % 2) as usize ^ self.catalog.flip as usize];
         let nbm = self.space.nbm();
         let mut g = 0;
         while g < nbm {
@@ -494,7 +544,19 @@ impl<D: BlockDevice> Fs<D> {
             g += n;
         }
         self.disk.flush()?;
+        self.write_super()?;
+        self.space.committed();
+        Ok(())
+    }
+
+    pub(crate) fn write_super(&mut self) -> Result<()> {
+        let s = self.txn;
+        let nbm = self.space.nbm();
         let sb = Super {
+            incompat: (if self.shared { SHARED } else { 0 })
+                | (if self.storage { STORAGE } else { 0 })
+                | (if self.checked { DATA_CRC } else { 0 })
+                | (if self.catalog.enabled() { SNAPSHOTS } else { 0 }),
             total: self.total,
             seq: s,
             root: self.root,
@@ -510,11 +572,11 @@ impl<D: BlockDevice> Fs<D> {
             ..Super::default()
         };
         sb.encode(&mut self.tmp);
+        self.catalog.encode(&mut self.tmp[..]);
         self.disk.write(s % 2, &self.tmp[..])?;
         self.disk.flush()?;
         self.seq = s;
         self.txn = s + 1;
-        self.space.committed();
         self.committed_nodes = self.nodes;
         self.clean_mark = self.mutations;
         Ok(())
@@ -548,7 +610,11 @@ impl<D: BlockDevice> Fs<D> {
         if self.space.pending_n > 0 {
             self.commit()?;
         }
-        if self.space.free() >= want { Ok(()) } else { Err(Error::NoSpace) }
+        if self.space.free() >= want {
+            Ok(())
+        } else {
+            Err(Error::NoSpace)
+        }
     }
 
     pub(crate) fn alloc_meta(&mut self) -> Result<u64> {
@@ -576,9 +642,32 @@ impl<D: BlockDevice> Fs<D> {
     /// Frees blocks according to their generation.
     pub(crate) fn free_blocks(&mut self, start: u64, len: u64, txn: u64) -> Result<()> {
         self.mutations += 1;
+        // The closest retained ancestor includes all still-live blocks born
+        // at or before its generation, even after branching via rollback.
+        if self.catalog.head != 0 && txn <= self.catalog.head {
+            return Ok(());
+        }
         if txn == self.txn {
             self.cache.discard_range(start, len);
             self.space.free_now(start, len)
+        } else if !self.pins.is_empty() {
+            let mut run = start;
+            for d in start..start + len {
+                if self
+                    .pins
+                    .get((d / 64) as usize)
+                    .is_some_and(|w| w & (1 << (d % 64)) != 0)
+                {
+                    if run < d {
+                        self.space.free_deferred(run, d - run)?;
+                    }
+                    run = d + 1;
+                }
+            }
+            if run < start + len {
+                self.space.free_deferred(run, start + len - run)?;
+            }
+            Ok(())
         } else {
             self.space.free_deferred(start, len)
         }
@@ -719,7 +808,7 @@ impl<D: BlockDevice> Fs<D> {
             if !self.tree_del(&k_ext(ino, e.fb))? {
                 return Err(Error::Corrupt);
             }
-            self.free_blocks(e.disk, e.len, e.txn)?;
+            self.release_data(e.disk, e.len, e.txn)?;
         }
         if orphan && self.space.free() < self.meta_bound(3, 0) {
             if self.space.pending_n == 0 {
@@ -739,7 +828,11 @@ impl<D: BlockDevice> Fs<D> {
     // ---- misc ------------------------------------------------------------------------------
 
     pub(crate) fn check_ptr(&self, blk: u64) -> Result<()> {
-        if blk < self.data_start || blk >= self.total { Err(Error::Corrupt) } else { Ok(()) }
+        if blk < self.data_start || blk >= self.total {
+            Err(Error::Corrupt)
+        } else {
+            Ok(())
+        }
     }
 
     /// Number of dirty blocks in the cache (diagnostics).

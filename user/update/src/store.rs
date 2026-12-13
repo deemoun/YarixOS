@@ -35,23 +35,25 @@ pub fn install(pkg: &Package<'_>, bytes: &[u8]) -> Result<()> {
         return Err("module is not enabled in this base image");
     }
     let dir = format!("{ROOT}/{}", pkg.name);
-    fs::create_dir_all(&dir).map_err(|_| "cannot create module directory")?;
     let (current, _) = state(pkg.name)?;
     if pkg.version <= current {
         return Err("version already active or older");
     }
     let path = format!("{dir}/{}.pkg", pkg.version);
-    match fs::metadata(&path) {
+    let stage = match fs::metadata(&path) {
         Ok(_)
             if super::bounded(&path, yarix_update::MAX_PAYLOAD + yarix_update::OVERHEAD)?
                 != bytes =>
         {
             return Err("different package already uses this version");
         }
-        Ok(_) => (),
-        Err(yarixos_rt::Error::NOT_FOUND) => replace(&path, bytes)?,
+        Ok(_) => false,
+        Err(yarixos_rt::Error::NOT_FOUND) => true,
         Err(_) => return Err("cannot inspect installed package"),
-    }
+    };
+    fs::raw::snapshot("auto").map_err(|_| "cannot save pre-update snapshot")?;
+    fs::create_dir_all(&dir).map_err(|_| "cannot create module directory")?;
+    if stage { replace(&path, bytes)?; }
     publish(pkg.name, pkg.version, current)
 }
 pub fn rollback(name: &str) -> Result<()> {

@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>local — Set function-local variables</title>
+<h1>local — Set function-local variables</h1>
+<h2>Syntax</h2><pre>local NAME[=VALUE]...</pre>
+<p>Use inside a shell function to keep temporary values separate from the caller. The previous value becomes visible again when the function returns.</p>
+<h2>Try it</h2><pre>demo() { local x=here; echo &quot;$x&quot;; }; demo</pre>
+<h2>See also</h2><p><a href="cmd-return.html">return</a> · <a href="cmd-export.html">export</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

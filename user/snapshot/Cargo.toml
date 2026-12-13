@@ -1,0 +1,12 @@
+[package]
+name = "snapshot"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "snapshot"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

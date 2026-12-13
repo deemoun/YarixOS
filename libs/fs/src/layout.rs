@@ -50,7 +50,13 @@ pub(crate) const SB_MAGIC: [u8; 8] = *b"VIBEFS\0\x01";
 pub(crate) const VERSION: u32 = 1;
 /// Feature bits this implementation understands. Unknown `incompat` bits refuse the mount,
 /// unknown `ro_compat` bits force a read-only mount, unknown `compat` bits are ignored.
-pub(crate) const INCOMPAT_KNOWN: u32 = 0;
+pub(crate) const DATA_CRC: u32 = 1;
+pub(crate) const SNAPSHOTS: u32 = 2;
+pub(crate) const STORAGE: u32 = 4;
+pub(crate) const SHARED: u32 = 8;
+pub(crate) const PACK_LIMIT: u64 = 65536;
+pub(crate) const INCOMPAT_KNOWN: u32 = DATA_CRC | SNAPSHOTS | STORAGE | SHARED;
+pub(crate) const CRC_RUN: u64 = 256;
 pub(crate) const RO_COMPAT_KNOWN: u32 = 0;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -160,19 +166,34 @@ pub(crate) fn obj(ino: u64, t: u64) -> u64 {
     (ino << 4) | t
 }
 pub(crate) fn k_inode(ino: u64) -> Key {
-    Key { a: obj(ino, T_INODE), b: 0 }
+    Key {
+        a: obj(ino, T_INODE),
+        b: 0,
+    }
 }
 pub(crate) fn k_inline(ino: u64) -> Key {
-    Key { a: obj(ino, T_INLINE), b: 0 }
+    Key {
+        a: obj(ino, T_INLINE),
+        b: 0,
+    }
 }
 pub(crate) fn k_ext(ino: u64, fb: u64) -> Key {
-    Key { a: obj(ino, T_EXTENT), b: fb }
+    Key {
+        a: obj(ino, T_EXTENT),
+        b: fb,
+    }
 }
 pub(crate) fn k_dirent(dir: u64, h: u64) -> Key {
-    Key { a: obj(dir, T_DIRENT), b: h }
+    Key {
+        a: obj(dir, T_DIRENT),
+        b: h,
+    }
 }
 pub(crate) fn k_orphan(ino: u64) -> Key {
-    Key { a: obj(0, T_ORPHAN), b: ino }
+    Key {
+        a: obj(0, T_ORPHAN),
+        b: ino,
+    }
 }
 
 /// 48-bit FNV-1a name hash; the dirent key offset is `hash << 16 | collision_index`.
@@ -189,13 +210,15 @@ pub(crate) fn name_hash(name: &[u8]) -> u64 {
 
 pub(crate) const INODE_LEN: usize = 64;
 pub(crate) const F_INLINE: u32 = 1;
-const F_KNOWN: u32 = F_INLINE;
+pub(crate) const SYMBOLIC: u32 = 2;
+pub(crate) const PACKED: u32 = 4;
+const F_KNOWN: u32 = F_INLINE | SYMBOLIC | PACKED;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Inode {
     pub kind: u16,
     pub mode: u16,
-    /// 1 while a directory entry names it, 0 for an orphan (unlinked but still open).
+    /// Number of directory entries naming it, 0 for an orphan (unlinked but still open).
     pub nlink: u32,
     pub size: u64,
     /// Data blocks referenced by the inode's extents.
@@ -244,11 +267,25 @@ impl Inode {
             flags: get32(b, 56),
         };
         let ok = match i.kind {
-            KIND_FILE => i.size <= MAX_FILE_SIZE && (i.flags & F_INLINE == 0 || i.size <= crate::INLINE_MAX as u64),
+            KIND_FILE => {
+                i.size <= MAX_FILE_SIZE
+                    && (i.flags & F_INLINE == 0
+                        || i.size
+                            <= if i.flags & PACKED != 0 {
+                                PACK_LIMIT
+                            } else {
+                                crate::INLINE_MAX as u64
+                            })
+            }
             KIND_DIR => i.flags == 0 && i.size == 0 && i.blocks == 0,
             _ => false,
         };
-        if !ok || i.flags & !F_KNOWN != 0 || i.nlink > 1 || i.parent > MAX_INO {
+        if !ok
+            || i.flags & !F_KNOWN != 0
+            || (i.is_dir() && i.nlink > 1)
+            || (i.flags & (PACKED | SYMBOLIC) != 0 && i.flags != F_INLINE | SYMBOLIC && i.flags != F_INLINE | PACKED)
+            || i.parent > MAX_INO
+        {
             return Err(Error::Corrupt);
         }
         Ok(i)
@@ -288,15 +325,24 @@ impl Ext {
     }
 
     /// Decodes and range-checks an extent against the volume (`data_start..total`).
-    pub fn decode(fb: u64, b: &[u8], data_start: u64, total: u64, max_gen: u64) -> Result<Ext> {
-        if b.len() != EXT_LEN {
+    pub fn decode(fb: u64, b: &[u8], data_start: u64, total: u64, max_gen: u64, checked: bool) -> Result<Ext> {
+        if b.len() < EXT_LEN {
             return Err(Error::Corrupt);
         }
-        let e = Ext { fb, disk: get64(b, 0), len: get64(b, 8), txn: get64(b, 16) };
+        let e = Ext {
+            fb,
+            disk: get64(b, 0),
+            len: get64(b, 8),
+            txn: get64(b, 16),
+        };
         let ok = e.len > 0
+            && (!checked || e.len <= CRC_RUN)
+            && b.len() == EXT_LEN + if checked { 4 * e.len as usize } else { 0 }
             && e.disk >= data_start
             && e.disk.checked_add(e.len).is_some_and(|x| x <= total)
-            && fb.checked_add(e.len).is_some_and(|x| x <= MAX_FILE_SIZE / BS as u64 + 1)
+            && fb
+                .checked_add(e.len)
+                .is_some_and(|x| x <= MAX_FILE_SIZE / BS as u64 + 1)
             && e.txn <= max_gen;
         if ok { Ok(e) } else { Err(Error::Corrupt) }
     }

@@ -37,6 +37,9 @@ pub trait BlockDevice: Send + Sync {
     fn write_blocks(&self, lba: u64, buf: &[u8]) -> Result<(), BlockError>;
     /// Makes completed writes durable (no-op on write-through devices).
     fn flush(&self) -> Result<(), BlockError>;
+    fn discard(&self, _lba: u64, _blocks: u64) -> Result<(), BlockError> {
+        Err(BlockError::Unsupported)
+    }
 }
 
 static DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());

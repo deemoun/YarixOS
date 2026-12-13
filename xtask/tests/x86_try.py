@@ -2,7 +2,8 @@
 import argparse
 import hashlib
 import time
-from linux_qt import guest_session, screenshot
+import subprocess
+from linux_qt import guest_session, screenshot, root
 from guest_serial import wait_for
 
 
@@ -27,8 +28,21 @@ def run(bios, mode):
             time.sleep(0.15)
         raise AssertionError("YarixOS splash did not appear")
 
+    def seed(disk):
+        marker = disk.with_name("marker")
+        marker.write_bytes(b"recovery-check\n" + b"." * 8192)
+        subprocess.run([root / "target/debug/examples/yarix-fs", "put", disk, marker, "/marker"], check=True)
+
     before = None
-    with guest_session("x86_64", bios=bios, memory=768, before_boot=choose) as (guest, monitor, work):
+    with guest_session("x86_64", bios=bios, memory=768, seed=seed if mode == "recovery" else None, before_boot=choose) as (guest, monitor, work):
+        if mode == "recovery":
+            guest.stdin.write(b"\x03\nhead -n 1 /data/marker; echo; echo changed >/data/marker; head -n 1 /data/marker; echo; echo recovery-$((2+3))-done\n")
+            guest.stdin.flush()
+            log = wait_for(guest, b"recovery-5-done")
+            assert log.count(b"recovery-check") == 2, log[-1400:]
+            assert before == digest(work / "data.img"), "recovery changed the disk"
+            print(("BIOS" if bios else "UEFI") + ": recovery reads and unchanged disk passed")
+            return
         guest.stdin.write(b'\x03\ncat "/data/home/Desktop/Try YarixOS.txt"; echo RAM-CHECK >/data/check; cat /data/check; bootlog --stages; echo test-$((1+1))-finished\n')
         guest.stdin.flush()
         log = wait_for(guest, b"test-2-finished")
@@ -66,6 +80,6 @@ def run(bios, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bios", action="store_true")
-    parser.add_argument("--mode",choices=["try","safe","diagnostics"],default="try")
+    parser.add_argument("--mode",choices=["try","safe","diagnostics","recovery"],default="try")
     args=parser.parse_args()
     run(args.bios,args.mode)

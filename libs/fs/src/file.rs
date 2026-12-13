@@ -15,6 +15,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::crc::crc32c;
 use crate::fs::{Class, Fs};
 use crate::layout::*;
 use crate::tree::Path;
@@ -90,6 +91,12 @@ impl<D: BlockDevice> Fs<D> {
         }
         let n = (buf.len() as u64).min(i.size - off) as usize;
         let out = &mut buf[..n];
+        if i.flags & PACKED != 0 {
+            let mut v = vec![0; i.size as usize];
+            self.read_inline(ino, &i, &mut v)?;
+            out.copy_from_slice(&v[off as usize..off as usize + n]);
+            return Ok(n);
+        }
         if i.flags & F_INLINE != 0 {
             let ok = self.tree_with(&k_inline(ino), |v| {
                 if v.len() as u64 != i.size {
@@ -110,7 +117,21 @@ impl<D: BlockDevice> Fs<D> {
                 Some(e) if e.fb <= fb => {
                     let stop = end.min(e.end() * BSU);
                     let l = (stop - pos) as usize;
-                    self.read_mapped(e.disk + (fb - e.fb), (pos % BSU) as usize, &mut out[o..o + l], e.end() - fb)?;
+                    let mut sums = [0u8; CRC_RUN as usize * 4];
+                    if self.checked {
+                        self.path_with(cur.as_ref().ok_or(Error::Corrupt)?, |_, v| {
+                            sums[..e.len as usize * 4].copy_from_slice(&v[EXT_LEN..]);
+                        })?;
+                    }
+                    self.read_mapped(
+                        ino,
+                        e,
+                        &sums,
+                        e.disk + (fb - e.fb),
+                        (pos % BSU) as usize,
+                        &mut out[o..o + l],
+                        e.end() - fb,
+                    )?;
                     pos = stop;
                     self.advance(&mut cur)?;
                 }
@@ -130,7 +151,17 @@ impl<D: BlockDevice> Fs<D> {
 
     /// Copies from disk blocks `disk..` (first block at byte `boff`) into `out`; `avail`
     /// blocks of the extent remain from `disk` (read-ahead bound).
-    fn read_mapped(&mut self, disk: u64, mut boff: usize, out: &mut [u8], avail: u64) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn read_mapped(
+        &mut self,
+        ino: Ino,
+        e: Ext,
+        sums: &[u8],
+        disk: u64,
+        mut boff: usize,
+        out: &mut [u8],
+        avail: u64,
+    ) -> Result<()> {
         let mut o = 0;
         let mut d = disk;
         while o < out.len() {
@@ -142,6 +173,10 @@ impl<D: BlockDevice> Fs<D> {
                     if let Some(ci) = self.cache.find(d + j as u64) {
                         out[o + j * BS..o + (j + 1) * BS].copy_from_slice(&self.cache.buf(ci)[..]);
                     }
+                    if self.checked {
+                        let actual = crc32c(&out[o + j * BS..o + (j + 1) * BS]);
+                        self.verify(ino, e, sums, d + j as u64, actual)?;
+                    }
                 }
                 o += k * BS;
                 d += k as u64;
@@ -151,6 +186,9 @@ impl<D: BlockDevice> Fs<D> {
                 self.read_ahead(d, READ_AHEAD.min(avail - (d - disk)))?;
             }
             let ci = self.cache.get(&self.disk, d)?;
+            if self.checked {
+                self.verify(ino, e, sums, d, crc32c(&self.cache.buf(ci)[..]))?;
+            }
             let l = (BS - boff).min(rem);
             out[o..o + l].copy_from_slice(&self.cache.buf(ci)[boff..boff + l]);
             o += l;
@@ -169,7 +207,8 @@ impl<D: BlockDevice> Fs<D> {
         let len = c as usize * BS;
         self.disk.read(d, &mut self.stage[..len])?;
         for j in 0..c as usize {
-            self.cache.insert_clean(&self.disk, d + j as u64, &self.stage[j * BS..(j + 1) * BS])?;
+            self.cache
+                .insert_clean(&self.disk, d + j as u64, &self.stage[j * BS..(j + 1) * BS])?;
         }
         Ok(())
     }
@@ -179,13 +218,19 @@ impl<D: BlockDevice> Fs<D> {
     pub fn write_at(&mut self, ino: Ino, off: u64, data: &[u8]) -> Result<usize> {
         self.writable()?;
         let mut i = self.inode(ino)?;
+        if i.flags & SYMBOLIC != 0 {
+            return Err(Error::Invalid);
+        }
         if i.is_dir() {
             return Err(Error::IsDir);
         }
         if data.is_empty() {
             return Ok(0);
         }
-        let end = off.checked_add(data.len() as u64).filter(|&e| e <= MAX_FILE_SIZE).ok_or(Error::FileTooLarge)?;
+        let end = off
+            .checked_add(data.len() as u64)
+            .filter(|&e| e <= MAX_FILE_SIZE)
+            .ok_or(Error::FileTooLarge)?;
         let new_size = i.size.max(end);
         let now = self.now();
         if i.blocks == 0 && new_size <= INLINE_MAX as u64 {
@@ -196,6 +241,7 @@ impl<D: BlockDevice> Fs<D> {
                     fs.read_inline(ino, &i, &mut v)?;
                 }
                 v[off as usize..end as usize].copy_from_slice(data);
+                i.flags &= !PACKED;
                 fs.tree_put(k_inline(ino), &v)?;
                 i.flags |= F_INLINE;
                 i.size = new_size;
@@ -228,6 +274,9 @@ impl<D: BlockDevice> Fs<D> {
     pub fn truncate(&mut self, ino: Ino, size: u64) -> Result<()> {
         self.writable()?;
         let mut i = self.inode(ino)?;
+        if i.flags & SYMBOLIC != 0 {
+            return Err(Error::Invalid);
+        }
         if i.is_dir() {
             return Err(Error::IsDir);
         }
@@ -242,6 +291,7 @@ impl<D: BlockDevice> Fs<D> {
                 return self.op(|fs| {
                     let mut v = vec![0u8; size as usize];
                     fs.read_inline(ino, &i, &mut v)?;
+                    i.flags &= !PACKED;
                     fs.tree_put(k_inline(ino), &v)?;
                     i.size = size;
                     i.mtime = now;
@@ -262,14 +312,33 @@ impl<D: BlockDevice> Fs<D> {
             });
         }
         if inline {
+            if i.flags & PACKED != 0 && size > INLINE_MAX as u64 {
+                self.ensure_space(1 + self.meta_bound(4, 2), Class::Normal)?;
+                return self.op(|fs| {
+                    if i.size > BSU {
+                        let mut plain = vec![0; i.size as usize];
+                        fs.read_inline(ino, &i, &mut plain)?;
+                        fs.write_range(ino, &mut i, 0, Src::Data(&plain[..size as usize]))?;
+                        fs.tree_del(&k_inline(ino))?;
+                        i.flags &= !(F_INLINE | PACKED);
+                    } else {
+                        fs.convert_inline(ino, &mut i)?;
+                    }
+                    i.size = size;
+                    i.mtime = now;
+                    fs.put_inode(ino, &i)
+                });
+            }
+
             self.ensure_space(self.meta_bound(2, 1), Class::Delete)?;
             return self.op(|fs| {
                 if size == 0 {
                     fs.tree_del(&k_inline(ino))?;
-                    i.flags &= !F_INLINE;
+                    i.flags &= !(F_INLINE | PACKED);
                 } else {
                     let mut v = vec![0u8; i.size as usize];
                     fs.read_inline(ino, &i, &mut v)?;
+                    i.flags &= !PACKED;
                     fs.tree_put(k_inline(ino), &v[..size as usize])?;
                 }
                 i.size = size;
@@ -291,6 +360,11 @@ impl<D: BlockDevice> Fs<D> {
     // ---- internals -------------------------------------------------------------------------
 
     fn read_inline(&mut self, ino: Ino, i: &Inode, out: &mut [u8]) -> Result<()> {
+        if i.flags & PACKED != 0 {
+            return self
+                .tree_with(&k_inline(ino), |v| crate::lz4::decode(v, &mut out[..i.size as usize]))?
+                .ok_or(Error::Corrupt)?;
+        }
         let n = (i.size as usize).min(out.len());
         let ok = self.tree_with(&k_inline(ino), |v| {
             if v.len() as u64 != i.size {
@@ -302,12 +376,20 @@ impl<D: BlockDevice> Fs<D> {
         if ok == Some(true) { Ok(()) } else { Err(Error::Corrupt) }
     }
 
-    /// Moves inline data into a data block (file block 0).
+    /// Materialize inline data. Keep the packed record until allocation succeeds.
     fn convert_inline(&mut self, ino: Ino, i: &mut Inode) -> Result<()> {
+        if i.size > BSU {
+            let mut plain = vec![0; i.size as usize];
+            self.read_inline(ino, i, &mut plain)?;
+            self.write_range(ino, i, 0, Src::Data(&plain))?;
+            self.tree_del(&k_inline(ino))?;
+            i.flags &= !(F_INLINE | PACKED);
+            return self.put_inode(ino, i);
+        }
         let mut v = vec![0u8; BS];
         self.read_inline(ino, i, &mut v)?;
         self.tree_del(&k_inline(ino))?;
-        i.flags &= !F_INLINE;
+        i.flags &= !(F_INLINE | PACKED);
         if i.size > 0 {
             self.mutations += 1;
             let Some((d, _)) = self.space.alloc_data(None, 1) else {
@@ -316,7 +398,8 @@ impl<D: BlockDevice> Fs<D> {
             };
             let c = self.cache.put_new(&self.disk, d)?;
             self.cache.buf_mut(c).copy_from_slice(&v);
-            self.insert_extent(ino, 0, 1, d)?;
+            let sum = crc32c(&v).to_le_bytes();
+            self.insert_extent(ino, 0, 1, d, if self.checked { &sum } else { &[] })?;
             i.blocks = 1;
         }
         self.put_inode(ino, i)
@@ -371,20 +454,40 @@ impl<D: BlockDevice> Fs<D> {
                     let t = b1.min(e.end());
                     let d = e.disk + (fb - e.fb);
                     if e.txn == self.txn {
-                        segs.push(Seg { fb, n: t - fb, inplace: Some(d), old: None });
+                        segs.push(Seg {
+                            fb,
+                            n: t - fb,
+                            inplace: Some(d),
+                            old: None,
+                        });
                     } else {
-                        segs.push(Seg { fb, n: t - fb, inplace: None, old: Some(d) });
+                        segs.push(Seg {
+                            fb,
+                            n: t - fb,
+                            inplace: None,
+                            old: Some(d),
+                        });
                     }
                     fb = t;
                     self.advance(&mut cur)?;
                 }
                 Some(e) => {
                     let t = b1.min(e.fb);
-                    segs.push(Seg { fb, n: t - fb, inplace: None, old: None });
+                    segs.push(Seg {
+                        fb,
+                        n: t - fb,
+                        inplace: None,
+                        old: None,
+                    });
                     fb = t;
                 }
                 None => {
-                    segs.push(Seg { fb, n: b1 - fb, inplace: None, old: None });
+                    segs.push(Seg {
+                        fb,
+                        n: b1 - fb,
+                        inplace: None,
+                        old: None,
+                    });
                     fb = b1;
                 }
             }
@@ -392,7 +495,11 @@ impl<D: BlockDevice> Fs<D> {
         let need: u64 = segs.iter().filter(|s| s.inplace.is_none()).map(|s| s.n).sum();
         let mut runs: Vec<(u64, u64)> = Vec::new();
         if need > 0 {
-            let mut goal = if b0 > 0 { self.map_block(ino, b0 - 1)?.map(|d| d + 1) } else { None };
+            let mut goal = if b0 > 0 {
+                self.map_block(ino, b0 - 1)?.map(|d| d + 1)
+            } else {
+                None
+            };
             let mut left = need;
             while left > 0 {
                 match self.space.alloc_data(goal, left) {
@@ -410,7 +517,12 @@ impl<D: BlockDevice> Fs<D> {
             // only at the range start, at run starts and after an in-place segment.
             let edits = (3 * (segs.len() + runs.len()) + 2) as u64;
             let inplace = segs.iter().filter(|s| s.inplace.is_some()).count();
-            let inserts = (2 * runs.len() + inplace + 4) as u64;
+            let inserts = (2 * runs.len() + inplace + 4) as u64
+                + if self.checked {
+                    2 * (need / CRC_RUN) + runs.len() as u64
+                } else {
+                    0
+                };
             if left > 0 || self.space.free() < self.meta_bound(edits, inserts) {
                 for (s, l) in runs {
                     self.space.free_now(s, l)?;
@@ -423,20 +535,33 @@ impl<D: BlockDevice> Fs<D> {
         let (mut ri, mut roff) = (0, 0);
         for s in &segs {
             if let Some(d) = s.inplace {
-                self.write_blocks(s.fb, s.n, d, None, true, off, src, old_size)?;
+                let sums = self.write_blocks(ino, s.fb, s.n, d, None, true, off, src, old_size)?;
+                if self.checked {
+                    let mut cur = self.find_le(&k_ext(ino, s.fb))?;
+                    let e = self.next_ext(&mut cur, ino, s.fb)?.ok_or(Error::Corrupt)?;
+                    if e.fb > s.fb || e.end() < s.fb + s.n {
+                        return Err(Error::Corrupt);
+                    }
+                    let start = EXT_LEN + 4 * (s.fb - e.fb) as usize;
+                    if !self.tree_update(&k_ext(ino, e.fb), |v| {
+                        v[start..start + sums.len()].copy_from_slice(&sums)
+                    })? {
+                        return Err(Error::Corrupt);
+                    }
+                }
                 continue;
             }
             let (mut fb, mut left) = (s.fb, s.n);
             while left > 0 {
                 let (rs, rl) = runs[ri];
-                let take = left.min(rl - roff);
+                let take = left.min(rl - roff).min(if self.checked { CRC_RUN } else { u64::MAX });
                 let d = rs + roff;
                 let old = s.old.map(|o| o + (fb - s.fb));
-                self.write_blocks(fb, take, d, old, false, off, src, old_size)?;
+                let sums = self.write_blocks(ino, fb, take, d, old, false, off, src, old_size)?;
                 if old.is_some() {
                     self.punch(ino, fb, fb + take, i)?;
                 }
-                self.insert_extent(ino, fb, take, d)?;
+                self.insert_extent(ino, fb, take, d, &sums)?;
                 i.blocks = i.blocks.saturating_add(take);
                 fb += take;
                 left -= take;
@@ -456,6 +581,7 @@ impl<D: BlockDevice> Fs<D> {
     #[allow(clippy::too_many_arguments)]
     fn write_blocks(
         &mut self,
+        ino: Ino,
         fb: u64,
         n: u64,
         d: u64,
@@ -464,7 +590,11 @@ impl<D: BlockDevice> Fs<D> {
         off: u64,
         src: Src,
         old_size: u64,
-    ) -> Result<()> {
+    ) -> Result<Vec<u8>> {
+        let mut sums = Vec::new();
+        if self.checked {
+            sums.reserve(4 * n as usize);
+        }
         let end = off + src.len();
         let full = |f: u64| matches!(src, Src::Data(_)) && f * BSU >= off && (f + 1) * BSU <= end;
         let mut j = 0;
@@ -478,7 +608,13 @@ impl<D: BlockDevice> Fs<D> {
             if run >= DIRECT_MIN {
                 if let Src::Data(data) = src {
                     let a = (f * BSU - off) as usize;
-                    self.disk.write(d + j, &data[a..a + run as usize * BS])?;
+                    let bytes = &data[a..a + run as usize * BS];
+                    self.disk.write(d + j, bytes)?;
+                    if self.checked {
+                        for block in bytes.chunks_exact(BS) {
+                            sums.extend(crc32c(block).to_le_bytes());
+                        }
+                    }
                 }
                 self.cache.discard_range(d + j, run);
                 j += run;
@@ -494,6 +630,14 @@ impl<D: BlockDevice> Fs<D> {
                 src.copy_to(&mut self.cache.buf_mut(c)[..], at);
             } else {
                 let zero_from = old_size.saturating_sub(bstart).min(BSU) as usize;
+                if self.checked && zero_from > 0 && (inplace || old.is_some()) {
+                    let mut cur = self.find_le(&k_ext(ino, f))?;
+                    let e = self.next_ext(&mut cur, ino, f)?.ok_or(Error::Corrupt)?;
+                    let prior = self.sums(ino, e)?;
+                    let disk = old.unwrap_or(d) + j;
+                    let c = self.cache.get(&self.disk, disk)?;
+                    self.verify(ino, e, &prior, disk, crc32c(&self.cache.buf(c)[..]))?;
+                }
                 if inplace {
                     let c = self.cache.get(&self.disk, d + j)?;
                     let b = self.cache.buf_mut(c);
@@ -513,14 +657,18 @@ impl<D: BlockDevice> Fs<D> {
                     self.cache.buf_mut(c).copy_from_slice(&self.tmp[..]);
                 }
             }
+            if self.checked {
+                let c = self.cache.find(d + j).ok_or(Error::Corrupt)?;
+                sums.extend(crc32c(&self.cache.buf(c)[..]).to_le_bytes());
+            }
             j += 1;
         }
-        Ok(())
+        Ok(sums)
     }
 
     /// Maps file blocks `fb..fb+n` to disk blocks `d..` (generation = open transaction),
     /// extending the preceding extent when contiguous.
-    fn insert_extent(&mut self, ino: Ino, fb: u64, n: u64, d: u64) -> Result<()> {
+    fn insert_extent(&mut self, ino: Ino, fb: u64, n: u64, d: u64, sums: &[u8]) -> Result<()> {
         if fb > 0 {
             let mut cur = self.find_le(&k_ext(ino, fb - 1))?;
             if let Some(e) = self.next_ext(&mut cur, ino, fb - 1)?
@@ -529,29 +677,55 @@ impl<D: BlockDevice> Fs<D> {
                 && e.txn == self.txn
             {
                 let len = e.len + n;
-                if !self.tree_update(&k_ext(ino, e.fb), |v| put64(v, 8, len))? {
-                    return Err(Error::Corrupt);
+                if self.checked {
+                    if len <= CRC_RUN {
+                        let mut merged = self.sums(ino, e)?;
+                        merged.extend_from_slice(sums);
+                        return self.store_extent(ino, Ext { len, ..e }, &merged);
+                    }
+                } else {
+                    if !self.tree_update(&k_ext(ino, e.fb), |v| put64(v, 8, len))? {
+                        return Err(Error::Corrupt);
+                    }
+                    return Ok(());
                 }
-                return Ok(());
             }
         }
-        let e = Ext { fb, disk: d, len: n, txn: self.txn };
-        self.tree_put(k_ext(ino, fb), &e.encode())
+        let e = Ext {
+            fb,
+            disk: d,
+            len: n,
+            txn: self.txn,
+        };
+        self.store_extent(ino, e, sums)
+    }
+
+    fn store_extent(&mut self, ino: Ino, e: Ext, sums: &[u8]) -> Result<()> {
+        let mut record = e.encode().to_vec();
+        record.extend_from_slice(sums);
+        self.tree_put(k_ext(ino, e.fb), &record)
     }
 
     /// Unmaps file blocks `fb0..fb1`, freeing their disk blocks.
     pub(crate) fn punch(&mut self, ino: Ino, fb0: u64, fb1: u64, i: &mut Inode) -> Result<()> {
         loop {
             let mut cur = self.find_le(&k_ext(ino, fb0))?;
-            let Some(e) = self.next_ext(&mut cur, ino, fb0)? else { break };
+            let Some(e) = self.next_ext(&mut cur, ino, fb0)? else {
+                break;
+            };
             if e.fb >= fb1 {
                 break;
             }
             let (s, t) = (fb0.max(e.fb), fb1.min(e.end()));
-            self.free_blocks(e.disk + (s - e.fb), t - s, e.txn)?;
+            let sums = self.sums(ino, e)?;
+            self.release_data(e.disk + (s - e.fb), t - s, e.txn)?;
             i.blocks = i.blocks.checked_sub(t - s).ok_or(Error::Corrupt)?;
             let found = if s == e.fb {
                 self.tree_del(&k_ext(ino, e.fb))?
+            } else if self.checked {
+                let len = s - e.fb;
+                self.store_extent(ino, Ext { len, ..e }, &sums[..4 * len as usize])?;
+                true
             } else {
                 let len = s - e.fb;
                 self.tree_update(&k_ext(ino, e.fb), |v| put64(v, 8, len))?
@@ -561,8 +735,21 @@ impl<D: BlockDevice> Fs<D> {
                 return Err(Error::Corrupt);
             }
             if t < e.end() {
-                let r = Ext { fb: t, disk: e.disk + (t - e.fb), len: e.end() - t, txn: e.txn };
-                self.tree_put(k_ext(ino, t), &r.encode())?;
+                let r = Ext {
+                    fb: t,
+                    disk: e.disk + (t - e.fb),
+                    len: e.end() - t,
+                    txn: e.txn,
+                };
+                self.store_extent(
+                    ino,
+                    r,
+                    if self.checked {
+                        &sums[4 * (t - e.fb) as usize..]
+                    } else {
+                        &[]
+                    },
+                )?;
             }
         }
         Ok(())

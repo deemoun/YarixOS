@@ -2,11 +2,14 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 pub static SLEEP: crate::once::Once<crate::acpi::Sleep> = crate::once::Once::new();
 static BASE_SYSTEM: AtomicBool = AtomicBool::new(false);
+static RECOVERY: AtomicBool = AtomicBool::new(false);
+pub fn recovery() -> bool { RECOVERY.load(Ordering::Relaxed) }
 static SAFE: AtomicBool=AtomicBool::new(false);
 static DIAGNOSTICS: AtomicBool=AtomicBool::new(false);
 pub fn safe()->bool{SAFE.load(Ordering::Relaxed)}
 pub fn diagnostics()->bool{DIAGNOSTICS.load(Ordering::Relaxed)}
 fn choose(mode:u8){
+    RECOVERY.store(mode == 4, Ordering::Relaxed);
     SAFE.store(mode==2,Ordering::Relaxed);
     DIAGNOSTICS.store(mode==3,Ordering::Relaxed);
     TRY_MODE.store(matches!(mode,1..=3),Ordering::Relaxed);
@@ -151,7 +154,7 @@ unsafe fn recovery_choice(st: *mut crate::efi::SystemTable, bs: &crate::efi::Boo
         let mut msg = [0u16; 120];
         for (dst, c) in msg
             .iter_mut()
-            .zip(b"YarixOS: Enter Normal | T Try | S Safe | D Diagnostics | B Base\r\nT/S/D use RAM only\r\n")
+            .zip(b"YarixOS: Enter Normal | T Try | S Safe | D Diagnostics | R Read-only data | B Base\r\nT/S/D use RAM only\r\n")
         {
             *dst = *c as u16;
         }
@@ -165,8 +168,8 @@ unsafe fn recovery_choice(st: *mut crate::efi::SystemTable, bs: &crate::efi::Boo
             let mut i = 0;
             while (bs.wait_for_event)(2, events.as_mut_ptr(), &mut i) == SUCCESS && i == 0 {
                 let mut key = [0; 2];
-                if ((*input).read)(input, &mut key) == SUCCESS && matches!(key[1], 13 | 66 | 98 | 84 | 116 | 83 | 115 | 68 | 100) {
-                    choose(match key[1] {84|116=>1,83|115=>2,68|100=>3,_=>0});
+                if ((*input).read)(input, &mut key) == SUCCESS && matches!(key[1], 13 | 66 | 98 | 84 | 116 | 83 | 115 | 68 | 100 | 82 | 114) {
+                    choose(match key[1] {84|116=>1,83|115=>2,68|100=>3,82|114=>4,_=>0});
                     BASE_SYSTEM.store(matches!(key[1], 66 | 98), Ordering::Relaxed);
                     break;
                 }

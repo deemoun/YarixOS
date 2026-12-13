@@ -25,6 +25,7 @@ pub const DRIVER: Driver = Driver {
 const F_SEG_MAX: u64 = 1 << 2;
 const F_RO: u64 = 1 << 5;
 const F_BLK_SIZE: u64 = 1 << 6;
+const F_DISCARD: u64 = 1 << 13;
 const F_FLUSH: u64 = 1 << 9;
 
 const CFG_CAPACITY: usize = 0;
@@ -54,6 +55,7 @@ pub struct VirtioBlk {
     block_size: usize,
     ro: bool,
     flush: bool,
+    discard_max: u32,
     max_segs: usize,
     hdrs: DmaBuf,
     free: SpinLock<u32>,
@@ -61,7 +63,18 @@ pub struct VirtioBlk {
 }
 
 fn probe(mut t: Transport) -> Result<(), VirtioError> {
-    let f = t.negotiate(feature::RING_EVENT_IDX | F_SEG_MAX | F_RO | F_BLK_SIZE | F_FLUSH)?;
+    let f = t.negotiate(feature::RING_EVENT_IDX | F_SEG_MAX | F_RO | F_BLK_SIZE | F_FLUSH | F_DISCARD)?;
+    let discard_max = if f & F_DISCARD != 0 {
+        t.read_config(|t| {
+            if t.config_read32(40) > 0 {
+                t.config_read32(36)
+            } else {
+                0
+            }
+        })
+    } else {
+        0
+    };
     let (sectors, seg_max, bs) = t.read_config(|t| {
         (
             t.config_read64(CFG_CAPACITY),
@@ -90,6 +103,7 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
         sectors,
         block_size,
         ro: f & F_RO != 0,
+        discard_max,
         flush: f & F_FLUSH != 0,
         max_segs,
         hdrs,
@@ -151,12 +165,7 @@ fn segments(va: usize, len: usize, out: &mut [(u64, u32)]) -> Result<usize, Bloc
 
 impl VirtioBlk {
     /// One request: `data` is `(va, len, device_writes)`.
-    fn request(
-        &self,
-        ty: u32,
-        sector: u64,
-        data: Option<(usize, usize, bool)>,
-    ) -> Result<(), BlockError> {
+    fn request(&self, ty: u32, sector: u64, data: Option<(usize, usize, bool)>) -> Result<(), BlockError> {
         let mut segs = [(0u64, 0u32); MAX_SEGS];
         let nseg = match data {
             Some((va, len, _)) => segments(va, len, &mut segs[..self.max_segs])?,
@@ -244,6 +253,30 @@ impl BlockDevice for VirtioBlk {
         self.transfer(T_OUT, lba, buf.as_ptr() as usize, buf.len())
     }
 
+    fn discard(&self, lba: u64, n: u64) -> Result<(), BlockError> {
+        if self.ro {
+            return Err(BlockError::ReadOnly);
+        }
+        if lba.checked_add(n).is_none_or(|end| end > self.num_blocks()) {
+            return Err(BlockError::OutOfRange);
+        }
+        let scale = (self.block_size / SECTOR) as u64;
+        let max = self.discard_max as u64 / scale * scale;
+        if max == 0 {
+            return Err(BlockError::Unsupported);
+        }
+        let mut sector = lba * scale;
+        let mut left = n * scale;
+        while left > 0 {
+            let chunk = left.min(max);
+            // A single little-endian sector/count pair with zero discard flags.
+            let range = [sector.to_le(), chunk.to_le()];
+            self.request(11, 0, Some((range.as_ptr() as usize, 16, false)))?;
+            sector += chunk;
+            left -= chunk;
+        }
+        Ok(())
+    }
     fn flush(&self) -> Result<(), BlockError> {
         if !self.flush {
             return Ok(());

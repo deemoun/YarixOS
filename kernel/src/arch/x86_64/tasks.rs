@@ -86,6 +86,7 @@ struct Frame {
 #[path="../../local_stream.rs"]
 mod local_names;
 struct Scheduler {
+    scrub: Option<yarix_fs::Scrub>,
     local_names: local_names::Registry<channel::Endpoint>,
     compositor: Option<channel::Endpoint>,
     audio: Option<channel::Endpoint>,
@@ -276,6 +277,7 @@ pub fn boot(image: usize) -> ! {
             image,
             parked: Vec::new(),
             next_pid: 7,
+            scrub: None,
             idle_ticks: 0,
         ticks: 0,
             faulted: false,
@@ -546,6 +548,9 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         }
         crate::screen::milestone(5, if crate::ps2::active() || crate::uhci::keyboard() || crate::xhci::keyboard() { b"Keyboard detected - preparing data" } else { b"No supported keyboard - preparing data" });
         crate::disk::mount();
+        if !crate::platform::try_mode() && crate::disk::stats().is_ok() {
+            s.scrub = Some(Default::default());
+        }
         if !crate::platform::try_mode() { crate::shared::mount(); }
         crate::screen::milestone(6, if crate::platform::try_mode() { b"Temporary /data ready - starting desktop" } else if crate::disk::stats().is_ok() { b"Disk /data ready - starting desktop" } else { b"No writable /data - starting desktop" });
         let mut handles = alloc::vec![Object::Console, Object::Input];
@@ -579,7 +584,11 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     }
     userspace::wake(s);
     while s.queue.is_empty() && !s.parked.is_empty() {
-        crate::console::idle(crate::ethernet::timed() || crate::battery::active() || s.parked.iter().any(|t| userspace::has_deadline(t)));
+        // Only advance the finite boot scan when no user thread is runnable.
+        if let Some(cursor) = s.scrub.as_mut() && crate::disk::scrub(cursor) {
+            s.scrub = None;
+        }
+        crate::console::idle(s.scrub.is_some() || crate::ethernet::timed() || crate::battery::active() || s.parked.iter().any(|t| userspace::has_deadline(t)));
         crate::xhci::changes();
         let idle = NESTED_TICKS.swap(0, Ordering::Relaxed);
         s.idle_ticks += idle;

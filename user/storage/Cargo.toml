@@ -1,0 +1,12 @@
+[package]
+name = "storage"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "storage"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }

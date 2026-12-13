@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>man — Read the offline command manual</title>
+<h1>man — Read the offline command manual</h1>
+<h2>Syntax</h2><pre>man [1] NAME...
+man -k TERM...
+man -f NAME...
+man --list</pre>
+<p>Look up a program or shell builtin. Section 1 covers commands. Use -k to search names and summaries, -f for exact summaries and --list for the entire index. Quote shell punctuation. Output can be piped or redirected. Exit status is 0 for success, 1 for a missing entry and 2 for invalid usage.</p>
+<h2>Try it</h2><pre>man storage
+man -k snapshot
+man 1 grep
+man -f cd ls
+man &quot;[&quot;</pre>
+<h2>See also</h2><p><a href="cmd-help.html">help</a> · <a href="cmd-sh.html">sh</a> · <a href="cmd-which.html">which</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

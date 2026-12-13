@@ -376,6 +376,7 @@ impl<D: BlockDevice> Fs<D> {
     /// `Err(false)` if after.
     pub(crate) fn ext_at(&mut self, p: &Path, ino: Ino) -> Result<core::result::Result<Ext, bool>> {
         let (ds, total, txn) = (self.data_start, self.total, self.txn);
+        let checked = self.checked;
         let eo = obj(ino, T_EXTENT);
         self.path_with(p, |k, v| {
             if k.a < eo {
@@ -383,7 +384,7 @@ impl<D: BlockDevice> Fs<D> {
             } else if k.a > eo {
                 Ok(Err(false))
             } else {
-                Ext::decode(k.b, v, ds, total, txn).map(Ok)
+                Ext::decode(k.b, v, ds, total, txn, checked).map(Ok)
             }
         })?
     }

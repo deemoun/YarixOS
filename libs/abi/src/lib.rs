@@ -274,6 +274,9 @@ pub mod sys {
     pub const FS_ACTIVITY: u64 = 86;
     /// fs_chmod(path, len, mode) changes the nine rwx permission bits.
     pub const FS_CHMOD: u64 = 87;
+    /// snapshot(request, len, output, capacity) returns the response byte count.
+    /// Requests are UTF-8. A file chunk starts with generation (LE u64) and mode (LE u16).
+    pub const FS_SNAPSHOT: u64 = 88;
 
     /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
     pub const FS_FIRST: u64 = 70;

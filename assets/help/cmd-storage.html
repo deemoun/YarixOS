@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>storage — Clone, link and compress files or trim free space</title>
+<h1>storage — Clone, link and compress files or trim free space</h1>
+<h2>Syntax</h2><pre>storage clone /data/SOURCE /data/NEW
+storage link /data/SOURCE /data/NEW
+storage symlink TARGET /data/NEW
+storage readlink /data/LINK
+storage compress /data/FILE
+storage trim</pre>
+<p>Clone shares data until either file changes. Link gives one file another name. Both names see the same edits. Symlink stores a path relative to the link directory or an absolute /data/ path. Readlink prints it even if the target is gone. Use new destinations and regular files. Empty or dot components, modules and .secrets are excluded. Compress tries LZ4 once on files up to 64 KiB. Only results fitting a 1 KiB inline record that save space are stored. Edits expand packed data. These features can prevent older kernels from mounting the volume. Trim commits changes and sends free runs to a discard-capable virtio device. It preserves snapshot data and cannot guarantee secure erasure.</p>
+<h2>Try it</h2><pre>storage clone /data/notes.txt /data/draft.txt
+storage symlink draft.txt /data/shortcut
+storage readlink /data/shortcut</pre>
+<h2>See also</h2><p><a href="cmd-snapshot.html">snapshot</a> · <a href="cmd-cp.html">cp</a> · <a href="cmd-df.html">df</a> · <a href="cmd-sync.html">sync</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

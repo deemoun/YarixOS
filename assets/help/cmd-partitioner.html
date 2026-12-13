@@ -1,4 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Disk Partitioner</title><h1>Disk Partitioner</h1>
+<h2>Syntax</h2><pre>partitioner
+partitioner --storage
+partitioner --inspect IMAGE</pre>
 <p>Current storage shows the disks reported by guest drivers, recognized GPT or primary MBR entries, and mounted filesystems with available space. A whole-disk filesystem can appear under Mounted volumes even when the disk has no partition table. Refresh reloads the guest inventory.</p>
 <p>To resize a partition on an attached disk, select its GPT row in Current storage, enter the new size in MiB and choose Preview resize. Check the disk name, partition number, filesystem and sizes before choosing Apply resize. Cancel leaves the disk untouched. Growth needs adjacent free space. Shrink requires a free tail. Supported targets are writable 512-byte-sector GPT disks with a yarix-fs volume that fits its existing bitmap or a clean single-block-group ext2/ext3 volume. The running data disk and protected GPT entries cannot be resized. The current limit is 2048 MiB per partition. A power interruption during the write can require offline recovery.</p>
 <p>Open Disk image planner to create or inspect an image file. Add partitions to the layout, select an unused image path and choose Create GPT image. Sizes are in MiB. The resulting image includes a protective MBR and two verified GPT copies. Inspect GPT reads an existing image without changing it.</p>
@@ -17,3 +20,4 @@ partitioner --backup efi /data/home/source.img /data/home/esp.img
 partitioner --storage
 partitioner --create /data/home/test.img ext2:8 FAT32:36
 partitioner --inspect /data/home/test.img</pre>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

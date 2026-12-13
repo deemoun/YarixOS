@@ -10,15 +10,7 @@ use yarixos_rt::time::DateTime;
 
 use crate::Shell;
 
-/// Every builtin (for Tab completion; `run` is a prefix, not a command).
-pub const NAMES: &[&str] = &[
-    "cat", "cd", "clear", "cp", "date", "df", "echo", "exit", "export", "help", "history", "jobs",
-    "kill", "ls", "mem", "mic-test", "svc", "mkdir", "mv", "poweroff", "shutdown", "ps", "pwd", "reboot", "rm",
-    "rmdir", "run", "shift", "stat", "sync", "threads", "touch", "uname", "unset", "uptime",
-    "write", ":", ".", "[", "break", "continue", "false", "local", "printf", "read", "return",
-    "set", "source", "test", "true", "wait", "basename", "command", "dirname", "mktemp", "seq",
-    "sleep", "tee", "type", "which",
-];
+include!("names.rs");
 
 /// `name` runs inside the shell rather than as `/bin/<name>` (the bash builtins the shell
 /// refuses too: they say what to use instead).
@@ -122,7 +114,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "small tools, built in",
     ),
     ("", "clear, history", "clear the screen; list the history"),
-    ("", "help, exit [n]", ""),
+    ("", "help, exit [n]", "show this reference or leave the shell"),
+    ("Manuals", "man NAME, man -k WORD, man --list", "read or search offline manuals"),
 ];
 
 const NOTES: &[(&str, &str)] = &[
@@ -291,7 +284,7 @@ impl Shell {
     }
 
     fn help(&mut self) {
-        out!(self, "For searchable examples, open Help in the desktop launcher.\n");
+        out!(self, "Read a manual with man NAME, search with man -k WORD, or open desktop Help.\n");
         let (b, d, r) = (
             self.sgr("\x1b[1m"),
             self.sgr("\x1b[2m"),

@@ -768,6 +768,14 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 }
             }
         }
+        sys::FS_SNAPSHOT => {
+            let raw = bytes(a, b, abi::limits::PATH_MAX)?;
+            let request = core::str::from_utf8(&raw).map_err(|_| err::INVALID)?;
+            let out = crate::disk::snapshot(request, p.module_updater)?;
+            if out.len() > d { return Err(err::BUFFER_TOO_SMALL); }
+            if !out.is_empty() { root.copy_out(c, &out)?; }
+            out.len() as i64
+        }
         sys::FS_CHMOD => {
             if c > 0o777 { return Err(err::INVALID); }
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
