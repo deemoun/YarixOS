@@ -171,6 +171,7 @@ impl Shell {
     fn ls(&mut self, args: &[&str]) {
         let (f, ops) = flags(args);
         let long = f.contains(&'l');
+        let catalog = long.then(yarixos_rt::accounts::Catalog::load);
         let targets: Vec<&str> = if ops.is_empty() { vec!["."] } else { ops };
         let many = targets.len() > 1;
         for (k, t) in targets.iter().enumerate() {
@@ -186,8 +187,8 @@ impl Shell {
                 let name = self.ls_name(t, false, false);
                 if !long && f.contains(&'1') {
                     out!(self, "{}\n", t);
-                } else if long {
-                    self.ls_long(&name, false, m.size, m.mtime);
+                } else if let Some(catalog) = &catalog {
+                    self.ls_long(catalog, &name, false, m.size, m.mtime, Some(m));
                 } else {
                     out!(self, "{:<28} {:>8}\n", name, m.size);
                 }
@@ -213,9 +214,16 @@ impl Shell {
                 for e in &ents {
                     out!(self, "{}\n", e.name);
                 }
-            } else if long {
+            } else if let Some(catalog) = &catalog {
                 for (e, n) in ents.iter().zip(&names) {
-                    self.ls_long(n, e.is_dir(), e.size, e.mtime);
+                    self.ls_long(
+                        catalog,
+                        n,
+                        e.is_dir(),
+                        e.size,
+                        e.mtime,
+                        fs::metadata(&format!("{}/{}", p.trim_end_matches('/'), e.name)).ok(),
+                    );
                 }
             } else {
                 // Columns that fit the terminal, filled column by column.
@@ -241,7 +249,7 @@ impl Shell {
         }
     }
 
-    fn ls_long(&mut self, name: &str, dir: bool, size: u64, mtime: u64) {
+    fn ls_long(&mut self,catalog:&yarixos_rt::accounts::Catalog, name: &str, dir: bool, size: u64, mtime: u64,meta:Option<fs::Metadata>) {
         let sz = if dir {
             format!("{size} ent")
         } else {
@@ -249,8 +257,9 @@ impl Shell {
         };
         out!(
             self,
-            "{} {:>10} {} {}\n",
+            "{}{} {:>10} {} {}\n",
             kind_char(dir),
+            crate::identity::long(catalog, meta),
             sz,
             time_str(mtime),
             name
@@ -494,7 +503,7 @@ impl Shell {
             match fs::metadata(&self.abs(a)) {
                 Ok(m) => out!(
                     self,
-                    "{}: {}, {} {}, {} allocated, inode {}, mode {:o}, links {}{}\n  \
+                    "{}: {}, {} {}, {} allocated, inode {}, mode {:o}, uid {}, gid {}, links {}{}\n  \
                      modified {}  created {}  filesystem {}\n",
                     a,
                     if m.is_dir() { "directory" } else { "file" },
@@ -503,6 +512,8 @@ impl Shell {
                     human(m.alloc_bytes),
                     m.ino,
                     m.mode,
+                    m.uid,
+                    m.gid,
                     m.nlink,
                     if m.read_only() { ", read-only" } else { "" },
                     time_str(m.mtime).trim_end(),

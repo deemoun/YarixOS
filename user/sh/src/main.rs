@@ -78,6 +78,10 @@ macro_rules! err {
 #[cfg(any(target_os = "none", yarix_freestanding))]
 mod builtins;
 #[cfg(any(target_os = "none", yarix_freestanding))]
+mod identity;
+#[cfg(any(target_os = "none", yarix_freestanding))]
+mod admin;
+#[cfg(any(target_os = "none", yarix_freestanding))]
 mod compound;
 #[cfg(any(target_os = "none", yarix_freestanding))]
 mod console;

@@ -80,7 +80,9 @@ impl Shell {
     /// otherwise it gets an empty input.
     pub fn shares_input(&self) -> bool {
         match self.mode {
-            Mode::Interactive => self.term.ctl.is_some(),
+            Mode::Interactive => {
+                self.term.ctl.is_some() || self.input.handle().info().is_ok_and(|i| i.obj_type == obj::CONSOLE)
+            }
             Mode::Script | Mode::Stage => true,
         }
     }

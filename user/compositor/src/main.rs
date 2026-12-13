@@ -29,6 +29,7 @@
 
 extern crate alloc;
 
+mod session;
 mod audio;
 mod desktop;
 mod clients;
@@ -134,6 +135,7 @@ struct ThemeProbe {
 }
 
 struct Compositor {
+    session:session::Session,
     opts: Options,
     eng: Engine,
     store: prefs::Store,
@@ -287,6 +289,7 @@ fn main() -> i32 {
     };
     publish_timezone(&display, settings.tz_minutes);
     let napps = cfg.apps.len();
+    let session=session::Session::new(fonts.ui);
     let mut eng = Engine::new(cfg, fonts);
     eng.set_quick_launch(store.quick_launch());
     let _ = yarixos_rt::fs::create_dir_all(yarixos_rt::desktop::DIRECTORY);
@@ -321,6 +324,7 @@ fn main() -> i32 {
         (t_engine - t_setup) / 1000,
     );
     let mut c = Compositor {
+        session,
         opts,
         eng,
         store,
@@ -405,6 +409,15 @@ impl Compositor {
                 self.late_ema = ((self.late_ema * 7 + late.min(8_000_000)) / 8).min(8_000_000);
             }
             self.dispatch();
+            if self.session.logout{
+                for (p,_) in &self.pending_apps{let _=p.kill();}
+                if let Some(root)=&self.root{
+                    for client in &self.clients{
+                        if let Ok(p)=process::Process::open(root,client.pid,yarixos_rt::abi::rights::SAME){let _=p.kill();}
+                    }
+                }
+                return 42
+            }
         }
     }
 
@@ -484,6 +497,7 @@ impl Compositor {
             return;
         };
         let damage = self.eng.render(now, &mut canvas);
+        self.session.paint(&mut canvas,w,h);
         let t1 = Instant::now().as_nanos();
         for c in &mut self.clients {
             c.commits = 0;
@@ -612,7 +626,18 @@ impl Compositor {
                 match self.input.read(&mut self.evs[..]) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        self.decoder.feed(&mut self.eng, now, &self.evs[..n]);
+                        let mut start=0;
+                        for i in 0..n {
+                            let was_active=self.session.active();
+                            if self.session.consume(&self.evs[i]){
+                                if start<i{self.decoder.feed(&mut self.eng,now,&self.evs[start..i]);}
+                                if !was_active{
+                                    for code in [29,97,56,100]{self.eng.key(now,code,false);}
+                                }
+                                start=i+1;self.eng.damage_all();
+                            }
+                        }
+                        if start<n{self.decoder.feed(&mut self.eng,now,&self.evs[start..n]);}
                     }
                 }
             }
@@ -1096,6 +1121,7 @@ impl Compositor {
     fn grant(&self, command: &str) -> Vec<Handle> {
         use yarixos_rt::abi::rights;
         let mut out = Vec::new();
+        if !matches!(auth_uid(),0|1000){return out;}
         if command == "/bin/partitioner --eject" {
             if let Some(handle)=self.root.as_ref().and_then(|r|r.duplicate(rights::BASIC | rights::MEDIA_EJECT).ok()){
                 out.push(handle);
@@ -1182,3 +1208,5 @@ fn launch(command: &str, caps: Vec<Handle>) -> yarixos_rt::Result<process::Proce
     }
     result
 }
+
+fn auth_uid()->u32{yarixos_rt::fs::raw::identity(yarixos_rt::abi::identity::UID,0,0).unwrap_or(65534)as u32}

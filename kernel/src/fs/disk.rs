@@ -93,6 +93,7 @@ impl yarix_fs::BlockDevice for KDev {
 pub fn map_err(e: yarix_fs::Error) -> Error {
     use yarix_fs::Error as E;
     match e {
+        E::Access => Error::ACCESS,
         E::NotFound => Error::NOT_FOUND,
         E::Exists => Error::ALREADY_EXISTS,
         E::NotDir => Error::NOT_DIR,
@@ -236,7 +237,7 @@ impl DiskFs {
         let Some(fs) = g.fs.as_mut() else {
             return Err(Error::IO);
         };
-        let r = f(fs);
+        let r = fs.as_user(crate::proc::caller_uid(), f);
         if matches!(r, Err(yarix_fs::Error::Corrupt)) && fs.data_fault().is_none() && !fs.is_read_only() {
             self.degrade(&mut g);
         } else {
@@ -257,7 +258,14 @@ impl DiskFs {
         self.op(f)
     }
 
-    fn create_inode(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool, mode:u16) -> KResult<Arc<dyn Node>> {
+    fn create_inode(
+        &self,
+        dir: &dyn Node,
+        name: &str,
+        kind: u32,
+        excl: bool,
+        mode: u16,
+    ) -> KResult<(Arc<dyn Node>, bool)> {
         let d = Self::ino_of(dir);
         let k = if kind == vfs::KIND_DIR {
             Kind::Dir
@@ -283,22 +291,22 @@ impl DiskFs {
                 Ok(r)
             })?;
             return match found {
-                Some((i, k)) => Ok(self.node(i, k)),
+                Some((i, k)) => Ok((self.node(i, k), false)),
                 None => Err(Error::READ_ONLY),
             };
         }
-        let (ino, kind) = self.op_mut(|fs| {
-            let (ino, kind) = match lookup_first(fs)? {
-                Some(x) => x,
-                None => (fs.create_mode(d, name, k, mode)?, kind_of(k)),
+        let (ino, kind, created) = self.op_mut(|fs| {
+            let (ino, kind, created) = match lookup_first(fs)? {
+                Some((i, k)) => (i, k, false),
+                None => (fs.create_mode(d, name, k, mode)?, kind_of(k), true),
             };
             // Registered open in the same step (see `FileSystem::create`).
             if kind == vfs::KIND_FILE {
                 fs.open(ino)?;
             }
-            Ok((ino, kind))
+            Ok((ino, kind, created))
         })?;
-        Ok(self.node(ino, kind))
+        Ok((self.node(ino, kind), created))
     }
 
     fn dead(&self) -> bool {
@@ -420,6 +428,17 @@ impl DiskFs {
 }
 
 impl FileSystem for DiskFs {
+    fn gui_admin(&self, s: &str) -> KResult<()> {
+        self.op_mut(|fs| {
+            fs.as_user(0, |fs| {
+                fs.snapshot_request(&alloc::format!("accounts {s}"), false, false)
+                    .map(drop)
+            })
+        })
+    }
+    fn account(&self, uid: u32, change: Option<&[u8]>) -> KResult<[u8; 48]> {
+        self.op(|fs| crate::accounts::record(fs, uid, change))
+    }
     fn snapshot(&self, request: &str, updater: bool) -> KResult<Vec<u8>> {
         self.op(|fs| fs.snapshot_request(request, bootargs::has("data-ro"), updater))
     }
@@ -466,9 +485,10 @@ impl FileSystem for DiskFs {
     }
 
     fn create(&self, dir: &dyn Node, name: &str, kind: u32, excl: bool) -> KResult<Arc<dyn Node>> {
-        self.create_inode(dir,name,kind,excl,if kind == vfs::KIND_DIR {0o755} else {0o644})
+        self.create_inode(dir, name, kind, excl, if kind == vfs::KIND_DIR { 0o755 } else { 0o644 })
+            .map(|(n, _)| n)
     }
-    fn create_file_mode(&self, dir: &dyn Node,name:&str,excl:bool,mode:u16) -> KResult<Arc<dyn Node>> {
+    fn create_file_mode(&self, dir: &dyn Node,name:&str,excl:bool,mode:u16) -> KResult<(Arc<dyn Node>,bool)> {
         self.create_inode(dir,name,vfs::KIND_FILE,excl,mode)
     }
     fn rename_noreplace(&self, sdir:&dyn Node,sname:&str,ddir:&dyn Node,dname:&str) -> KResult<()> {
@@ -550,6 +570,8 @@ impl DiskNode {
 fn to_stat(s: &yarix_fs::Stat) -> Stat {
     let dir = s.kind == Kind::Dir;
     Stat {
+        uid: s.uid,
+        gid: s.gid,
         ino: s.ino,
         size: if dir { s.entries } else { s.size },
         alloc_bytes: s.blocks * yarix_fs::BLOCK_SIZE as u64,
@@ -564,6 +586,8 @@ fn to_stat(s: &yarix_fs::Stat) -> Stat {
 }
 
 impl Node for DiskNode {
+    fn check(&self,bits:u16)->KResult<()>{self.fs.op(|fs|fs.access(self.ino,bits))}
+    fn chown(&self,owner:Option<u32>,group:Option<u32>)->KResult<()>{self.fs.op_mut(|fs|fs.chown(self.ino,owner,group))}
     fn chmod(&self, mode: u16) -> KResult<()> { self.fs.op_mut(|fs| fs.set_mode(self.ino, mode)) }
     fn kind(&self) -> u32 {
         self.kind
@@ -749,7 +773,7 @@ pub fn mount_data() {
             }
         };
         // Old Linux mkdir ignored 0700. Repair only the legacy default on the
-        // single-user data volume; yarix-fs has no symlinks to follow.
+        // desktop data volume. Directory symlinks are unsupported.
         if !fresh && !fs.read_only() {
             if let Err(e) = fs.op_mut(|volume| {
                 for dir in ["/home/.local/share/Trash", "/home/.local/share/Trash/files", "/home/.local/share/Trash/info", "/home/.config/dn/editor-recovery"] {

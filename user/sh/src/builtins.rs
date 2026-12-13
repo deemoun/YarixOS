@@ -21,9 +21,32 @@ pub fn is_builtin(name: &str) -> bool {
 /// `help`: (group, usage, description). New commands: add a row (and the name to `NAMES`).
 const HELP: &[(&str, &str, &str)] = &[
     (
+        "Administration",
+        "useradd, userdel, usermod, groupadd, groupdel",
+        "manage local accounts",
+    ),
+    ("", "sudo, sudoers, autologin", "authentication and desktop policy"),
+    (
+        "",
+        "getfacl, setfacl, getfattr, setfattr",
+        "file access rules and attributes",
+    ),
+    (
+        "Processes",
+        "top, htop, pstree, pgrep, killall",
+        "inspect and manage tasks",
+    ),
+    (
+        "",
+        "nice, ulimit, crashes, coredump",
+        "priority, limits and diagnostics",
+    ),
+    ("Accounts", "id, groups, whoami", "show process identity"),
+    ("", "chown, chgrp, umask", "set ownership or creation mask"),
+    (
         "Files",
         "ls [-l] [path...]",
-        "list directories (-l: kind, size, time)",
+        "list directories (-l: mode, owner, size, time)",
     ),
     ("", "cat [file...]", "print files (none: copy the input)"),
     ("", "cd [dir], pwd", "change / print the working directory"),
@@ -184,6 +207,10 @@ impl Shell {
                     }
                 }
             },
+            "id" | "whoami" | "groups" | "chown" | "chgrp" | "umask" => self.identity_command(cmd, args),
+            "coredump" | "autologin" | "useradd" | "userdel" | "usermod" | "groupadd" | "groupdel" | "sudoers"
+            | "setfacl" | "getfacl" | "setfattr" | "getfattr" | "ulimit" | "top" | "htop" | "pstree" | "pgrep"
+            | "killall" | "crashes" => self.admin(cmd, args),
             "help" => self.help(),
             "shift" => self.shift(args.first().copied()),
             "clear" => self.out.push(b"\x1b[H\x1b[2J\x1b[3J"),

@@ -24,7 +24,7 @@ pub(in super::super) struct State {
     release: Option<Rc<Cell<bool>>>,
     waiting: Option<i64>,
     term: [u8; 36],
-    umask: u16,
+    pub(super) umask: u16,
     signals: BTreeMap<usize, [u8; 32]>,
 }
 impl Default for State {
@@ -262,6 +262,8 @@ fn statout(root: &Root, addr: usize, s: abi::Stat) -> ResultL<()> {
             })
         .to_le_bytes(),
     );
+    b[28..32].copy_from_slice(&s.uid.to_le_bytes());
+    b[32..36].copy_from_slice(&s.gid.to_le_bytes());
     b[48..56].copy_from_slice(&s.size.to_le_bytes());
     b[56..64].copy_from_slice(&4096u64.to_le_bytes());
     root.copy_out(addr, &b).map_err(errno)
@@ -464,6 +466,7 @@ pub(in super::super) fn call(
     );
     // SAFETY: only the boot CPU can enter here; nested IRQs do not schedule userspace.
     let p = unsafe { &mut *t.process.get() };
+    let _actor = crate::disk::caller(p.uid);
     p.lx.vfork_wait = None;
     // A vfork child shares the suspended parent's root only until exec or exit.
     if p.lx.release.is_some() && (matches!(f.rax, 9 | 10 | 11 | 56 | 57 | 58) || f.rax == 12 && a != 0) {
@@ -485,6 +488,11 @@ pub(in super::super) fn call(
             // The child is private until inserted into the run queue.
             unsafe {
                 let cp = &mut *child.process.get();
+                cp.parent = p.parent;
+                cp.nice = p.nice;
+                cp.nofile = p.nofile;
+                cp.uid = p.uid;
+                cp.lx.umask = p.lx.umask;
                 cp.main = Some(Arc::downgrade(&child));
                 p.lx.children.insert(id, cp.exit.clone());
             }
@@ -694,16 +702,49 @@ pub(in super::super) fn call(
             0
         }
         95 => core::mem::replace(&mut p.lx.umask, a as u16 & 0o777) as i64,
+        115 => {
+            if (a as i32) < 0 {
+                return Err(-22);
+            }
+            let groups = crate::accounts::memberships(p.uid, crate::disk::snapshot("accounts list", false).ok());
+            if a != 0 {
+                if a < groups.len() {
+                    return Err(-22);
+                }
+                for (n, g) in groups.iter().enumerate() {
+                    put(r, b.checked_add(4 * n).ok_or(-14)?, g).map_err(errno)?;
+                }
+            }
+            groups.len() as i64
+        }
+        92 | 93 | 260 => {
+            let (u, g) = if f.rax == 260 { (c, d) } else { (b, c) };
+            let id = |v: usize| (v as u32 != u32::MAX).then_some(v as u32);
+            if f.rax == 93 {
+                let Object::Disk(file, ..) = p.get(fd(a)?).map_err(errno)? else {
+                    return Err(-30);
+                };
+                crate::disk::chown_inode(file.ino, id(u), id(g)).map_err(errno)?;
+            } else {
+                if f.rax == 260 && f.r8 != 0 {
+                    return Err(-22);
+                }
+                let (dir, ptr) = if f.rax == 260 { (a, b) } else { (-100isize as usize, a) };
+                let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
+                crate::disk::chown(&local, id(u), id(g)).map_err(errno)?;
+            }
+            0
+        }
         90 | 268 => {
             let (dir, ptr, mode) = if f.rax == 90 { (-100isize as usize, a, b) } else { (a, b, c) };
             let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
             let ino = crate::disk::lookup(&local).map_err(errno)?;
-            crate::disk::chmod(ino, mode as u16 & 0o777).map_err(errno)?;
+            crate::disk::chmod(ino, mode as u16 & 0o3777).map_err(errno)?;
             0
         }
         91 => {
             let Object::Disk(file, ..) = p.get(fd(a)?).map_err(errno)? else { return Err(-30) };
-            crate::disk::chmod(file.ino, b as u16 & 0o777).map_err(errno)?;
+            crate::disk::chmod(file.ino, b as u16 & 0o3777).map_err(errno)?;
             0
         }
         74 | 75 => {
@@ -1108,12 +1149,11 @@ pub(in super::super) fn call(
         21 | 269 | 439 | 89 | 267 => {
             let at = matches!(f.rax, 269 | 439 | 267);
             let raw = string(r, if at { b } else { a })?;
-            let st = stat(&at_path(p, if at { a } else { -100isize as usize }, raw)?)?;
+            let name=at_path(p,if at{a}else{-100isize as usize},raw)?;let st=stat(&name)?;
             if matches!(f.rax, 89 | 267) { return Err(-22) } // No symlinks on these volumes.
             let mode = if at { c } else { b };
             if mode & !7 != 0 || f.rax == 439 && d & !(0x100 | 0x200) != 0 { return Err(-22) }
-            if mode & 1 != 0 && st.kind == abi::fs::KIND_FILE && st.mode & 0o111 == 0 { return Err(-13) }
-            if mode & 2 != 0 && st.mode & 0o222 == 0 { return Err(-13) }
+            if let Some(local)=disk(&name)?{crate::disk::check_access(&local,mode as u16).map_err(errno)?;}else if !yarix_fs::permissions::allowed(p.uid,st.uid,st.gid,st.mode as u16,st.kind==abi::fs::KIND_DIR,mode as u16){return Err(-13);}
             0
         }
         22 | 53 | 293 => {
@@ -1228,7 +1268,7 @@ pub(in super::super) fn call(
             s.queue.insert(worker);
             id as i64
         }
-        102 | 104 | 107 | 108 => 0,
+        102 | 104 | 107 | 108 => p.uid as i64,
         110 => 1,
         56 | 57 | 58 => {
             if f.rax == 56 && (!matches!(a & !(0x1200000 | 255), 0 | 0x4100) || a & 255 != 17) {
@@ -1254,6 +1294,11 @@ pub(in super::super) fn call(
             unsafe {
                 let cs = &mut *child.process.get();
                 cs.linux = true;
+                cs.parent = (t.pid - 5) as u64;
+                cs.nice = p.nice;
+                cs.nofile = p.nofile;
+                cs.uid = p.uid;
+                cs.mask = p.lx.umask;
                 cs.handles = p.handles.clone();
                 cs.lx = p.lx.clone();
                 cs.lx.children.clear();
@@ -1277,22 +1322,17 @@ pub(in super::super) fn call(
             s.queue.insert(child);
             id as i64
         }
+        62 => {
+            signal(s, p.uid, a, b).map_err(errno)?;
+            0
+        }
         59 => {
             let name = path(&p.lx.cwd, string(r, a)?)?;
             let argv = list(r, b)?;
             let env = list(r, c)?;
             let stored;
-            let data = if let Some(disk_path) = name.strip_prefix("/data/") {
-                let ino = crate::disk::lookup(disk_path).map_err(errno)?;
-                let st = crate::disk::stat(ino).map_err(errno)?;
-                if st.kind != abi::fs::KIND_FILE { return Err(-13); }
-                let len = usize::try_from(st.size).map_err(|_| -7)?;
-                if len > 64 << 20 { return Err(-7); }
-                let mut buf = Vec::new();
-                buf.try_reserve_exact(len).map_err(|_| -12)?;
-                buf.resize(len, 0);
-                if crate::disk::read(ino, 0, &mut buf).map_err(errno)? != len { return Err(-5); }
-                stored = buf;
+            let data = if let Some(local) = disk(&name)? {
+                stored = crate::disk::executable(&local).map_err(errno)?;
                 stored.as_slice()
             } else {
                 program(if name == "/bin/sh" { b"/linux/bin/sh" } else { name.as_bytes() }).ok_or(-2)?
@@ -1301,6 +1341,11 @@ pub(in super::super) fn call(
             // SAFETY: new image has never run. Preserve the PID and exit status object across exec.
             unsafe {
                 let cp = &mut *child.process.get();
+                cp.parent = p.parent;
+                cp.nice = p.nice;
+                cp.nofile = p.nofile;
+                cp.uid = p.uid;
+                cp.lx.umask = p.lx.umask;
                 cp.handles = p.handles.clone();
                 for &fd in &p.lx.cloexec {
                     if let Some(h) = cp.handles.get_mut(fd) {
@@ -1370,8 +1415,14 @@ pub(in super::super) fn call(
         }
         80 => {
             let name = path(&p.lx.cwd, string(r, a)?)?;
-            if stat(&name)?.kind != abi::fs::KIND_DIR {
+            let st = stat(&name)?;
+            if st.kind != abi::fs::KIND_DIR {
                 return Err(-20);
+            }
+            if let Some(local) = disk(&name)? {
+                crate::disk::check_access(&local, 1).map_err(errno)?;
+            } else if !yarix_fs::permissions::allowed(p.uid, st.uid, st.gid, st.mode as u16, true, 1) {
+                return Err(-13);
             }
             p.lx.cwd = name;
             0

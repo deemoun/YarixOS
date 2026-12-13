@@ -1,0 +1,15 @@
+[package]
+name = "sudo"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sudo"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+
+scrypt = {version="0.12",default-features=false}
+subtle = {version="2.6",default-features=false}

@@ -185,31 +185,31 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod btrfs;
 mod cache;
 mod crc;
 mod dir;
-pub mod partitions;
-mod volume;
-pub mod btrfs;
-pub mod ntfs;
 pub mod exfat;
 pub mod ext;
 pub mod fat;
 pub mod iso9660;
+pub mod ntfs;
+pub mod partitions;
+mod volume;
 /// Read-only logical block source for removable filesystems.
 pub trait SectorReader: Send + Sync {
     /// Number of readable logical blocks.
-    fn sector_count(&self)->u64;
+    fn sector_count(&self) -> u64;
     /// Bytes per logical block.
-    fn sector_size(&self)->usize;
+    fn sector_size(&self) -> usize;
     /// Read exactly one logical block.
-    fn read_sector(&self,lba:u64,out:&mut[u8])->Result<()>;
+    fn read_sector(&self, lba: u64, out: &mut [u8]) -> Result<()>;
 }
-pub mod gpt;
 pub mod fat32_layout;
 mod file;
 mod fs;
 mod fsck;
+pub mod gpt;
 mod layout;
 mod mem;
 mod node;
@@ -227,10 +227,11 @@ const _: () = {
 };
 pub use fsck::FsckReport;
 mod integrity;
-mod snapshot;
 mod lz4;
-mod storage;
+mod accounts;
 pub mod permissions;
+mod snapshot;
+mod storage;
 pub use integrity::{DataFault, Scrub};
 pub use mem::{IoCounts, MemDevice};
 
@@ -274,6 +275,8 @@ pub enum Error {
     Corrupt,
     /// The filesystem is mounted read-only (or the device is read-only).
     ReadOnly,
+    /// Denied by discretionary permissions.
+    Access,
     /// The block device reported an error.
     Io,
     /// Unknown on-disk version or incompatible features, or unsupported device geometry.
@@ -346,6 +349,10 @@ pub enum Kind {
 /// Inode attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
+    /// File owner.
+    pub uid: u32,
+    /// Owning group.
+    pub gid: u32,
     /// Inode number.
     pub ino: Ino,
     /// File or directory.
@@ -398,7 +405,12 @@ pub struct DirEntry {
 
 impl DirEntry {
     pub(crate) fn new(ino: Ino, kind: Kind, name: &[u8]) -> DirEntry {
-        let mut e = DirEntry { ino, kind, name_len: name.len() as u8, name: [0; NAME_MAX] };
+        let mut e = DirEntry {
+            ino,
+            kind,
+            name_len: name.len() as u8,
+            name: [0; NAME_MAX],
+        };
         e.name[..name.len()].copy_from_slice(name);
         e
     }
@@ -411,7 +423,11 @@ impl DirEntry {
 
 impl core::fmt::Debug for DirEntry {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DirEntry").field("ino", &self.ino).field("kind", &self.kind).field("name", &self.name()).finish()
+        f.debug_struct("DirEntry")
+            .field("ino", &self.ino)
+            .field("kind", &self.kind)
+            .field("name", &self.name())
+            .finish()
     }
 }
 pub mod resize;

@@ -39,6 +39,12 @@ use crate::{info, warn};
 
 /// A file, directory or device inside a filesystem.
 pub trait Node: Send + Sync {
+    fn check(&self, _bits: u16) -> KResult<()> {
+        Ok(())
+    }
+    fn chown(&self, _owner: Option<u32>, _group: Option<u32>) -> KResult<()> {
+        Err(Error::UNSUPPORTED)
+    }
     /// `yarixos_abi::fs::KIND_*`.
     fn kind(&self) -> u32;
     /// Virtio-9p directory handle for operations taking a parent node.
@@ -57,7 +63,7 @@ pub trait Node: Send + Sync {
             ino: self.ino(),
             size: self.size(),
             kind: self.kind(),
-            mode: if dir { 0o555 } else { 0o444 },
+            mode: if dir || self.zero_copy() { 0o555 } else { 0o444 },
             nlink: 1,
             ..Stat::default()
         })
@@ -119,6 +125,12 @@ pub trait FileSystem: Send + Sync {
     fn root(&self) -> Arc<dyn Node>;
     fn name(&self) -> &str;
     fn read_only(&self) -> bool;
+    fn gui_admin(&self, _s: &str) -> KResult<()> {
+        Err(Error::UNSUPPORTED)
+    }
+    fn account(&self, _uid: u32, _change: Option<&[u8]>) -> KResult<[u8; 48]> {
+        Err(Error::UNSUPPORTED)
+    }
     fn snapshot(&self, _request: &str, _updater: bool) -> KResult<Vec<u8>> {
         Err(Error::UNSUPPORTED)
     }
@@ -154,9 +166,9 @@ pub trait FileSystem: Send + Sync {
     ) -> KResult<Arc<dyn Node>> {
         Err(Error::READ_ONLY)
     }
-    fn create_file_mode(&self, dir: &dyn Node, name: &str, excl: bool, mode: u16) -> KResult<Arc<dyn Node>> {
+    fn create_file_mode(&self, dir: &dyn Node, name: &str, excl: bool, mode: u16) -> KResult<(Arc<dyn Node>,bool)> {
         if mode != 0o644 { return Err(Error::UNSUPPORTED); }
-        self.create(dir, name, vfs::KIND_FILE, excl)
+        self.create(dir, name, vfs::KIND_FILE, excl).map(|n|(n,false))
     }
     fn rename_noreplace(&self, _sdir:&dyn Node, _sname:&str, _ddir:&dyn Node, _dname:&str) -> KResult<()> {
         Err(Error::UNSUPPORTED)
@@ -698,6 +710,8 @@ pub fn dirent(name: &str, kind: u32, size: u64, mtime: u64) -> DirEntry {
 }
 
 /// Mounts the system image at `/` and the data disk at `/data` (`LATE_INIT` stage `proc`).
+#[path = "../procfs.rs"]
+mod procfs;
 pub fn init() {
     match initrd::InitrdFs::from_boot() {
         Ok(Some(fs)) => {
@@ -706,6 +720,8 @@ pub fn init() {
         Ok(None) => warn!("fs: no system image (QEMU -initrd); userspace unavailable"),
         Err(e) => warn!("fs: invalid system image: {}", e),
     }
+    let _ = mount("/proc", Arc::new(procfs::Mount(false)));
+    let _ = mount("/sys", Arc::new(procfs::Mount(true)));
     console::init();
     disk::mount_data();
     media::mount_disks();

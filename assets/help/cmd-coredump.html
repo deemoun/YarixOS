@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>coredump</title>
+<h1>coredump — Save the latest fault registers as an ELF core</h1>
+<h2>Syntax</h2><pre>coredump NEWFILE</pre>
+<p>Only root or the faulting account can export the current record. The file contains a register note and no memory pages. A later fault replaces the record. Save it before reboot. The destination must be new.</p>
+<h2>Try it</h2><pre>coredump /data/fault.core</pre>

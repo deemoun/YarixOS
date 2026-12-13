@@ -429,7 +429,9 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             unsafe { asm!("out 0x20,al",in("al")0x20u8,options(nostack)) };
             s.ticks += 1;
             s.current.cpu_ticks.fetch_add(1, Ordering::Relaxed);
-            s.current.vruntime.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the boot CPU has exclusive scheduler access at the timer interrupt.
+            let nice = unsafe { (*s.current.process.get()).nice };
+            s.current.vruntime.fetch_add(5 + nice, Ordering::Relaxed);
         }
         128 => match f.rax {
             yarixos_abi::sys::NOP => {
@@ -451,6 +453,40 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
                 if !linux && s.current.id>=6 && f.rdi as i64==yarixos_abi::EXIT_PANIC {
                     crate::warn!("Panic exit pid={} build={}",s.current.pid-5,env!("YARIX_BUILD_ID"));
+                    // SAFETY: CPU exception entry owns the current user process.
+                    let state = unsafe { &*s.current.process.get() };
+                    if state.auth == 0 && f.cs & 3 == 3 {
+                        let regs = [
+                            f.r15,
+                            f.r14,
+                            f.r13,
+                            f.r12,
+                            f.rbp,
+                            f.rbx,
+                            f.r11,
+                            f.r10,
+                            f.r9,
+                            f.r8,
+                            f.rax,
+                            f.rcx,
+                            f.rdx,
+                            f.rsi,
+                            f.rdi,
+                            u64::MAX,
+                            f.rip,
+                            f.cs,
+                            f.flags,
+                            f.rsp,
+                            f.ss,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        crate::crash::capture(state.uid, (s.current.pid - 5) as u64, 6, &regs);
+                    }
                     crate::disk::save_crash();
                 }
                 if s.current.id < 6 {
@@ -483,6 +519,45 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             );
             if s.current.id>=6 {
                 crate::warn!("Fault pid={} thread={} build={}",s.current.pid-5,s.current.id,env!("YARIX_BUILD_ID"));
+                // SAFETY: CPU exception entry owns the current user process.
+                let state = unsafe { &*s.current.process.get() };
+                if state.auth == 0 && f.cs & 3 == 3 {
+                    let regs = [
+                        f.r15,
+                        f.r14,
+                        f.r13,
+                        f.r12,
+                        f.rbp,
+                        f.rbx,
+                        f.r11,
+                        f.r10,
+                        f.r9,
+                        f.r8,
+                        f.rax,
+                        f.rcx,
+                        f.rdx,
+                        f.rsi,
+                        f.rdi,
+                        u64::MAX,
+                        f.rip,
+                        f.cs,
+                        f.flags,
+                        f.rsp,
+                        f.ss,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                    crate::crash::capture(
+                        state.uid,
+                        (s.current.pid - 5) as u64,
+                        if other == 14 { 11 } else { 4 },
+                        &regs,
+                    );
+                }
                 crate::disk::save_crash();
             }
             if f.cs & 3 != 3

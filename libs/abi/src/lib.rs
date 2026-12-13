@@ -280,6 +280,8 @@ pub mod sys {
 
     /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
     pub const FS_FIRST: u64 = 70;
+    /// Credentials, umask, chown and authenticated identity transitions.
+    pub const FS_IDENTITY: u64 = 89;
     pub const FS_LAST: u64 = 89;
 
     // ---- system -----------------------------------------------------------------------------
@@ -690,6 +692,38 @@ pub mod vm {
 }
 
 /// `FS_OPEN` flags, `FILE_SEEK` whence, `DirEntry::kind`, `Stat` / `StatFs` flags.
+/// Subcommands of FS_IDENTITY. Account operations are restricted to the
+/// immutable native su and passwd executables.
+pub mod identity {
+    pub const UID: u64 = 0;
+    pub const MASK: u64 = 1;
+    pub const CHOWN: u64 = 2;
+    pub const GET: u64 = 3;
+    pub const REPLACE: u64 = 4;
+    pub const SWITCH: u64 = 5;
+    pub const NICE: u64 = 6;
+    pub const NOFILE: u64 = 7;
+    pub const PID: u64 = 8;
+    pub const SIGNAL: u64 = 9;
+    pub const CORE: u64 = 10;
+    pub const KEEP: u64 = u32::MAX as u64;
+    pub const SU: u32 = 1;
+    pub const PASSWD: u32 = 2;
+    pub fn account(uid: u32) -> Option<&'static str> {
+        match uid {
+            0 => Some("root"),
+            100 => Some("system"),
+            1000 => Some("user"),
+            65534 => Some("nobody"),
+            _ => None,
+        }
+    }
+    pub fn parse(name: &str) -> Option<u32> {
+        name.parse()
+            .ok()
+            .or_else(|| [0, 100, 1000, 65534].into_iter().find(|&id| account(id) == Some(name)))
+    }
+}
 pub mod fs {
     pub const READ: u32 = 1 << 0;
     pub const WRITE: u32 = 1 << 1;
@@ -1715,7 +1749,7 @@ impl DirEntry {
     }
 }
 
-/// `FS_STAT` / `FILE_STAT` (64 bytes).
+/// `FS_STAT` / `FILE_STAT` (72 bytes with a 64-byte legacy prefix).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stat {
@@ -1739,6 +1773,23 @@ pub struct Stat {
     pub flags: u32,
     /// Id of the mounted filesystem (equal ids = same filesystem; `FS_RENAME` works).
     pub fs_id: u64,
+    pub uid: u32,
+    pub gid: u32,
+}
+impl Stat {
+    /// Preserve the original 64-byte little-endian Stat ABI for older binaries.
+    pub fn legacy(&self) -> [u64; 8] {
+        [
+            self.ino,
+            self.size,
+            self.alloc_bytes,
+            self.crtime,
+            self.mtime,
+            self.kind as u64 | ((self.mode as u64) << 32),
+            self.nlink as u64 | ((self.flags as u64) << 32),
+            self.fs_id,
+        ]
+    }
 }
 
 /// `FS_STATFS` (72 bytes).
@@ -1759,7 +1810,7 @@ pub struct StatFs {
 
 const _: () = assert!(
     core::mem::size_of::<DirEntry>() == 280
-        && core::mem::size_of::<Stat>() == 64
+        && core::mem::size_of::<Stat>() == 72
         && core::mem::size_of::<StatFs>() == 72
 );
 

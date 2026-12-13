@@ -171,8 +171,12 @@ pub fn current_dir() -> String {
 /// if `path` is not a directory.
 pub fn set_current_dir(path: &str) -> Result<()> {
     let abs = fs::path::resolve("/", &absolute(path));
-    if !fs::metadata(&abs)?.is_dir() {
+    let dir = fs::metadata(&abs)?;
+    if !dir.is_dir() {
         return Err(Error::NOT_DIR);
+    }
+    if crate::accounts::access(&abs, &dir)? & 1 == 0 {
+        return Err(Error::ACCESS);
     }
     with(|e| e.cwd = abs);
     Ok(())

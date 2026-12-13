@@ -26,17 +26,85 @@ pub const IO_CHUNK: usize = 256 * 1024;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
+        sys::FS_IDENTITY => {
+            use core::sync::atomic::Ordering::*;
+            use yarixos_abi::identity::*;
+            let p = proc::current();
+            let caller = p.uid.load(Acquire);
+            match a[0] {
+                UID => Ok(caller as u64),
+                PID => Ok(p.pid()),
+                NICE if a[1] == KEEP => Ok(p.nice.load(Relaxed)),
+                NICE if a[1] <= 19 => Ok(p.nice.fetch_max(a[1], Relaxed)),
+                NOFILE if a[1] == KEEP => Ok(p.nofile.load(Relaxed)),
+                NOFILE if a[1] >= 4 && a[1] <= p.nofile.load(Relaxed) => {
+                    p.with_handles(|table| table.lower_limit(a[1] as usize));
+                    Ok(p.nofile.fetch_min(a[1], Relaxed))
+                }
+                SIGNAL => proc::signal(a[1], a[2]).map(|_| 0),
+                CORE => {
+                    let data = crate::crash::core(caller).ok_or(Error::NOT_FOUND)?;
+                    if a[2] < data.len() as u64 {
+                        return Err(Error::BUFFER_TOO_SMALL);
+                    }
+                    copy_to_user(a[1] as usize, &data)?;
+                    Ok(data.len() as u64)
+                }
+                MASK if a[1] == KEEP => Ok(p.mask.load(Acquire) as u64),
+                MASK if a[1] <= 0o777 => Ok(p.mask.swap(a[1] as u32, AcqRel) as u64),
+                CHOWN => {
+                    let name = path(a[1], a[2])?;
+                    let node = fs::OpenNode::new(&name)?;
+                    node.chown(
+                        (a[3] != KEEP).then_some(a[3] as u32),
+                        (a[4] != KEEP).then_some(a[4] as u32),
+                    )?;
+                    Ok(0)
+                }
+                GET | REPLACE | SWITCH => {
+                    let target = a[1] as u32;
+                    if !crate::accounts::authorized(p.auth.load(Acquire), caller, target, a[0]) {
+                        return Err(Error::ACCESS);
+                    }
+                    if a[0] == SWITCH {
+                        if p.auth.load(Acquire) != 4 {
+                            p.auth.store(0, Release);
+                        }
+                        p.uid.store(target, Release);
+                        return Ok(0);
+                    }
+                    let fs = fs::secret_volume().ok_or(Error::NOT_FOUND)?;
+                    if a[0] == GET {
+                        copy_to_user(a[2] as usize, &fs.account(target, None)?)?;
+                    } else {
+                        let data = copy_vec_from_user(a[2] as usize, 96, 96)?;
+                        fs.account(target, Some(&data))?;
+                    }
+                    Ok(0)
+                }
+                _ => Err(Error::INVALID),
+            }
+        }
         sys::FS_SNAPSHOT => {
             let request = path(a[0], a[1])?;
             let updater = proc::current().module_updater.load(core::sync::atomic::Ordering::Acquire);
             let volume = fs::secret_volume().ok_or(Error::NOT_FOUND)?;
+            if let Some(s) = request.strip_prefix("gui-admin ") {
+                if proc::current().auth.load(core::sync::atomic::Ordering::Acquire) != 4 {
+                    return Err(Error::ACCESS);
+                }
+                volume.gui_admin(s)?;
+                return Ok(0);
+            }
             let out = volume.snapshot(&request, updater)?;
             if out.len() > a[3] as usize { return Err(Error::BUFFER_TOO_SMALL); }
             if !out.is_empty() { copy_to_user(a[2] as usize, &out)?; }
             Ok(out.len() as u64)
         }
         sys::FS_CHMOD => {
-            if a[2] > 0o777 { return Err(Error::INVALID); }
+            if a[2] > 0o3777 {
+                return Err(Error::INVALID);
+            }
             let p = path(a[0], a[1])?;
             ops::chmod(&p, a[2] as u16)?;
             fs::activity::note("Chmod", &p, None, None);
@@ -69,7 +137,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         }
         sys::FS_STAT => {
             let p = path(a[0], a[1])?;
-            put(a[2], a[3], &ops::stat(&p)?)
+            put_stat(a[2], a[3], &ops::stat(&p)?)
         }
         sys::FS_STATFS => {
             let p = path(a[0], a[1])?;
@@ -78,7 +146,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::FS_SYNC => fs::sync_all().map(|_| 0),
         sys::FILE_STAT => {
             let f = file(a[0], 0)?;
-            put(a[1], a[2], &f.stat()?)
+            put_stat(a[1], a[2], &f.stat()?)
         }
         sys::FILE_TRUNCATE => {
             let f = file(a[0], rights::WRITE)?;
@@ -127,6 +195,15 @@ pub fn path(ptr: u64, len: u64) -> KResult<String> {
     String::from_utf8(v).map_err(|_| Error::INVALID)
 }
 
+fn put_stat(buf: u64, len: u64, s: &Stat) -> SysResult {
+    if len == 64 {
+        for (i, v) in s.legacy().iter().enumerate() {
+            write_user((buf as usize).checked_add(i * 8).ok_or(Error::FAULT)?, v)?;
+        }
+        return Ok(64);
+    }
+    put(buf, len, s)
+}
 fn put<T: Pod>(buf: u64, len: u64, v: &T) -> SysResult {
     if (len as usize) < size_of::<T>() {
         return Err(Error::BUFFER_TOO_SMALL);

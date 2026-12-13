@@ -415,6 +415,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             if fs::ops::stat(&next)?.kind != yarixos_abi::fs::KIND_DIR {
                 return Err(Error::NOT_DIR);
             }
+            fs::OpenNode::new(&next)?.check(1)?;
             *state.cwd.lock() = next;
             Ok(0)
         }
@@ -944,12 +945,24 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 as u16,
         )
         .map(|_| 0),
+        54 | 55 => {
+            let id = |v: u64| (v as u32 != u32::MAX).then_some(v as u32);
+            if n == 54 {
+                if a[4] != 0 {
+                    return Err(Error::INVALID);
+                }
+                fs::OpenNode::new(&path(a[0], a[1])?)?.chown(id(a[2]), id(a[3]))?;
+            } else {
+                p.get::<fs::File>(handle(a[0])?, 0)?.node().chown(id(a[1]), id(a[2]))?;
+            }
+            Ok(0)
+        }
         52 => p
             .get::<fs::File>(handle(a[0])?, 0)?
             .node()
-            .chmod((a[1] & 0o777) as u16)
+            .chmod((a[1] & 0o3777) as u16)
             .map(|_| 0),
-        53 => fs::ops::chmod(&path(a[0], a[1])?, (a[2] & 0o777) as u16)
+        53 => fs::ops::chmod(&path(a[0], a[1])?, (a[2] & 0o3777) as u16)
             .map(|_| 0),
         35 => {
             let path = path(a[0], a[1])?;
@@ -988,13 +1001,23 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             } else {
                 fs::ops::stat(&name)?
             };
-            // The Linux personality runs as uid 0. Executing a regular file still
-            // requires at least one execute bit, including on a read-only image.
-            if mode & 1 != 0 && stat.kind == yarixos_abi::fs::KIND_FILE
-                && stat.mode & 0o111 == 0 && !name.starts_with("/linux/bin/") {
-                return Ok((-13i64) as u64);
+            let bits = if name.starts_with("/linux/bin/") {
+                stat.mode | 0o111
+            } else {
+                stat.mode
+            };
+            if name.starts_with("/data/") {
+                fs::OpenNode::new(&name)?.check(mode as u16)?;
+                return Ok(0);
             }
-            if mode & 2 != 0 && stat.mode & 0o222 == 0 {
+            if !yarix_fs::permissions::allowed(
+                crate::proc::caller_uid(),
+                stat.uid,
+                stat.gid,
+                bits as u16,
+                stat.kind == yarixos_abi::fs::KIND_DIR,
+                mode as u16,
+            ) {
                 return Ok((-13i64) as u64);
             }
             Ok(0)
@@ -1210,6 +1233,8 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 | match stat.kind { yarixos_abi::fs::KIND_DIR => 0o040000, yarixos_abi::fs::KIND_DEVICE => 0o020000, _ => 0o100000 };
             buf[16..20].copy_from_slice(&mode.to_le_bytes());
             buf[20..24].copy_from_slice(&stat.nlink.to_le_bytes());
+            buf[24..28].copy_from_slice(&stat.uid.to_le_bytes());
+            buf[28..32].copy_from_slice(&stat.gid.to_le_bytes());
             buf[48..56].copy_from_slice(&stat.size.to_le_bytes());
             buf[56..60].copy_from_slice(&4096u32.to_le_bytes());
             buf[64..72].copy_from_slice(&stat.alloc_bytes.div_ceil(512).to_le_bytes());
@@ -1255,9 +1280,31 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             }
             Ok(t.tid())
         }
+        129 => proc::signal(a[0], a[1]).map(|_| 0),
         172 => Ok(p.pid()),
         173 => Ok(p.parent_pid()),
-        174..=177 => Ok(0),
+        158 => {
+            if (a[0] as i32) < 0 {
+                return Err(Error::INVALID);
+            }
+            let groups = crate::accounts::memberships(
+                crate::proc::caller_uid(),
+                fs::secret_volume().and_then(|v| v.snapshot("accounts list", false).ok()),
+            );
+            if a[0] != 0 {
+                if a[0] < groups.len() as u64 {
+                    return Err(Error::INVALID);
+                }
+                for (n, g) in groups.iter().enumerate() {
+                    copy_to_user(
+                        (a[1] as usize).checked_add(n * 4).ok_or(Error::FAULT)?,
+                        &g.to_ne_bytes(),
+                    )?;
+                }
+            }
+            Ok(groups.len() as u64)
+        }
+        174..=177 => Ok(crate::proc::caller_uid() as u64),
         214 => Ok(0),
         215 => p.vm.unmap(a[0] as usize, a[1] as usize).map(|_| 0),
         222 => {

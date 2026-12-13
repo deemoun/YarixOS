@@ -498,7 +498,7 @@ fn hostile() {
     check_eq!(fs::chmod("/bin/init", 0o777), Err(Error::READ_ONLY));
     check_eq!(nr::FS_SNAPSHOT, nr::FS_CHMOD + 1);
     check_eq!(fs::raw::snapshot("auto"), Err(Error::INVALID));
-    for n in nr::FS_SNAPSHOT + 1..=nr::FS_LAST {
+    for n in nr::FS_IDENTITY + 1..=nr::FS_LAST {
         check_eq!(raw(n, [0; 6]), err(E::NOSYS));
     }
     for n in [nr::SECRET_READ, nr::SECRET_WRITE, nr::SECRET_REMOVE] {
@@ -925,6 +925,8 @@ fn exec_and_vmo() {
     fs::create_dir(&path::join(&d, "bin")).unwrap();
     let prog = format!("{d}/bin/tests2");
     let n = fs::copy("/bin/tests", &prog).unwrap();
+    check!(yarixos_rt::process::Command::new(&prog).spawn().is_err());
+    fs::chmod(&prog, 0o755).unwrap();
     check_eq!(n, fs::metadata("/bin/tests").unwrap().size);
     let p = yarixos_rt::process::Command::new(&prog)
         .arg("child:exit")

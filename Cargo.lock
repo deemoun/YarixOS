@@ -239,6 +239,8 @@ dependencies = [
 name = "compositor"
 version = "0.2.0"
 dependencies = [
+ "scrypt",
+ "subtle",
  "yarixos-gfx",
  "yarixos-proto",
  "yarixos-rt",
@@ -717,6 +719,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nice"
+version = "0.2.0"
+dependencies = [
+ "yarixos-rt",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -745,6 +754,15 @@ dependencies = [
  "yarix-fs",
  "yarix-sdk",
  "yarixos-app",
+ "yarixos-rt",
+]
+
+[[package]]
+name = "passwd"
+version = "0.2.0"
+dependencies = [
+ "scrypt",
+ "subtle",
  "yarixos-rt",
 ]
 
@@ -1113,10 +1131,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "su"
+version = "0.2.0"
+dependencies = [
+ "scrypt",
+ "subtle",
+ "yarixos-rt",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "sudo"
+version = "0.2.0"
+dependencies = [
+ "scrypt",
+ "subtle",
+ "yarixos-rt",
+]
 
 [[package]]
 name = "syn"

@@ -247,6 +247,7 @@ pub fn mount() {
 pub(super) fn errno(e: Error) -> i64 {
     use yarixos_abi::err::*;
     match e {
+        Error::Access => ACCESS,
         Error::NotFound => NOT_FOUND,
         Error::Exists => ALREADY_EXISTS,
         Error::NotDir => NOT_DIR,
@@ -285,7 +286,7 @@ fn with<T>(
     if FS_BUSY.swap(true,Ordering::Acquire){return Err(yarixos_abi::err::BUSY)}
     // SAFETY: no reentrancy; IRQ handlers do not access the mounted FS.
     let volume = unsafe { &mut *VOLUME.0.get() };
-    let result = volume.as_mut().map(f);
+    let result = volume.as_mut().map(|fs| fs.as_user(ACTOR.load(Ordering::Relaxed), f));
     if let Some(fs) = volume.as_ref()
         && (fs.is_poisoned() || fs.data_fault().is_some()
             || (!fs.is_read_only() && matches!(result, Some(Err(Error::Corrupt | Error::Io)))))
@@ -298,6 +299,9 @@ fn with<T>(
     }
     FS_BUSY.store(false,Ordering::Release);
     result.ok_or(yarixos_abi::err::NOT_FOUND)?.map_err(errno)
+}
+pub fn account(uid: u32, change: Option<&[u8]>) -> Result<[u8; 48], i64> {
+    with(|fs| crate::accounts::record(fs, uid, change))
 }
 pub fn snapshot(request: &str, updater: bool) -> Result<Vec<u8>, i64> {
     with(|fs| fs.snapshot_request(request, super::platform::recovery(), updater))
@@ -314,6 +318,28 @@ pub fn scrub(cursor: &mut yarix_fs::Scrub) -> bool {
 }
 pub fn sync() -> Result<(), i64> {
     with(|fs| fs.sync())
+}
+/// Authorize and read one executable under the same filesystem lock.
+pub fn executable(path: &str) -> Result<Vec<u8>, i64> {
+    with(|fs| {
+        let ino = fs.resolve(path)?;
+        fs.access(ino, 1)?;
+        let st = fs.stat(ino)?;
+        if st.kind != yarix_fs::Kind::File {
+            return Err(Error::Access);
+        }
+        if st.size > 64 << 20 {
+            return Err(Error::FileTooLarge);
+        }
+        let len = st.size as usize;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len).map_err(|_| Error::FileTooLarge)?;
+        buf.resize(len, 0);
+        if fs.read_at(ino, 0, &mut buf)? != len {
+            return Err(Error::Corrupt);
+        }
+        Ok(buf)
+    })
 }
 pub fn lookup(path: &str) -> Result<u64, i64> {
     with(|fs| fs.resolve(path))
@@ -361,6 +387,9 @@ pub fn open_mode(path: &str, flags: u32, mode: u16) -> Result<OpenFile, i64> {
                 if flags & (abi::CREATE | abi::EXCL) == abi::CREATE | abi::EXCL {
                     return Err(Error::Exists);
                 }
+                let write = flags & abi::WRITE != 0;
+                let read = flags & abi::READ != 0 || !write;
+                fs.access(i, if read { 4 } else { 0 } | if write { 2 } else { 0 })?;
                 i
             }
             Err(Error::NotFound) if flags & abi::CREATE != 0 => {
@@ -387,6 +416,8 @@ pub fn stat(ino: u64) -> Result<yarixos_abi::Stat, i64> {
         let s = fs.stat(ino)?;
         let dir = s.kind == yarix_fs::Kind::Dir;
         Ok(yarixos_abi::Stat {
+            uid: s.uid,
+            gid: s.gid,
             ino,
             size: if dir { s.entries } else { s.size },
             alloc_bytes: s.blocks * 4096,
@@ -450,6 +481,12 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
 
 pub fn stats()->Result<yarixos_abi::StatFs,i64>{with(|fs|{let s=fs.statfs();let mut st=yarixos_abi::StatFs{fs_id:2,flags:if DATA_ERROR.load(Ordering::Acquire){yarixos_abi::fs::FLAG_READ_ONLY | yarixos_abi::fs::FLAG_ERRORS}else if fs.is_read_only(){yarixos_abi::fs::FLAG_READ_ONLY}else{0},block_size:s.block_size,total_blocks:s.total_blocks,free_blocks:s.free_blocks,avail_blocks:s.avail_blocks,..Default::default()};st.name[..b"yarix-fs".len()].copy_from_slice(b"yarix-fs");Ok(st)})}
 
+pub fn chown_inode(ino: u64, uid: Option<u32>, gid: Option<u32>) -> Result<(), i64> {
+    with(|fs| {
+        fs.chown(ino, uid, gid)?;
+        fs.sync()
+    })
+}
 pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
     with(|fs| { fs.set_mode(ino,mode)?; fs.sync() })
 }
@@ -476,4 +513,30 @@ pub fn save_crash(){
     };
     if save().is_ok(){crate::warn!("Saved /data/log/last-crash.log");}
     SAVING.store(false,Ordering::Release);
+}
+
+// The bootstrap CPU serializes disk access across native and Linux syscall gates.
+static ACTOR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1000);
+pub struct Caller(u32);
+pub fn caller(uid: u32) -> Caller {
+    Caller(ACTOR.swap(uid, Ordering::Relaxed))
+}
+impl Drop for Caller {
+    fn drop(&mut self) {
+        ACTOR.store(self.0, Ordering::Relaxed);
+    }
+}
+pub fn chown(path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<(), i64> {
+    with(|fs| {
+        let ino = fs.resolve(path)?;
+        fs.chown(ino, uid, gid)?;
+        fs.sync()
+    })
+}
+
+pub fn check_access(path: &str, bits: u16) -> Result<(), i64> {
+    with(|fs| {
+        let i = fs.resolve(path)?;
+        fs.access(i, bits)
+    })
 }

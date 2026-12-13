@@ -656,9 +656,9 @@ fn arithmetic() {
 #[test]
 fn test_expressions() {
     let mut stat = |p: &str| match p {
-        "/d" => Some((true, 3)),
-        "/f" => Some((false, 10)),
-        "/empty" => Some((false, 0)),
+        "/d" => Some((true, 3, 7)),
+        "/f" => Some((false, 10, 7)),
+        "/empty" => Some((false, 0, 7)),
         _ => None,
     };
     for (a, want) in [
@@ -1194,10 +1194,10 @@ impl cond::Double for Dbl {
         Some((String::from(t), pattern.then(|| String::from(t))))
     }
 
-    fn stat(&mut self, p: &str) -> Option<(bool, u64)> {
+    fn stat(&mut self, p: &str) -> Option<(bool, u64, u32)> {
         match p {
-            "/d" => Some((true, 0)),
-            "/f" => Some((false, 3)),
+            "/d" => Some((true, 0, 7)),
+            "/f" => Some((false, 3, 7)),
             _ => None,
         }
     }

@@ -39,6 +39,8 @@ mod dispi;
 mod bootlog;
 #[path="../../linux_statx.rs"]
 mod linux_statx;
+#[path="../../accounts.rs"] mod accounts;
+#[path="../../crash.rs"] mod crash;
 #[path="../../linux_timezone.rs"]
 mod linux_timezone;
 #[path="../../usb_mass.rs"] mod usb_mass;

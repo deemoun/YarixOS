@@ -47,6 +47,7 @@ fn launch_by_id() {
     let manifest = br#"{"id":"test.launch","name":"Fixture","icon":"grid","entry":"runner","kind":"gui"}"#;
     fs::write(&fs::path::join(root, "app.json"), manifest).unwrap();
     fs::copy("/bin/tests", &fs::path::join(root, "runner")).unwrap();
+    fs::chmod(&fs::path::join(root, "runner"), 0o755).unwrap();
     check_eq!(launch::open_with("test.launch", document).unwrap().wait().unwrap(), 42);
     let second = fs::path::join(duplicate, "app.json");
     fs::write(&second, manifest).unwrap();

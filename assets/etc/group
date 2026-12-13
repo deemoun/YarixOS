@@ -1,1 +1,5 @@
 root:x:0:
+system:x:100:
+user:x:1000:
+users:x:1001:user
+nobody:x:65534:

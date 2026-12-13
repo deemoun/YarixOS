@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>setfacl</title>
+<h1>setfacl — Set named user or group access under the group mode mask</h1>
+<h2>Syntax</h2><pre>setfacl -m u:USER:rwx PATH</pre>
+<p>Use g:GROUP:rwx for groups and -x u:USER to remove a rule. The group mode bits cap grants.</p>
+<h2>Try it</h2><pre>setfacl -m u:alice:r-- /data/notes</pre>

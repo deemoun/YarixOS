@@ -114,6 +114,7 @@ impl<D: BlockDevice> Fs<D> {
     }
     fn raw_lookup(&mut self, dir: Ino, name: &str) -> Result<Ino> {
         let nm = valid_name(name)?;
+        self.access(dir, 1)?;
         self.dir_inode(dir)?;
         self.find_entry(dir, nm)?.map(|f| f.1).ok_or(Error::NotFound)
     }
@@ -153,6 +154,7 @@ impl<D: BlockDevice> Fs<D> {
         self.writable()?;
         let nm = valid_name(name)?;
         let mut d = self.dir_inode(dir)?;
+        self.permit(dir, &d, 3)?;
         if self.find_entry(dir, nm)?.is_some() {
             return Err(Error::Exists);
         }
@@ -169,7 +171,13 @@ impl<D: BlockDevice> Fs<D> {
                 Kind::File => KIND_FILE,
                 Kind::Dir => KIND_DIR,
             };
+            let uid = fs.actor.unwrap_or(1000);
+            let gid = if d.mode & 0o2000 != 0 { d.gid } else { uid };
+            fs.owners |= (uid, gid) != (1000, 1000);
+            let mode = if k == KIND_DIR { mode | (d.mode & 0o2000) } else { mode };
             let i = Inode {
+                uid,
+                gid,
                 kind: k,
                 mode,
                 nlink: 1,
@@ -200,7 +208,9 @@ impl<D: BlockDevice> Fs<D> {
         self.writable()?;
         let nm = valid_name(name)?;
         let mut d = self.dir_inode(dir)?;
+        self.permit(dir, &d, 3)?;
         let (key, child, kind) = self.find_entry(dir, nm)?.ok_or(Error::NotFound)?;
+        self.may_remove(&d, child)?;
         if kind == KIND_DIR {
             return Err(Error::IsDir);
         }
@@ -236,10 +246,15 @@ impl<D: BlockDevice> Fs<D> {
 
     /// Removes the empty directory `name` from `dir`.
     pub fn rmdir(&mut self, dir: Ino, name: &str) -> Result<()> {
+        if self.security && dir == ROOT_INO && name == "users" && self.actor.is_some_and(|uid| uid != 0) {
+            return Err(Error::Access);
+        }
         self.writable()?;
         let nm = valid_name(name)?;
         let mut d = self.dir_inode(dir)?;
+        self.permit(dir, &d, 3)?;
         let (key, child, kind) = self.find_entry(dir, nm)?.ok_or(Error::NotFound)?;
+        self.may_remove(&d, child)?;
         if kind != KIND_DIR {
             return Err(Error::NotDir);
         }
@@ -263,11 +278,20 @@ impl<D: BlockDevice> Fs<D> {
     /// subtree is `Invalid`.
     pub fn rename(&mut self, sdir: Ino, sname: &str, ddir: Ino, dname: &str) -> Result<()> {
         self.writable()?;
+        if self.security
+            && self.actor.is_some_and(|uid| uid != 0)
+            && ((sdir == ROOT_INO && sname == "users") || (ddir == ROOT_INO && dname == "users"))
+        {
+            return Err(Error::Access);
+        }
         let sn = valid_name(sname)?;
         let dn = valid_name(dname)?;
         let mut sd = self.dir_inode(sdir)?;
         let mut dd = self.dir_inode(ddir)?;
         let (skey, sino, skind) = self.find_entry(sdir, sn)?.ok_or(Error::NotFound)?;
+        self.permit(sdir, &sd, 3)?;
+        self.permit(ddir, &dd, 3)?;
+        self.may_remove(&sd, sino)?;
         if sdir == ddir && sn == dn {
             return Ok(());
         }
@@ -286,6 +310,7 @@ impl<D: BlockDevice> Fs<D> {
         let dst = self.find_entry(ddir, dn)?;
         let mut victim = None;
         if let Some((_, dino, dkind)) = dst {
+            self.may_remove(&dd, dino)?;
             if sino == dino {
                 return Ok(());
             }
@@ -343,6 +368,7 @@ impl<D: BlockDevice> Fs<D> {
     /// added or removed meanwhile may or may not appear.
     pub fn readdir(&mut self, dir: Ino, cursor: u64) -> Result<Option<(DirEntry, u64)>> {
         self.dir_inode(dir)?;
+        self.access(dir, 4)?;
         let Some(p) = self.seek(&k_dirent(dir, cursor))? else {
             return Ok(None);
         };
@@ -399,6 +425,7 @@ impl<D: BlockDevice> Fs<D> {
                 if self.inode(i)?.is_dir() {
                     return Err(Error::IsDir);
                 }
+                self.access(i, 2)?;
                 self.truncate(i, 0)?;
                 i
             }
@@ -415,6 +442,7 @@ impl<D: BlockDevice> Fs<D> {
     /// The whole contents of the file at `path`.
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
         let ino = self.resolve(path)?;
+        self.access(ino, 4)?;
         let size = self.stat(ino)?.size;
         if size > usize::MAX as u64 / 2 {
             return Err(Error::FileTooLarge);
@@ -485,12 +513,14 @@ impl<D: BlockDevice> Fs<D> {
     pub fn hard_link(&mut self, source: &str, path: &str) -> Result<()> {
         self.writable()?;
         let ino = self.resolve(source)?;
+        self.require_link_owner(ino)?;
         let mut i = self.inode(ino)?;
         if i.is_dir() {
             return Err(Error::IsDir);
         }
         let (dir, name) = self.resolve_parent(path)?;
         let mut d = self.dir_inode(dir)?;
+        self.permit(dir, &d, 3)?;
         let nm = valid_name(name)?;
         if self.find_entry(dir, nm)?.is_some() {
             return Err(Error::Exists);

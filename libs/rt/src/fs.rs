@@ -80,6 +80,25 @@ pub mod raw {
         Ok(out)
     }
 
+    pub fn identity(op: u64, x: u64, y: u64) -> Result<u64> {
+        call(nr::FS_IDENTITY, [op, x, y, 0, 0, 0])
+    }
+    pub fn chown(path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+        let path = abs(path);
+        let (a, l) = p(&path);
+        call(
+            nr::FS_IDENTITY,
+            [
+                yarixos_abi::identity::CHOWN,
+                a,
+                l,
+                uid.unwrap_or(u32::MAX) as u64,
+                gid.unwrap_or(u32::MAX) as u64,
+                0,
+            ],
+        )
+        .map(drop)
+    }
     pub fn chmod(path: &str, mode: u32) -> Result<()> {
         let path = abs(path);
         let (a, l) = p(&path);
@@ -161,6 +180,8 @@ pub enum SeekFrom {
 /// File attributes ([`metadata`], [`File::metadata`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Metadata {
+    pub uid: u32,
+    pub gid: u32,
     /// `KIND_FILE`, `KIND_DIR`.
     pub kind: u32,
     /// Bytes; number of entries for a directory.
@@ -179,8 +200,25 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    /// Effective rwx for shell predicates. The kernel rechecks every open.
+    pub fn access_bits(&self) -> Result<u32> {
+        let uid = raw::identity(yarixos_abi::identity::UID, 0, 0)? as u32;
+        let bits = if uid == 0 {
+            if self.is_dir() || self.mode & 0o111 != 0 { 7 } else { 6 }
+        } else if uid == self.uid {
+            self.mode >> 6
+        } else if uid == self.gid || (uid == 1000 && self.gid == 1001) {
+            self.mode >> 3
+        } else {
+            self.mode
+        };
+        Ok(bits & if self.read_only() { 5 } else { 7 })
+    }
+
     fn from_raw(s: &Stat) -> Self {
         Self {
+            uid: s.uid,
+            gid: s.gid,
             kind: s.kind,
             size: s.size,
             alloc_bytes: s.alloc_bytes,

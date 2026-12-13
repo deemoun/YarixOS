@@ -360,7 +360,26 @@ impl Shell {
                 }
                 self.out.push(s.as_bytes());
             }
-            "kill" => self.kill(args.first().copied()),
+            "kill" => match args {
+                ["-l"] => out!(self, "HUP INT KILL TERM\n"),
+                [sig, pid] => {
+                    use yarixos_rt::abi::identity::SIGNAL;
+                    let n = match *sig {
+                        "-0" => 0,
+                        "-HUP" | "-1" => 1,
+                        "-INT" | "-2" => 2,
+                        "-KILL" | "-9" => 9,
+                        "-TERM" | "-15" => 15,
+                        _ => 99,
+                    };
+                    match pid.parse().ok().and_then(|v| fs::raw::identity(SIGNAL, v, n).ok()) {
+                        Some(_) => {}
+                        None => err!(self, "kill: invalid signal, permission denied or process missing\n"),
+                    }
+                }
+                [pid] => self.kill(Some(pid)),
+                _ => err!(self, "usage: kill [-SIGNAL] PID\n"),
+            },
             "mic-test" => {
                 if !args.is_empty() || self.root.is_none() {
                     err!(self, "mic-test requires a privileged shell and no arguments\n");
@@ -401,7 +420,37 @@ impl Shell {
     fn services(&mut self, args: &[&str]) {
         use yarixos_rt::initctl::Client;
         use yarixos_rt::time::{Duration, Instant};
+        if let ["log", service @ ("sshd" | "init" | "compositor")] = args {
+            match sysinfo::event_log() {
+                Ok((_, log)) => {
+                    for line in String::from_utf8_lossy(&log).lines().filter(|s| s.contains(service)) {
+                        out!(self, "{}\n", line)
+                    }
+                }
+                Err(e) => err!(self, "svc: {}\n", e),
+            }
+            return;
+        }
+        if matches!(args, ["status", "compositor"] | ["status", "all"]) {
+            for p in sysinfo::processes().unwrap_or_default() {
+                let name = sysinfo::name_str(&p.name);
+                if name == "compositor"
+                    || args[1] == "all" && matches!(name, "init" | "sshd" | "dbus-daemon" | "desktop-services")
+                {
+                    out!(
+                        self,
+                        "{}  {}  pid={}  memory={} KiB\n",
+                        name,
+                        state_name(p.state),
+                        p.pid,
+                        p.pss_bytes / 1024
+                    );
+                }
+            }
+            return;
+        }
         let op = match args {
+            ["reload", "sshd"] => "restart",
             [] | ["list"] | ["status"] | ["status", "sshd"] => "status",
             ["status", "init"] => "init",
             [op @ ("start" | "stop" | "restart"), "sshd"] => *op,
@@ -542,7 +591,7 @@ impl Shell {
         }
     }
 
-    fn kill(&mut self, arg: Option<&str>) {
+    pub(crate) fn kill(&mut self, arg: Option<&str>) {
         let Some(pid) = arg.and_then(|a| a.parse::<u64>().ok()) else {
             return err!(self, "usage: kill <pid>\n");
         };

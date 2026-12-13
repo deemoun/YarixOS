@@ -112,6 +112,11 @@ impl LinuxState {
 }
 
 pub struct Process {
+    pub(crate) uid: core::sync::atomic::AtomicU32,
+    pub(crate) nice: AtomicU64,
+    pub(crate) nofile: AtomicU64,
+    pub(crate) mask: core::sync::atomic::AtomicU32,
+    pub(crate) auth: core::sync::atomic::AtomicU32,
     pid: u64,
     parent: u64,
     name: [u8; limits::PROCESS_NAME_MAX],
@@ -163,7 +168,11 @@ impl Process {
             name: n,
             name_len: len,
             vm,
-            handles: SpinLock::new(HandleTable::new(limits::HANDLES_PER_PROCESS)),
+            handles: SpinLock::new(HandleTable::new(
+                current_thread().map_or(limits::HANDLES_PER_PROCESS, |t| {
+                    t.process.nofile.load(Ordering::Relaxed) as usize
+                }),
+            )),
             threads: SpinLock::new(Vec::new()),
             exit: SpinLock::new(ExitState {
                 code: None,
@@ -171,6 +180,13 @@ impl Process {
             }),
             linux: linux.then(||alloc::boxed::Box::new(LinuxState::new())),
             session_diagnostics: AtomicBool::new(false),
+            uid: core::sync::atomic::AtomicU32::new(caller_uid()),
+            nice: AtomicU64::new(current_thread().map_or(0, |t| t.process.nice.load(Ordering::Relaxed))),
+            nofile: AtomicU64::new(current_thread().map_or(limits::HANDLES_PER_PROCESS as u64, |t| {
+                t.process.nofile.load(Ordering::Relaxed)
+            })),
+            mask: core::sync::atomic::AtomicU32::new(caller_mask()),
+            auth: core::sync::atomic::AtomicU32::new(0),
             module_updater: AtomicBool::new(false),
             killed: AtomicBool::new(false),
             signals: SignalState::new(0),
@@ -209,7 +225,7 @@ impl Process {
     // ---- handles ------------------------------------------------------------------------
 
     pub fn add_handle(&self, obj: ObjRef, rights: u32) -> KResult<u32> {
-        self.handles.lock().insert(HandleEntry::new(obj, rights))
+        self.add_handle_entry(HandleEntry::new(obj, rights))
     }
 
     pub fn add_handle_entry(&self, e: HandleEntry) -> KResult<u32> {
@@ -785,6 +801,12 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
             tf.pc()
         );
     }
+    if p.auth.load(Ordering::Acquire) == 0 {
+        let mut regs = [0u64; 34];
+        regs[..31].copy_from_slice(&tf.x);
+        regs[31..].copy_from_slice(&[tf.sp_el0, tf.elr, tf.spsr]);
+        crate::crash::capture(caller_uid(), p.pid(), if is_abort { 11 } else { 4 }, &regs);
+    }
     p.kill(EXIT_FAULT);
     // The thread exits in `return_to_user_hook`, right after this returns.
 }
@@ -896,4 +918,30 @@ fn _assert_send_sync() {
     fn f<T: Send + Sync>() {}
     f::<Process>();
     f::<UserThread>();
+}
+
+pub fn caller_uid() -> u32 {
+    current_thread().map_or(1000, |t| t.process.uid.load(Ordering::Acquire))
+}
+pub fn caller_mask() -> u32 {
+    current_thread().map_or(0o022, |t| t.process.mask.load(Ordering::Acquire))
+}
+
+/// Native default signal actions. A zero signal only probes access.
+pub fn signal(pid: u64, sig: u64) -> KResult<()> {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 15) {
+        return Err(Error::INVALID);
+    }
+    let target = find(pid).filter(|t| !t.is_terminated()).ok_or(Error::NOT_FOUND)?;
+    let uid = caller_uid();
+    if uid != 0 && uid != target.uid.load(Ordering::Acquire) {
+        return Err(Error::ACCESS);
+    }
+    if sig != 0 {
+        if target.parent_pid() == 0 || target.auth.load(Ordering::Acquire) != 0 {
+            return Err(Error::ACCESS);
+        }
+        target.kill(-(sig as i64));
+    }
+    Ok(())
 }

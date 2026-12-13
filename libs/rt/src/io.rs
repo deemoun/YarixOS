@@ -163,6 +163,9 @@ pub struct Stream {
 }
 
 impl Stream {
+    pub fn into_handle(self) -> Handle {
+        self.h
+    }
     pub fn new(h: Handle) -> Result<Self> {
         let kind = h.info()?.obj_type;
         Ok(Self {

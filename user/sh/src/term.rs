@@ -652,7 +652,7 @@ impl Shell {
         self.flush_out();
         // In plain interactive mode the programs have no input of their own: the shell
         // reads its input for 0x03. Scripts never read it (their programs do).
-        let plain_ctrl_c = self.term.ctl.is_none() && self.mode == Mode::Interactive;
+        let plain_ctrl_c = self.mode == Mode::Interactive && !self.shares_input();
         let mut items: Vec<WaitItem> = Vec::with_capacity(2 * kids.len() + 1);
         let mut delivered = false;
         let mut over = false;

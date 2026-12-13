@@ -140,19 +140,116 @@ storage trim
 
 ### Permission model
 
-YarixOS currently stores mode bits and supports chmod. The single-user kernel
-does not enforce separate user identities. The policy helpers in
-[permissions.rs](libs/fs/src/permissions.rs) cover mode selection, umask and
-sticky directories. They are a foundation for Unix-compatible access checks.
+The desktop logs in automatically as `user` (1000), with primary group
+`user`, supplementary group `users` (1001) and umask 022. The other built-in
+accounts are `root` (0), `system` (100) and `nobody` (65534). Each primary GID
+equals its UID. Children inherit the caller's identity and creation mask.
+Run `id`, `groups`, `whoami`, `ls -l` or `stat` to inspect them.
 
-For multi-user support, store 32-bit UID and GID on each inode and expose them
-through stat. Keep effective IDs, supplementary groups and umask in kernel-owned
-process credentials. Check directory search on every component and write plus
-search on the parent when creating or removing names. Check both parents on
-rename. Follow symlinks using the caller's credentials. Preserve the secret
-store and signed updater restrictions independently of mode bits. Require
-source read access for cloning and apply creation policy to the new inode.
-Reserve volume management for an explicit administrative capability.
+YarixFS enforces owner, group and other permissions on the data volume.
+Directory search, sticky deletion, setgid group inheritance, hard links,
+reflinks and snapshot reads use the caller's credentials. Both root and
+the desktop user administer snapshots and trim. Restoring a file creates
+a new file owned by the caller. Full rollback also reverts password records.
+Existing 64-byte inode records belong to 1000:1000. Other owners use two
+additional 32-bit fields. Once the ownership feature is active, older
+kernels cannot mount that volume. Back up the image before upgrading.
+
+Set the desktop password with `passwd`. Root starts locked. Stop the guest
+and run these commands on the host against a detached YarixFS data image
+to set or reset the root password.
+
+```sh
+cargo build -p yarix-fs --features std --example yarix-fs
+python3 tools/set-root-password.py /path/to/data.img
+```
+
+Use `su -c id` to verify root access or `su nobody -c id` to drop privileges.
+Passwords are 8–128 bytes. The protected store holds salted scrypt verifiers.
+The kernel grants authentication roles to the bundled native tools and
+compositor. Copying them to a writable location does not transfer the role.
+
+### Local accounts and desktop sessions
+
+Start with `su` after provisioning root. This example creates a private
+home at `/data/users/alice` and grants membership in a shared group.
+
+```sh
+groupadd team
+useradd alice
+usermod -aG team alice
+passwd alice
+id alice
+```
+
+New accounts cannot sign in until a password is set. `userdel alice`
+retains files and retires the numeric ID. `usermod -G team alice` replaces
+supplementary membership. `groupdel team` deletes a supplementary group.
+Each account has its own primary group. The system image's static
+`/etc/passwd` and `/etc/group` list built-ins. Native account tools use
+the volume catalog, so Linux utilities may show numeric IDs.
+
+Root can grant or revoke unrestricted command execution with
+`sudoers allow alice` or `sudoers deny alice`. Each `sudo` invocation
+requires the caller's password. There is no authentication cache.
+Set a password for `user` before running `autologin off` as root.
+Use `autologin on` to restore the default on the next boot.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Alt+A | Manage accounts. Choose an operation with the arrow keys, enter the name and press Tab to enter the root password. |
+| Ctrl+Alt+L | Lock the current graphical desktop. |
+| Ctrl+Alt+Q | Confirm logout and return to sign-in. Save work before confirming. |
+
+The login form uses US keyboard input. The desktop gate leaves the serial
+maintenance console available. Treat that console, the image, device
+capabilities and external shares as trusted. Session changes close desktop
+clients. They do not isolate arbitrary background services or give each
+account a separate copy of desktop preferences. Rollback restores the
+account catalog, privileges and passwords along with files.
+
+### Access rules and attributes
+
+YarixFS supports named user and group access entries. The owner bits take
+precedence. A matching named user takes priority over matching groups.
+The group mode bits cap grants. Set a suitable mask with chmod before
+adding a rule. These commands operate on the inode, including hard links.
+
+```sh
+chmod 640 /data/report
+setfacl -m u:alice:r-- /data/report
+getfacl /data/report
+setfattr -n user.label -v draft /data/report
+getfattr /data/report
+setfacl -x u:alice /data/report
+```
+
+The first version supports access ACLs and single-token text values in the
+`user.*` namespace. It lacks inherited default ACLs, binary attributes,
+setuid executables and Linux xattr syscalls. Account and attribute records
+share a 32 KiB protected catalog. Account changes enable a filesystem
+feature that older kernels cannot mount. Back up the data volume first.
+
+### Process tools
+
+Each native open captures a read-only view of `/proc/meminfo`,
+`/proc/cpuinfo`, `/proc/uptime`, `/proc/self/status` or
+`/proc/PID/{comm,status}`. Inspect `/sys/devices/inventory` and
+`/sys/devices/cpu/{architecture,online}` for hardware information.
+
+- `top -n 5` and `htop -n 5` sample CPU use and proportional memory.
+  A busy core counts as 100%. The graphical System Monitor charts CPU,
+  memory and network use. Its CPU percentages use whole-machine capacity.
+- `pstree`, `pgrep NAME`, `killall NAME` and `kill -0 PID` inspect or
+  manage tasks. HUP, INT, TERM and KILL apply default termination actions.
+  User-defined handlers and stop/resume are outside this implementation.
+- `nice -n 5 COMMAND` reduces scheduling priority. `ulimit -n 32` lowers
+  the inherited open-handle ceiling. Changes cannot raise the ceiling.
+- `svc status all`, `svc log sshd` and `svc reload sshd` inspect service
+  processes, filter events and restart SSH with updated settings.
+- `crashes` filters the event log. `coredump /data/fault.core` exports the
+  latest eligible fault as a private ELF64 register-only core. It contains
+  no process memory pages. A later fault or reboot replaces the record.
 
 ## x86-64 live desktop
 
@@ -411,7 +508,7 @@ the ABI, build commands and tests.
 This is a demonstration, not a product.
 
 - ARM64 on QEMU `virt` is the primary test target. The x86-64 and Raspberry Pi Zero 2 W builds have different hardware and driver support.
-- One IPv6 prefix and default router per interface. IPv6 fragmentation, extension headers and DHCPv6 are unsupported. TLS 1.3 client only; one user and no file permissions.
+- One IPv6 prefix and default router per interface. IPv6 fragmentation, extension headers and DHCPv6 are unsupported. TLS 1.3 client only; local accounts with optional graphical sign-in.
 - The cryptography follows the constructions of audited libraries and is heavily tested, but
   it has not been audited itself. Do not trust it with real secrets.
 - The shell is bash-like, not bash: no arrays, and variables are never split into words.

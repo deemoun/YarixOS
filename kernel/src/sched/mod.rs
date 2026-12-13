@@ -261,8 +261,12 @@ fn vruntime(t: &Thread) -> u64 {
 }
 
 /// Virtual runtime of a running thread including the slice in progress.
+fn weighted(t: &Thread, ran: u64) -> u64 {
+    let n = t.user().map_or(0, |u| u.process.nice.load(Ordering::Relaxed));
+    ran.saturating_add(ran.saturating_mul(n) / 5)
+}
 fn live_vruntime(t: &Thread, now: u64) -> u64 {
-    vruntime(t) + now.saturating_sub(t.run_start.load(Ordering::Relaxed))
+    vruntime(t) + weighted(t, now.saturating_sub(t.run_start.load(Ordering::Relaxed)))
 }
 
 /// Re-bases `t`'s virtual runtime from the queue it leaves (`from_min`, that queue's
@@ -498,7 +502,7 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
     prev.run_start.store(now, Ordering::Release);
     prev.cpu_ticks.fetch_add(ran, Ordering::Release);
     if !prev_idle {
-        prev.vruntime.fetch_add(ran, Ordering::Relaxed);
+        prev.vruntime.fetch_add(weighted(prev, ran), Ordering::Relaxed);
         let b = prev.burst.load(Ordering::Relaxed);
         prev.burst.store(b.saturating_add(ran), Ordering::Relaxed);
     }

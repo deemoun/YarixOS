@@ -79,6 +79,10 @@ pub struct Fs<D: BlockDevice> {
     uuid: u64,
     format_time: u64,
     pub(crate) ro: bool,
+    pub(crate) security: bool,
+    pub(crate) policy: Option<alloc::string::String>,
+    pub(crate) actor: Option<u32>,
+    pub(crate) owners: bool,
     pub(crate) storage: bool,
     pub(crate) shared: bool,
     pub(crate) extra: crate::storage::Shares,
@@ -146,6 +150,8 @@ pub fn format<D: BlockDevice>(dev: &D, opts: &FormatOptions) -> Result<()> {
     let mut b = vec![0u8; BS];
     node::init(&mut b, root, 1, 0);
     let ri = Inode {
+        uid: 1000,
+        gid: 1000,
         kind: KIND_DIR,
         mode: 0o755,
         nlink: 1,
@@ -319,6 +325,10 @@ impl<D: BlockDevice> Fs<D> {
             ro,
             catalog,
             recovery,
+            security: sb.incompat & SECURITY != 0,
+            policy: None,
+            actor: None,
+            owners: sb.incompat & OWNERS != 0,
             storage: sb.incompat & STORAGE != 0,
             shared: sb.incompat & SHARED != 0,
             extra: Default::default(),
@@ -349,6 +359,9 @@ impl<D: BlockDevice> Fs<D> {
         }
         if !fs.ro {
             fs.op(|fs| fs.reclaim_orphans())?;
+        }
+        if fs.security {
+            fs.load_policy()?;
         }
         Ok(fs)
     }
@@ -553,7 +566,9 @@ impl<D: BlockDevice> Fs<D> {
         let s = self.txn;
         let nbm = self.space.nbm();
         let sb = Super {
-            incompat: (if self.shared { SHARED } else { 0 })
+            incompat: (if self.security { SECURITY } else { 0 })
+                | (if self.owners { OWNERS } else { 0 })
+                | (if self.shared { SHARED } else { 0 })
                 | (if self.storage { STORAGE } else { 0 })
                 | (if self.checked { DATA_CRC } else { 0 })
                 | (if self.catalog.enabled() { SNAPSHOTS } else { 0 }),
@@ -697,6 +712,8 @@ impl<D: BlockDevice> Fs<D> {
     pub fn stat(&mut self, ino: Ino) -> Result<Stat> {
         let i = self.inode(ino)?;
         Ok(Stat {
+            uid: i.uid,
+            gid: i.gid,
             ino,
             kind: i.public_kind(),
             size: i.size,
@@ -714,6 +731,7 @@ impl<D: BlockDevice> Fs<D> {
     pub fn set_times(&mut self, ino: Ino, crtime: Option<u64>, mtime: Option<u64>) -> Result<()> {
         self.writable()?;
         let mut i = self.inode(ino)?;
+        self.require_owner(&i)?;
         self.ensure_space(self.meta_bound(1, 0), Class::Normal)?;
         self.op(|fs| {
             if let Some(t) = crtime {
@@ -730,8 +748,18 @@ impl<D: BlockDevice> Fs<D> {
     pub fn set_mode(&mut self, ino: Ino, mode: u16) -> Result<()> {
         self.writable()?;
         let mut i = self.inode(ino)?;
+        self.require_owner(&i)?;
         self.ensure_space(self.meta_bound(1, 0), Class::Normal)?;
         self.op(|fs| {
+            if let Some(uid) = fs.actor {
+                if mode > 0o3777 || (mode & 0o3000 != 0 && !i.is_dir()) {
+                    return Err(Error::Invalid);
+                }
+                if mode & 0o2000 != 0 && uid != 0 && i.gid != uid && !fs.member(uid, i.gid) {
+                    return Err(Error::Access);
+                }
+                fs.owners |= mode & 0o3000 != 0;
+            }
             i.mode = mode;
             fs.put_inode(ino, &i)
         })

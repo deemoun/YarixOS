@@ -1,4 +1,4 @@
-//! Change the nine permission bits on guest files and directories.
+//! Change the permission bits on guest files and directories.
 #![no_std]
 #![no_main]
 
@@ -7,14 +7,14 @@ use yarixos_rt::{cli::Io, fs, process};
 
 yarixos_rt::entry!(main);
 
-const HELP: &str = "usage: chmod MODE FILE...\n  chmod +x program   chmod u+x program   chmod 755 program\n  MODE is octal or comma-separated [ugoa][+-=][rwx] changes\n";
+const HELP: &str = "usage: chmod MODE FILE...\n  chmod +x program   chmod u+x program   chmod 755 program\n  MODE is octal or comma-separated [ugoa][+-=][rwx] changes, +t or g+s on directories\n";
 
 fn apply(spec: &str, mut mode: u32) -> Option<u32> {
     if spec.as_bytes().first()?.is_ascii_digit() {
         if spec.len() > 4 || !spec.bytes().all(|c| matches!(c, b'0'..=b'7')) {
             return None;
         }
-        return u32::from_str_radix(spec, 8).ok().filter(|m| *m <= 0o777);
+        return u32::from_str_radix(spec, 8).ok().filter(|m| *m <= 0o3777);
     }
     for clause in spec.split(',') {
         let mut who = 0;
@@ -38,6 +38,14 @@ fn apply(spec: &str, mut mode: u32) -> Option<u32> {
         let mut bits = 0;
         for c in chars {
             bits |= match c {
+                b't' if who & 7 != 0 => {
+                    who |= 0o1000;
+                    0o1000
+                }
+                b's' if who == 0o070 => {
+                    who |= 0o2000;
+                    0o2000
+                }
                 b'r' => 0o444,
                 b'w' => 0o222,
                 b'x' => 0o111,
@@ -75,7 +83,7 @@ fn main() -> i32 {
     let mut status = 0;
     for path in args {
         let result = fs::metadata(path).and_then(|m| {
-            let mode = apply(spec, m.mode & 0o777).ok_or(yarixos_rt::Error::INVALID)?;
+            let mode = apply(spec, m.mode & 0o3777).ok_or(yarixos_rt::Error::INVALID)?;
             fs::chmod(path, mode)
         });
         if let Err(e) = result {

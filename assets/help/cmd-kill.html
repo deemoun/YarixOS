@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>kill — Stop a process by ID</title>
 <h1>kill — Stop a process by ID</h1>
-<h2>Syntax</h2><pre>kill PID</pre>
-<p>Verify the numeric process ID with jobs or ps first. Terminating a process can lose unsaved work and requires permission. This command takes a PID, without Unix signal options.</p>
+<h2>Syntax</h2><pre>kill [-SIGNAL] PID</pre>
+<p>Verify the numeric process ID with jobs or ps first. Terminating a process can lose unsaved work and requires permission. Use -0 to check access and -l to list signals. HUP, INT, TERM and KILL apply their default termination action.</p>
 <h2>Try it</h2><pre>sleep 30 &amp; kill $!</pre>
 <h2>See also</h2><p><a href="cmd-jobs.html">jobs</a> · <a href="cmd-wait.html">wait</a> · <a href="cmd-ps.html">ps</a></p>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

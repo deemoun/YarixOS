@@ -353,8 +353,9 @@ impl FileSystem for Share {
     fn create(&self, dir:&dyn Node, name:&str, kind:u32, excl:bool) -> KResult<Arc<dyn Node>> {
         self.create_inode(dir,name,kind,excl,if kind == abi::KIND_DIR {0o755} else {0o644})
     }
-    fn create_file_mode(&self,dir:&dyn Node,name:&str,excl:bool,mode:u16) -> KResult<Arc<dyn Node>> {
-        self.create_inode(dir,name,abi::KIND_FILE,excl,mode)
+    fn create_file_mode(&self, dir: &dyn Node, name: &str, excl: bool, mode: u16) -> KResult<(Arc<dyn Node>, bool)> {
+        self.create_inode(dir, name, abi::KIND_FILE, excl, mode)
+            .map(|n| (n, false))
     }
     fn mkdir_mode(&self,dir:&dyn Node,name:&str,mode:u16) -> KResult<()> {
         self.create_inode(dir,name,abi::KIND_DIR,true,mode).map(drop)

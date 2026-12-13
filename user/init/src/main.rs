@@ -341,6 +341,11 @@ impl Running {
             .take()
             .and_then(|p| p.try_wait().ok().flatten())
             .unwrap_or(0);
+        if code==42 && matches!(self.role,SessionRole::Desktop) && self.program=="/bin/compositor" {
+            if !self.args.iter().any(|v|v=="--login"){self.args.push(alloc::string::String::from("--login"));}
+            self.start(dev,mgr);
+            return
+        }
         if code == 0 {
             println!("init: {} finished", self.program);
             return;

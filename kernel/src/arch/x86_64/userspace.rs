@@ -41,6 +41,12 @@ pub(super) enum Object {
 pub(super) struct ProcessState {
     pub(super) linux: bool,
     pub(super) lx: linux::State,
+    pub(super) parent: u64,
+    pub(super) nice: u64,
+    pub(super) nofile: usize,
+    pub(super) uid: u32,
+    mask: u16,
+    pub(super) auth: u32,
     module_updater: bool,
     display_client: bool,
     terminal: bool,
@@ -54,6 +60,7 @@ impl ProcessState {
     pub(super) fn new(handles: Vec<Object>) -> Self {
         Self {
             linux: false, lx: Default::default(),
+            parent:0,nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
             display_client: false,
             terminal:false,
@@ -71,6 +78,9 @@ impl ProcessState {
             .ok_or(err::BAD_HANDLE)
     }
     fn add(&mut self, o: Object) -> Result<i64, i64> {
+        if self.handles.iter().filter(|h| h.is_some()).count() >= self.nofile {
+            return Err(err::LIMIT);
+        }
         if let Some(i) = self.handles.iter().position(Option::is_none) {
             self.handles[i] = Some(o);
             return Ok((i + 1) as i64);
@@ -88,6 +98,15 @@ fn put<T: Copy>(root: &Root, p: usize, v: &T) -> Result<(), i64> {
     // SAFETY: used only with initialized, padding-free ABI records and integers.
     let bytes = unsafe { core::slice::from_raw_parts((v as *const T).cast(), size_of::<T>()) };
     root.copy_out(p, bytes)
+}
+fn put_stat(root: &Root, ptr: usize, len: usize, s: &abi::Stat) -> Result<(), i64> {
+    if len == 64 {
+        return put(root, ptr, &s.legacy());
+    }
+    if len < size_of::<abi::Stat>() {
+        return Err(err::BUFFER_TOO_SMALL);
+    }
+    put(root, ptr, s)
 }
 fn get<T: Copy>(root: &Root, p: usize) -> Result<T, i64> {
     let mut v = core::mem::MaybeUninit::<T>::zeroed();
@@ -166,6 +185,34 @@ pub(super) fn exit_worker(t: &Thread, addr: usize, len: usize) {
         state.mappings.swap_remove(i);
     }
     t.terminated.set(true);
+}
+fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64> {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 15) {
+        return Err(err::INVALID);
+    }
+    let id = pid.checked_add(5).ok_or(err::INVALID)?;
+    if id == s.current.pid {
+        return if sig == 0 { Ok(()) } else { Err(err::UNSUPPORTED) };
+    }
+    let t = s
+        .queue
+        .iter()
+        .chain(s.parked.iter())
+        .find(|t| t.pid == id)
+        .cloned()
+        .ok_or(err::NOT_FOUND)?;
+    // SAFETY: this target belongs to another process and the syscall is serialized.
+    let state = unsafe { &*t.process.get() };
+    if uid != 0 && state.uid != uid {
+        return Err(err::ACCESS);
+    }
+    if sig != 0 {
+        if id <= 6 || state.auth != 0 || state.display_client {
+            return Err(err::ACCESS);
+        }
+        stop_group(s, &t, -(sig as i64));
+    }
+    Ok(())
 }
 fn stop_group(s: &mut Scheduler, t: &Thread, code: i64) {
     // SAFETY: caller owns the boot CPU scheduler and the target's state is quiescent.
@@ -262,6 +309,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
     let root = &current.root;
     // SAFETY: this is the sole boot CPU, executing an interrupt gate with IF clear.
     let p = unsafe { &mut *current.process.get() };
+    let _actor=crate::disk::caller(p.uid);
     let (a, b, c, d) = (
         f.rdi as usize,
         f.rsi as usize,
@@ -291,6 +339,50 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .chain(s.queue.iter().map(|t|(t,abi::state::READY)))
         .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
         .filter(|(t,_)|t.pid>=6);
+    if matches!(f.rax,sys::FS_STAT|sys::FS_OPEN){
+        let raw=bytes(a,b,4096)?;
+        let mut parts=core::str::from_utf8(&raw).map_err(|_|err::INVALID)?.split('/').filter(|s|!s.is_empty()&&*s!=".");
+        if let Some(root_name @ ("proc"|"sys"))=parts.next(){
+            let total=crate::bootinfo::get().ram.as_slice().iter().map(|(lo,hi)|(hi-lo) as u64).sum();
+            let mut tree=crate::removable::procfs::Tree::new(root_name=="sys",1,total,(memory::available()*4096)as _,s.ticks*10000000);
+            if root_name=="proc"{
+                for (t,state) in threads().filter(|(t,_)|t.pid==t.id){
+                    // SAFETY: ProcInfo contains integers and arrays only.
+                    let mut row: abi::ProcInfo = unsafe { core::mem::zeroed() };
+                    row.pid = (t.pid - 5) as u64;
+                    // SAFETY: other processes cannot execute during this syscall.
+                    row.parent = if t.pid == current.pid {
+                        p.parent
+                    } else {
+                        unsafe { (*t.process.get()).parent }
+                    };
+                    row.name = t.name;
+                    row.state = state;
+                    row.mem_bytes = t.root.private_bytes();
+                    for (worker, _) in threads().filter(|(th, _)| th.pid == t.pid) {
+                        row.threads += 1;
+                        row.cpu_ns += worker.cpu_ticks.load(Ordering::Relaxed) * 10000000;
+                    }
+                    tree.process(&row, t.pid == current.pid)
+                }
+            }
+            let mut node: Arc<dyn crate::removable::Node> = Arc::new(tree);
+            for part in parts {
+                node = node.lookup(part)?;
+            }
+            if f.rax == sys::FS_STAT {
+                put_stat(root, c, d, &node.stat())?;
+                return Ok(Some(0));
+            }
+            if c as u32 & !(abi::fs::READ | abi::fs::DIRECTORY) != 0 {
+                return Err(err::READ_ONLY);
+            }
+            if c as u32 & abi::fs::DIRECTORY != 0 && node.kind() != abi::fs::KIND_DIR {
+                return Err(err::NOT_DIR);
+            }
+            return Ok(Some(p.add(Object::Media(node, Rc::default()))?));
+        }
+    }
     let n = match f.rax {
         sys::MEDIA_EJECT => {
             if !matches!(p.get(a)?, Object::Resource(mask) if mask & rights::MEDIA_EJECT != 0) { return Err(err::ACCESS); }
@@ -528,6 +620,8 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 // SAFETY: ProcInfo contains only integers and integer arrays.
                 let mut row:abi::ProcInfo=unsafe{core::mem::zeroed()};
                 row.pid=(t.pid-5) as u64;
+                // SAFETY: different address spaces are quiescent during this serialized syscall.
+                row.parent=if t.pid==current.pid{p.parent}else{unsafe{(*t.process.get()).parent}};
                 row.name=t.name;
                 row.state=state;
                 for (worker,_) in threads().filter(|(worker,_)|worker.pid==t.pid) {
@@ -768,16 +862,83 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 }
             }
         }
+        sys::FS_IDENTITY => {
+            use abi::identity::*;
+            match a as u64 {
+                UID => p.uid as i64,
+                PID => (current.pid - 5) as i64,
+                SIGNAL => {
+                    signal(s, p.uid, b, c)?;
+                    0
+                }
+                CORE => {
+                    let data = crate::crash::core(p.uid).ok_or(err::NOT_FOUND)?;
+                    if c < data.len() {
+                        return Err(err::BUFFER_TOO_SMALL);
+                    }
+                    root.copy_out(b, &data)?;
+                    data.len() as i64
+                }
+                NICE if b as u64 == KEEP => p.nice as i64,
+                NICE if b <= 19 => {
+                    p.nice = p.nice.max(b as u64);
+                    0
+                }
+                NOFILE if b as u64 == KEEP => p.nofile as i64,
+                NOFILE if b >= 4 && b <= p.nofile => {
+                    p.nofile = b;
+                    0
+                }
+                MASK if b as u64 == KEEP => p.mask as i64,
+                MASK if b <= 0o777 => core::mem::replace(&mut p.mask, b as u16) as i64,
+                CHOWN => {
+                    let path = disk_path(&bytes(b, c, 4096)?)?.ok_or(err::READ_ONLY)?;
+                    crate::disk::chown(
+                        &path,
+                        (d as u64 != KEEP).then_some(d as u32),
+                        (f.r8 != KEEP).then_some(f.r8 as u32),
+                    )?;
+                    0
+                }
+                GET | REPLACE | SWITCH => {
+                    let target = b as u32;
+                    if !crate::accounts::authorized(p.auth, p.uid, target, a as u64) {
+                        return Err(err::ACCESS);
+                    }
+                    if a as u64 == SWITCH {
+                        if p.auth != 4 {
+                            p.auth = 0;
+                        }
+                        p.uid = target;
+                    } else if a as u64 == GET {
+                        root.copy_out(c, &crate::disk::account(target, None)?)?;
+                    } else {
+                        let data = bytes(c, 96, 96)?;
+                        crate::disk::account(target, Some(&data))?;
+                    }
+                    0
+                }
+                _ => return Err(err::INVALID),
+            }
+        }
         sys::FS_SNAPSHOT => {
             let raw = bytes(a, b, abi::limits::PATH_MAX)?;
             let request = core::str::from_utf8(&raw).map_err(|_| err::INVALID)?;
+            if let Some(s) = request.strip_prefix("gui-admin ") {
+                if p.auth != 4 {
+                    return Err(err::ACCESS);
+                }
+                let _admin = crate::disk::caller(0);
+                crate::disk::snapshot(&alloc::format!("accounts {s}"), false)?;
+                return Ok(Some(0));
+            }
             let out = crate::disk::snapshot(request, p.module_updater)?;
             if out.len() > d { return Err(err::BUFFER_TOO_SMALL); }
             if !out.is_empty() { root.copy_out(c, &out)?; }
             out.len() as i64
         }
         sys::FS_CHMOD => {
-            if c > 0o777 { return Err(err::INVALID); }
+            if c > 0o3777 { return Err(err::INVALID); }
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
             crate::disk::chmod(crate::disk::lookup(&path)?, c as u16)?;
             0
@@ -1067,18 +1228,18 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let path = disk_path(&bytes(a, b, 4096)?)?.unwrap();
             match f.rax {
                 sys::FS_OPEN => {
-                    let ino = crate::disk::open(&path, c as u32)?;
+                    let ino = crate::disk::open_mode(&path, c as u32, 0o666 & !p.mask)?;
                     p.add(Object::Disk(Rc::new(ino), c as u32, Rc::default()))?
                 }
                 sys::FS_STAT => {
-                    if d < size_of::<abi::Stat>() {
+                    if d < 64 {
                         return Err(err::BUFFER_TOO_SMALL);
                     }
-                    put(root, c, &crate::disk::stat(crate::disk::lookup(&path)?)?)?;
+                    put_stat(root, c, d, &crate::disk::stat(crate::disk::lookup(&path)?)?)?;
                     0
                 }
                 _ => {
-                    crate::disk::mkdir(&path)?;
+                    crate::disk::mkdir_mode(&path, 0o777 & !p.mask)?;
                     0
                 }
             }
@@ -1117,10 +1278,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     0
                 }
                 sys::FILE_STAT => {
-                    if c < size_of::<abi::Stat>() {
+                    if c < 64 {
                         return Err(err::BUFFER_TOO_SMALL);
                     }
-                    put(root, b, &crate::disk::stat(ino.ino)?)?;
+                    put_stat(root, b, c, &crate::disk::stat(ino.ino)?)?;
                     0
                 }
                 sys::FILE_SEEK => {
@@ -1198,7 +1359,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         sys::FILE_READ | sys::FILE_READ_AT | sys::FILE_SEEK | sys::FILE_STAT | sys::FILE_READDIR | sys::FILE_WRITE if matches!(p.get(a)?,Object::Media(..)) =>{
             let Object::Media(node,cursor)=p.get(a)? else{unreachable!()};
             match f.rax{
-              sys::FILE_STAT=>{if c<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,b,&node.stat())?;0}
+              sys::FILE_STAT=>{if c<64{return Err(err::BUFFER_TOO_SMALL)}put_stat(root,b,c,&node.stat())?;0}
               sys::FILE_SEEK=>{let base=match c as u32{abi::fs::SEEK_SET=>0,abi::fs::SEEK_CUR=>cursor.get(),abi::fs::SEEK_END=>node.size() as usize,_=>return Err(err::INVALID)};let pos=base.checked_add_signed(b as isize).filter(|p|*p<=i64::MAX as usize).ok_or(err::OUT_OF_RANGE)?;cursor.set(pos);pos as i64}
               sys::FILE_READDIR=>{let mut entries=vec![abi::DirEntry::empty();c.min(64)];let (n,next)=node.readdir(cursor.get() as u64,&mut entries)?;for (i,e) in entries[..n].iter().enumerate(){put(root,b.checked_add(i*size_of::<abi::DirEntry>()).ok_or(err::FAULT)?,e)?}cursor.set(next as usize);n as i64}
               sys::FILE_WRITE=>return Err(err::READ_ONLY),
@@ -1215,23 +1376,23 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let raw=bytes(a,b,4096)?;
             if let Some(node)=crate::removable::path(&raw){
                 let node=node?;
-                if f.rax==sys::FS_STAT{if d<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,c,&node.stat())?;return Ok(Some(0))}
+                if f.rax==sys::FS_STAT{if d<64{return Err(err::BUFFER_TOO_SMALL)}put_stat(root,c,d,&node.stat())?;return Ok(Some(0))}
                 if c as u32 & !(abi::fs::READ|abi::fs::DIRECTORY)!=0{return Err(err::READ_ONLY)}
                 if c as u32 & abi::fs::DIRECTORY!=0 && node.kind()!=abi::fs::KIND_DIR{return Err(err::NOT_DIR)}
                 return Ok(Some(p.add(Object::Media(node,Rc::default()))?))
             }
             let node=crate::image::lookup(&raw).ok_or(err::NOT_FOUND)?;
-            if d < size_of::<abi::Stat>() {
+            if d < 64 {
                 return Err(err::BUFFER_TOO_SMALL);
             }
-            put(root, c, &node.stat())?;
+            put_stat(root, c, d, &node.stat())?;
             0
         }
         sys::FS_OPEN => {
             let raw=bytes(a,b,4096)?;
             if let Some(node)=crate::removable::path(&raw){
                 let node=node?;
-                if f.rax==sys::FS_STAT{if d<size_of::<abi::Stat>(){return Err(err::BUFFER_TOO_SMALL)}put(root,c,&node.stat())?;return Ok(Some(0))}
+                if f.rax==sys::FS_STAT{if d<64{return Err(err::BUFFER_TOO_SMALL)}put_stat(root,c,d,&node.stat())?;return Ok(Some(0))}
                 if c as u32 & !(abi::fs::READ|abi::fs::DIRECTORY)!=0{return Err(err::READ_ONLY)}
                 if c as u32 & abi::fs::DIRECTORY!=0 && node.kind()!=abi::fs::KIND_DIR{return Err(err::NOT_DIR)}
                 return Ok(Some(p.add(Object::Media(node,Rc::default()))?))
@@ -1249,10 +1410,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let Object::File(node, _) = p.get(a)? else {
                 return Err(err::WRONG_TYPE);
             };
-            if c < size_of::<abi::Stat>() {
+            if c < 64 {
                 return Err(err::BUFFER_TOO_SMALL);
             }
-            put(root, b, &node.stat())?;
+            put_stat(root, b, c, &node.stat())?;
             0
         }
         sys::FILE_SEEK => {
@@ -1376,7 +1537,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             let (mut l, mut r) = Endpoint::pair();
             l.terminal=b!=0; r.terminal=b!=0;
-            if p.handles.iter().flatten().count() > 62 {
+            if p.handles.iter().flatten().count()+2 > p.nofile {
                 return Err(err::LIMIT);
             }
             let l = p.add(Object::Channel(l))? as u32;
@@ -1466,6 +1627,27 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 Ok(0)
             })?
         }
+        sys::PROCESS_OPEN => {
+            if !matches!(p.get(a)?,Object::Resource(mask) if mask & rights::OPEN_PROCESS!=0)
+                || c != rights::SAME as usize
+            {
+                return Err(err::ACCESS);
+            }
+            let id = b.checked_add(5).ok_or(err::INVALID)?;
+            let target = s
+                .queue
+                .iter()
+                .chain(s.parked.iter())
+                .find(|t| t.pid == id && t.id == id)
+                .cloned()
+                .ok_or(err::NOT_FOUND)?;
+            // SAFETY: target is not current and cannot run during a syscall.
+            let state = unsafe { &*target.process.get() };
+            if id == 6 || p.uid != 0 && p.uid != state.uid {
+                return Err(err::ACCESS);
+            }
+            p.add(Object::Child(id, state.exit.clone(), Arc::downgrade(&target)))?
+        }
         sys::PROCESS_KILL => {
             let Object::Child(pid, status, target) = p.get(a)? else {
                 return Err(err::WRONG_TYPE);
@@ -1493,7 +1675,16 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 return Err(err::INVALID);
             }
             let path = bytes(req.path as _, req.path_len as _, 4096)?;
-            let data = program(&path).ok_or(err::NOT_FOUND)?;
+            let stored;
+            let data = if let Some(local) = crate::disk::path(&path)? {
+                if local == "/modules" || local.starts_with("/modules/") {
+                    return Err(err::ACCESS);
+                }
+                stored = crate::disk::executable(&local)?;
+                stored.as_slice()
+            } else {
+                program(&path).ok_or(err::NOT_FOUND)?
+            };
             if path.as_slice() == b"/bin/update"
                 && s.updater
                     .as_ref()
@@ -1521,7 +1712,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     (crate::disk::read(ino, 0, &mut buf).ok()? == len).then_some(buf)
                 })
             });
-            if let Some(candidate) = &module {
+            // Validate mutable native binaries before the bootstrap loader maps them.
+            let data = module.as_deref().unwrap_or(data);
+            if !linux {
+                let candidate = data;
                 let parsed = elf::parse(
                     &|off, out| {
                         let end = off.checked_add(out.len()).ok_or(err::BAD_ELF)?;
@@ -1542,7 +1736,6 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     return Err(err::NO_MEMORY);
                 }
             }
-            let data = module.as_deref().unwrap_or(data);
             if linux {
                 crate::bootlog::append(alloc::format!("linuxrun launch {:?} parent={}\n", core::str::from_utf8(&path).unwrap_or("?"), s.current.pid).as_bytes());
             }
@@ -1580,9 +1773,24 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             // SAFETY: child is newly initialized and has never run.
             let status = unsafe {
                 let state = &mut *child.process.get();
+                state.parent = (current.pid - 5) as u64;
+                state.nice = p.nice;
+                state.nofile = p.nofile;
+                state.uid = p.uid;
+                state.mask = p.mask;
+                if !linux && module.is_none() {
+                    state.auth = match path.as_slice() {
+                        b"/bin/su" => 1,
+                        b"/bin/passwd" => 2,
+                        b"/bin/sudo" => 3,
+                        b"/bin/compositor" => 4,
+                        _ => 0,
+                    };
+                }
                 state.linux = linux;
                 if linux {
                     let (_,cwd) = linux::startup_args(&args);
+                    state.lx.umask=p.mask;
                     state.lx.image_name = Rc::from(core::str::from_utf8(path.rsplit(|&b| b == b'/').next().unwrap_or(&path)).unwrap_or("?"));
                     state.lx.cwd = cwd;
                     (*child.context.get()).rdi = 0;
@@ -1596,7 +1804,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 state.main = Some(Arc::downgrade(&child));
                 state.terminal=path.as_slice()==b"/bin/terminal";
                 state.display_client = path.as_slice() == b"/bin/compositor";
-                state.module_updater = path.as_slice() == b"/bin/update";
+                state.module_updater = matches!(p.uid, 0 | 1000) && path.as_slice() == b"/bin/update";
                 state.exit.clone()
             };
             if path.as_slice() == b"/bin/update" {

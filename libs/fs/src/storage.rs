@@ -12,7 +12,7 @@ pub(crate) fn target_path(s: &str) -> Result<&str> {
     }
     Ok(path)
 }
-fn volume_path(s: &str) -> Result<&str> {
+pub(crate) fn volume_path(s: &str) -> Result<&str> {
     if !s.starts_with("/data/") {
         return Err(Error::Invalid);
     }
@@ -81,6 +81,7 @@ impl<D: BlockDevice> Fs<D> {
     pub fn reflink(&mut self, source: &str, path: &str) -> Result<Ino> {
         self.writable()?;
         let src = self.resolve(source)?;
+        self.access(src, 4)?;
         let mut i = self.inode(src)?;
         if i.is_dir() {
             return Err(Error::IsDir);
@@ -119,6 +120,10 @@ impl<D: BlockDevice> Fs<D> {
                 fs.extra.add(e.disk, e.disk + e.len)?;
                 fs.tree_put(k_ext(dst, e.fb), &v)?;
             }
+            let dest = fs.inode(dst)?;
+            i.uid = dest.uid;
+            i.gid = dest.gid;
+            i.mode &= 0o777;
             i.nlink = 1;
             i.parent = dir;
             i.crtime = fs.now();
@@ -130,6 +135,7 @@ impl<D: BlockDevice> Fs<D> {
     pub fn compress(&mut self, path: &str) -> Result<bool> {
         self.writable()?;
         let ino = self.resolve(path)?;
+        self.access(ino, 6)?;
         let mut i = self.inode(ino)?;
         if i.is_dir() {
             return Err(Error::IsDir);
@@ -162,6 +168,7 @@ impl<D: BlockDevice> Fs<D> {
     }
     /// Enumerate committed free runs while holding exclusive volume access.
     pub fn trim(&mut self) -> Result<u64> {
+        self.volume_admin()?;
         self.writable()?;
         self.sync()?;
         let mut pos = self.data_start;

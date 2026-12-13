@@ -51,7 +51,7 @@ pub fn parent(path: &UserPath) -> KResult<Parent> {
 
 /// `FS_OPEN`: returns the file object and the handle rights.
 pub fn open(path: &str, flags: u32) -> KResult<(Arc<File>, u32)> {
-    open_mode(path,flags,0o644)
+    open_mode(path, flags, 0o666 & !(crate::proc::caller_mask() as u16))
 }
 pub fn open_mode(path:&str, flags:u32, mode:u16) -> KResult<(Arc<File>,u32)> {
     if flags & !OPEN_FLAGS != 0 {
@@ -69,6 +69,7 @@ pub fn open_mode(path:&str, flags:u32, mode:u16) -> KResult<(Arc<File>,u32)> {
     let excl = flags & vfs::EXCL != 0;
     // Every branch yields a node whose open is registered; from `File::open` on, the file
     // owns it and dropping it (also on the error returns below) closes it.
+    let mut created = false;
     let r = if flags & vfs::CREATE != 0 {
         let p = parent(&up).map_err(|e| if e == Error::BUSY { Error::IS_DIR } else { e })?;
         if p.fs.read_only() {
@@ -83,7 +84,8 @@ pub fn open_mode(path:&str, flags:u32, mode:u16) -> KResult<(Arc<File>,u32)> {
                 Err(e) => return Err(e),
             }
         } else {
-            let node = p.fs.create_file_mode(&*p.dir, &p.name, excl, mode)?;
+            let (node, new) = p.fs.create_file_mode(&*p.dir, &p.name, excl, mode)?;
+            created = new;
             if node.kind() == vfs::KIND_DIR {
                 return Err(Error::IS_DIR); // an existing directory (not registered open)
             }
@@ -113,10 +115,18 @@ pub fn open_mode(path:&str, flags:u32, mode:u16) -> KResult<(Arc<File>,u32)> {
             return Err(Error::READ_ONLY);
         }
     }
+    let read = flags & vfs::READ != 0 || !write;
+    // The creator keeps the requested descriptor even if the resulting mode is 000.
+    if !created {
+        f.node().check(if read { 4 } else { 0 } | if write { 2 } else { 0 })?;
+    }
     if flags & vfs::TRUNC != 0 {
         f.node().truncate(0)?;
     }
-    let mut rt = rights::BASIC | rights::READ;
+    let mut rt = rights::BASIC;
+    if read {
+        rt |= rights::READ;
+    }
     if write {
         rt |= rights::WRITE;
     }
@@ -131,7 +141,9 @@ fn writable(fs: &Arc<dyn FileSystem>) -> KResult<()> {
     }
 }
 
-pub fn mkdir(path: &str) -> KResult<()> { mkdir_mode(path, 0o755) }
+pub fn mkdir(path: &str) -> KResult<()> {
+    mkdir_mode(path, 0o777 & !(crate::proc::caller_mask() as u16))
+}
 
 pub fn mkdir_mode(path: &str, mode: u16) -> KResult<()> {
     let p = parent(&UserPath::parse(path)?).map_err(|e| {

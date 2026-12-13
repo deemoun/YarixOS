@@ -53,6 +53,7 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
     if node.kind() != vfs::KIND_FILE {
         return Err(Error::BAD_ELF);
     }
+    node.check(1)?;
     let module = if crate::bootargs::has("base-system") {
         None
     } else {
@@ -74,10 +75,25 @@ pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>
     let p = Process::new_with_abi(name,req.parent,req.linux)?;
 
     p.session_diagnostics.store(node.zero_copy() && matches!(req.path,"/bin/init"|"/bin/compositor"),core::sync::atomic::Ordering::Release);
+    if node.zero_copy() && !req.linux && module.is_none() {
+        p.auth.store(
+            match req.path {
+                "/bin/su" => 1,
+                "/bin/passwd" => 2,
+                "/bin/sudo" => 3,
+                "/bin/compositor" => 4,
+                _ => 0,
+            },
+            core::sync::atomic::Ordering::Release,
+        );
+    }
     if let Some(state) = &p.linux {
+        state
+            .umask
+            .store(crate::proc::caller_mask(), core::sync::atomic::Ordering::Release);
         *state.image_name.lock() = req.path.rsplit('/').next().unwrap_or(req.path).into();
     }
-    if req.path == "/bin/update" && node.zero_copy() {
+    if req.path == "/bin/update" && node.zero_copy() && matches!(crate::proc::caller_uid(), 0 | 1000) {
         static OWNER: crate::sync::SpinLock<alloc::sync::Weak<Process>> =
             crate::sync::SpinLock::new(alloc::sync::Weak::new());
         let mut owner = OWNER.lock();

@@ -55,7 +55,9 @@ pub(crate) const SNAPSHOTS: u32 = 2;
 pub(crate) const STORAGE: u32 = 4;
 pub(crate) const SHARED: u32 = 8;
 pub(crate) const PACK_LIMIT: u64 = 65536;
-pub(crate) const INCOMPAT_KNOWN: u32 = DATA_CRC | SNAPSHOTS | STORAGE | SHARED;
+pub(crate) const SECURITY: u32 = 32;
+pub(crate) const OWNERS: u32 = 16;
+pub(crate) const INCOMPAT_KNOWN: u32 = DATA_CRC | SNAPSHOTS | STORAGE | SHARED | OWNERS | SECURITY;
 pub(crate) const CRC_RUN: u64 = 256;
 pub(crate) const RO_COMPAT_KNOWN: u32 = 0;
 
@@ -216,6 +218,8 @@ const F_KNOWN: u32 = F_INLINE | SYMBOLIC | PACKED;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Inode {
+    pub uid: u32,
+    pub gid: u32,
     pub kind: u16,
     pub mode: u16,
     /// Number of directory entries naming it, 0 for an orphan (unlinked but still open).
@@ -235,8 +239,13 @@ pub(crate) const KIND_FILE: u16 = 1;
 pub(crate) const KIND_DIR: u16 = 2;
 
 impl Inode {
-    pub fn encode(&self) -> [u8; INODE_LEN] {
-        let mut b = [0u8; INODE_LEN];
+    pub fn encode(&self) -> alloc::vec::Vec<u8> {
+        let explicit = (self.uid, self.gid) != (1000, 1000);
+        let mut b = alloc::vec![0u8;if explicit {INODE_LEN+8}else{INODE_LEN}];
+        if explicit {
+            put32(&mut b, 64, self.uid);
+            put32(&mut b, 68, self.gid);
+        }
         put16(&mut b, 0, self.kind);
         put16(&mut b, 2, self.mode);
         put32(&mut b, 4, self.nlink);
@@ -251,10 +260,12 @@ impl Inode {
     }
 
     pub fn decode(b: &[u8]) -> Result<Inode> {
-        if b.len() != INODE_LEN {
+        if b.len() != INODE_LEN && b.len() != INODE_LEN + 8 {
             return Err(Error::Corrupt);
         }
         let i = Inode {
+            uid: if b.len() > INODE_LEN { get32(b, 64) } else { 1000 },
+            gid: if b.len() > INODE_LEN { get32(b, 68) } else { 1000 },
             kind: get16(b, 0),
             mode: get16(b, 2),
             nlink: get32(b, 4),

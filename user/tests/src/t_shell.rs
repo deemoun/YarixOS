@@ -386,7 +386,11 @@ fn script_file() {
 /// interpreter, text without it is run by the shell, anything else stays refused (126).
 fn scripts_by_name() {
     let d = scratch("byname");
-    let w = |name: &str, text: &[u8]| fs::write(&format!("{d}/{name}"), text).unwrap();
+    let w = |name: &str, text: &[u8]| {
+        let path = format!("{d}/{name}");
+        fs::write(&path, text).unwrap();
+        fs::chmod(&path, 0o755).unwrap();
+    };
     w("hello.sh", b"#!/bin/sh\necho hello $GREET\nexit 3\n");
     w("plain.sh", b"# no #! line\necho plain $GREET\n");
     // The interpreter gets its one argument, the script's path as named, then the arguments.
@@ -451,7 +455,11 @@ fn scripts_by_name() {
 /// `$0`, `$1`..., `$#`, `$@`, `$*` and `shift` in scripts and `sh -c`.
 fn positional_parameters() {
     let d = scratch("params");
-    let w = |name: &str, text: &str| fs::write(&format!("{d}/{name}"), text).unwrap();
+    let w = |name: &str, text: &str| {
+        let path = format!("{d}/{name}");
+        fs::write(&path, text).unwrap();
+        fs::chmod(&path, 0o755).unwrap();
+    };
     w("greet.sh", "#!/bin/sh\necho hello $1\n");
     w("info.sh", "echo $0 $# [$1] [$2] [${10}]\n");
     w("pass.sh", "tests child:shell.args \"$@\"\n");
@@ -669,6 +677,7 @@ fn awk_port() {
         b"#!/bin/awk -f\n{ print NR, FNR, $NF }\n",
     )
     .unwrap();
+    fs::chmod(&format!("{d}/script"),0o755).unwrap();
     fs::write(&format!("{d}/a"), b"one two\nthree").unwrap();
     expect(
         &format!("cd {d}; ./script a a"),
@@ -745,6 +754,7 @@ fn unix_utilities() {
     expect("echo x | xargs false", "", 123);
     let d = scratch("unix-path");
     fs::write(&format!("{d}/probe"), b"#!/bin/sh\nprintf '%s\\n' \"$1\"\n").unwrap();
+    fs::chmod(&format!("{d}/probe"), 0o755).unwrap();
     expect(&format!("PATH={d} probe 'a b'"), "a b\n", 0);
     expect(
         &format!("cd {d}; PATH=:/bin; probe ok; command -v probe"),

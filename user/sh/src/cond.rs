@@ -6,7 +6,7 @@
 //! * Integers: `-eq -ne -lt -le -gt -ge` (64-bit; blanks around a number are fine, anything
 //!   else is an error).
 //! * Files: `-e` exists, `-f` regular file, `-d` directory, `-s` not empty; `-r -w -x` are
-//!   "exists" (vibeOS has no permission bits).
+//!   effective permission checks.
 //! * `! E`, `E1 -a E2`, `E1 -o E2` (`-a` binds tighter), `( E )`.
 //!
 //! With up to four arguments the POSIX rules by count apply (so `[ -n ]` and `[ = ]` test a
@@ -24,7 +24,7 @@ use alloc::format;
 use alloc::string::String;
 
 /// What `stat` says about a path: `None` if it does not exist, else (is a directory, size).
-pub type Stat<'a> = dyn FnMut(&str) -> Option<(bool, u64)> + 'a;
+pub type Stat<'a> = dyn FnMut(&str) -> Option<(bool, u64, u32)> + 'a;
 
 /// Evaluates `args` (without the `[` and `]`).
 pub fn test(args: &[&str], stat: &mut Stat) -> Result<bool, String> {
@@ -76,7 +76,7 @@ pub trait Double {
     /// why.
     fn word(&mut self, k: usize, pattern: bool) -> Option<(String, Option<String>)>;
     /// What `stat` says about a path: `None` if it does not exist, else (is a directory, size).
-    fn stat(&mut self, path: &str) -> Option<(bool, u64)>;
+    fn stat(&mut self, path: &str) -> Option<(bool, u64, u32)>;
     /// An operand of `-eq -ne -lt -le -gt -ge`, evaluated as an arithmetic expression (empty is
     /// 0, a name is a variable). `Err(None)`: the shell already said why.
     fn number(&mut self, text: &str) -> Result<i64, Option<String>>;
@@ -307,9 +307,12 @@ impl<'a> T<'a> {
             _ => {
                 let s = stat(x);
                 match op {
-                    "-f" => s.is_some_and(|(d, _)| !d),
-                    "-d" => s.is_some_and(|(d, _)| d),
-                    "-s" => s.is_some_and(|(_, n)| n > 0),
+                    "-f" => s.is_some_and(|(d, _, _)| !d),
+                    "-d" => s.is_some_and(|(d, _, _)| d),
+                    "-s" => s.is_some_and(|(_, n, _)| n > 0),
+                    "-r" => s.is_some_and(|(_, _, bits)| bits & 4 != 0),
+                    "-w" => s.is_some_and(|(_, _, bits)| bits & 2 != 0),
+                    "-x" => s.is_some_and(|(_, _, bits)| bits & 1 != 0),
                     _ => s.is_some(),
                 }
             }

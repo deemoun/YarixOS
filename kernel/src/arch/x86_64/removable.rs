@@ -502,6 +502,8 @@ impl Node for Mounts {
         Ok((n, c + n as u64))
     }
 }
+#[path = "../../procfs.rs"]
+pub(crate) mod procfs;
 pub fn path(raw: &[u8]) -> Option<KResult<Arc<dyn Node>>> {
     let path = core::str::from_utf8(raw).ok()?;
     let mut parts = alloc::vec::Vec::new();

@@ -6,7 +6,7 @@ pub fn valid(flags: u64, mask: u64) -> bool {
 pub fn encode(st: &yarixos_abi::Stat) -> [u8; 256] {
     let mut data = [0; 256];
     // VFS tracks modification and creation times, but has no access/change times.
-    let mut mask = 0x71fu32;
+    let mut mask = 0x73fu32;
     let kind = match st.kind {
         yarixos_abi::fs::KIND_DIR => 0o040000,
         yarixos_abi::fs::KIND_DEVICE => 0o020000,
@@ -14,6 +14,8 @@ pub fn encode(st: &yarixos_abi::Stat) -> [u8; 256] {
     };
     data[4..8].copy_from_slice(&4096u32.to_le_bytes());
     data[16..20].copy_from_slice(&st.nlink.to_le_bytes());
+    data[20..24].copy_from_slice(&st.uid.to_le_bytes());
+    data[24..28].copy_from_slice(&st.gid.to_le_bytes());
     data[28..30].copy_from_slice(&((kind | st.mode) as u16).to_le_bytes());
     data[32..40].copy_from_slice(&st.ino.to_le_bytes());
     data[40..48].copy_from_slice(&st.size.to_le_bytes());

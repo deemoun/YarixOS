@@ -159,7 +159,13 @@ impl<D: BlockDevice> Fs<D> {
     fn view<T>(&mut self, e: &Entry, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let old = (self.root, self.root_level, self.nodes, self.ro);
         (self.root, self.root_level, self.nodes, self.ro) = (e.root, e.level, e.nodes, true);
-        let result = read(self);
+        let old_policy = self.policy.clone();
+        let result = if self.security {
+            self.load_policy().and_then(|_| read(self))
+        } else {
+            read(self)
+        };
+        self.policy = old_policy;
         (self.root, self.root_level, self.nodes, self.ro) = old;
         result
     }
@@ -389,6 +395,12 @@ impl<D: BlockDevice> Fs<D> {
     /// callers selected by the kernel. Reads carry a generation to detect name reuse.
     pub fn snapshot_request(&mut self, request: &str, recovery: bool, updater: bool) -> Result<Vec<u8>> {
         let (op, arg) = request.split_once(' ').unwrap_or((request, ""));
+        if op == "accounts" {
+            return self.manage(arg);
+        }
+        if op != "storage" {
+            self.volume_admin()?;
+        }
         match op {
             "list" if arg.is_empty() => {
                 let mut text = format!("Automatic retention: {}\n", self.catalog.limit);
@@ -445,6 +457,7 @@ impl<D: BlockDevice> Fs<D> {
                 }
                 return self.view(&e, |fs| {
                     let ino = fs.resolve(path)?;
+                    fs.access(ino, 4)?;
                     let st = fs.stat(ino)?;
                     if st.kind != Kind::File {
                         return Err(Error::IsDir);

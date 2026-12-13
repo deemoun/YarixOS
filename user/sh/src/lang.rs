@@ -369,13 +369,13 @@ impl Shell {
 }
 
 /// What `test -e/-f/-d/-s` need about a path.
-pub fn stat(p: &str) -> Option<(bool, u64)> {
+pub fn stat(p: &str) -> Option<(bool, u64, u32)> {
     if p.is_empty() {
         return None;
     }
     fs::metadata(&env::absolute(p))
         .ok()
-        .map(|m| (m.is_dir(), m.size))
+        .and_then(|m| Some((m.is_dir(), m.size, yarixos_rt::accounts::access(p, &m).ok()?)))
 }
 
 /// An optional numeric argument: `Some(None)` if absent, `None` if not a number.

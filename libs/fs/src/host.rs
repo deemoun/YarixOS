@@ -25,14 +25,27 @@ impl FileDevice {
     pub fn open(path: &Path, read_only: bool) -> std::io::Result<FileDevice> {
         let file = std::fs::OpenOptions::new().read(true).write(!read_only).open(path)?;
         let len = file.metadata()?.len();
-        Ok(FileDevice { file: Mutex::new(file), sectors: len / 512, ro: read_only })
+        Ok(FileDevice {
+            file: Mutex::new(file),
+            sectors: len / 512,
+            ro: read_only,
+        })
     }
 
     /// Creates (or truncates) an image of `bytes` bytes (sparse on the host).
     pub fn create(path: &Path, bytes: u64) -> std::io::Result<FileDevice> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
         file.set_len(bytes / 512 * 512)?;
-        Ok(FileDevice { file: Mutex::new(file), sectors: bytes / 512, ro: false })
+        Ok(FileDevice {
+            file: Mutex::new(file),
+            sectors: bytes / 512,
+            ro: false,
+        })
     }
 }
 
@@ -66,19 +79,33 @@ impl BlockDevice for FileDevice {
 }
 
 fn wall_clock_ns() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// Mount options for host tools: wall-clock timestamps, 16 MiB cache.
 pub fn host_mount_options(read_only: bool) -> MountOptions {
-    MountOptions { read_only, cache_bytes: 16 << 20, clock: Some(Box::new(wall_clock_ns)) }
+    MountOptions {
+        read_only,
+        cache_bytes: 16 << 20,
+        clock: Some(Box::new(wall_clock_ns)),
+    }
 }
 
 /// Creates a formatted image file of `bytes` bytes and mounts it.
 pub fn create_image(path: &Path, bytes: u64) -> std::result::Result<Fs<FileDevice>, String> {
     let dev = FileDevice::create(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let uuid = wall_clock_ns() ^ (std::process::id() as u64).rotate_left(32);
-    crate::format(&dev, &FormatOptions { blocks: None, uuid, time: wall_clock_ns() }).map_err(|e| format!("mkfs: {e}"))?;
+    crate::format(
+        &dev,
+        &FormatOptions {
+            blocks: None,
+            uuid,
+            time: wall_clock_ns(),
+        },
+    )
+    .map_err(|e| format!("mkfs: {e}"))?;
     Fs::mount(dev, host_mount_options(false)).map_err(|e| format!("mount: {e}"))
 }
 
@@ -146,7 +173,8 @@ pub fn export_file<D: BlockDevice>(fs: &mut Fs<D>, src: &str, host: &Path) -> st
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", host.display()))?;
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("{}: {e}", host.display()))?;
         off += n as u64;
     }
     Ok(())
@@ -179,7 +207,11 @@ fn tree<D: BlockDevice>(fs: &mut Fs<D>, dir: Ino, prefix: &str) -> Result<()> {
     for (i, e) in ents.into_iter().enumerate() {
         let last = i + 1 == n;
         let st = fs.stat(e.ino)?;
-        let extra = if st.kind == Kind::File { format!("  ({} bytes)", st.size) } else { String::new() };
+        let extra = if st.kind == Kind::File {
+            format!("  ({} bytes)", st.size)
+        } else {
+            String::new()
+        };
         println!("{prefix}{}{}{extra}", if last { "`-- " } else { "|-- " }, e.name());
         if e.kind == Kind::Dir {
             tree(fs, e.ino, &format!("{prefix}{}", if last { "    " } else { "|   " }))?;
@@ -221,6 +253,25 @@ fn cli_inner(args: &[String]) -> std::result::Result<i32, String> {
     let img = Path::new(a[1]);
     let fse = |p: &str, e: Error| format!("{p}: {e}");
     match a[0] {
+        "install-root-verifier" => {
+            use std::io::Read;
+            let mut record = [0; 48];
+            std::io::stdin().read_exact(&mut record).map_err(|e| e.to_string())?;
+            if record == [0; 48] {
+                return Err("empty verifier".into());
+            }
+            let mut fs = open_image(img, false)?;
+            fs.mkdir_all("/.secrets").map_err(|e| fse("account directory", e))?;
+            fs.as_user(0, |fs| {
+                let dir = fs.resolve("/.secrets")?;
+                let i = fs.create(dir, ".password-0.new", Kind::File)?;
+                fs.set_mode(i, 0o600)?;
+                fs.write_at(i, 0, &record)?;
+                fs.rename_path("/.secrets/.password-0.new", "/.secrets/.password-0")
+            })
+            .map_err(|e| fse("install verifier", e))?;
+            fs.unmount().map_err(|e| fse("sync", e))?;
+        }
         "mkfs" => {
             let mut size = 64 << 20;
             if a.len() >= 4 && a[2] == "--size" {
@@ -229,7 +280,12 @@ fn cli_inner(args: &[String]) -> std::result::Result<i32, String> {
             let fs = create_image(img, size)?;
             let st = fs.statfs();
             fs.unmount().map_err(|e| format!("sync: {e}"))?;
-            println!("{}: {} blocks of 4 KiB, {} free", img.display(), st.total_blocks, st.free_blocks);
+            println!(
+                "{}: {} blocks of 4 KiB, {} free",
+                img.display(),
+                st.total_blocks,
+                st.free_blocks
+            );
         }
         "ls" | "tree" => {
             let mut fs = open_image(img, true)?;
@@ -291,8 +347,14 @@ fn cli_inner(args: &[String]) -> std::result::Result<i32, String> {
             let mut fs = open_image(img, true)?;
             let ino = fs.resolve(a[2]).map_err(|e| fse(a[2], e))?;
             let s = fs.stat(ino).map_err(|e| fse(a[2], e))?;
-            println!("ino {}  {:?}  size {}  blocks {}  mode {:o}", s.ino, s.kind, s.size, s.blocks, s.mode);
-            println!("crtime {}  mtime {}  parent {}  entries {}", s.crtime, s.mtime, s.parent, s.entries);
+            println!(
+                "ino {}  {:?}  size {}  blocks {}  mode {:o}",
+                s.ino, s.kind, s.size, s.blocks, s.mode
+            );
+            println!(
+                "crtime {}  mtime {}  parent {}  entries {}",
+                s.crtime, s.mtime, s.parent, s.entries
+            );
         }
         "df" => {
             let fs = open_image(img, true)?;

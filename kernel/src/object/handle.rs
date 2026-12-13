@@ -82,6 +82,9 @@ impl HandleTable {
     }
 
     /// Room for `n` more handles?
+    pub fn lower_limit(&mut self, n: usize) {
+        self.limit = self.limit.min(n);
+    }
     pub fn has_room(&self, n: usize) -> bool {
         self.count + n <= self.limit
     }

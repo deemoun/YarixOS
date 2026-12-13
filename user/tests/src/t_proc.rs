@@ -282,6 +282,15 @@ fn faults() {
         let code = p.wait().unwrap();
         check!(code == EXIT_FAULT, "crash '{}' exited with {}", kind, code);
     }
+    let mut core = [0u8; 532];
+    let n = yarixos_rt::fs::raw::identity(yarixos_rt::abi::identity::CORE, core.as_mut_ptr() as _, core.len() as _)
+        .unwrap();
+    check_eq!(n, 532);
+    check!(&core[..4] == b"\x7fELF" && &core[132..136] == b"CORE");
+    check_eq!(core[16], 4);
+    check_eq!(core[18], 183);
+    check_eq!(core[64], 4);
+    check!(core[252 + 32 * 8..252 + 33 * 8].iter().any(|v| *v != 0));
 }
 
 fn hog() {

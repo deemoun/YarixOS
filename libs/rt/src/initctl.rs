@@ -12,7 +12,7 @@
 //! arbitrary child commands do not inherit it.
 //!
 //! What it does *not* protect: any program can write `/data/etc/sshd.conf` and
-//! `/data/etc/ssh/authorized_keys` (vibeOS has no permission bits yet), and such a change
+//! `/data/etc/ssh/authorized_keys`, and such a change
 //! applies at the next boot (keys: at the next connection). The capability only gates
 //! applying settings *now* (restarting the server) and watching its state.
 //!
