@@ -137,6 +137,7 @@ int main(int argc, char **argv) {
     }
     save_dir = "/data/DOSBox";
     mkdir(save_dir, 0755);
+    mkdir("/data/DosSoftware", 0755);
     if (!testing && yarix_dos_open() != 0) { fprintf(stderr, "DOSBox requires the YarixOS desktop\n"); return 1; }
     struct retro_game_info game = {.path = path};
     retro_set_environment(environment);

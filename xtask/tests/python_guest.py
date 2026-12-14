@@ -1,11 +1,12 @@
 """Verify guest CPython with both command-line code and a saved script."""
 import sys
+import time
 from linux_qt import guest_session
 from guest_serial import wait_for
 
 
 def run(arch, bios=False):
-    with guest_session(arch, bios=bios, memory=768) as (guest, _, _):
+    with guest_session(arch, bios=bios, memory=768) as (guest, monitor, _):
         def check(line, expected):
             guest.stdin.write((line + "; echo py-status-$?-$((40+2))\n").encode())
             guest.stdin.flush()
@@ -13,6 +14,37 @@ def run(arch, bios=False):
             assert expected in log, log[-1500:]
             print(expected, flush=True)
 
+        def keys(*names):
+            for name in names:
+                monitor.sendall(f"sendkey {name} 45\n".encode())
+                time.sleep(.12)
+
+        def screen():
+            time.sleep(.4)
+            keys("ctrl-shift-f11")
+            return wait_for(guest, b"terminal: end of screen").replace(b"\r", b"")
+
+        # The desktop sends CR for Return and expects the program to echo.
+        # A serial test with LF alone misses both failures.
+        guest.stdin.write(b"terminal /bin/sh &\n")
+        guest.stdin.flush()
+        wait_for(guest, b"terminal: first output painted")
+        keys(*"python3", "ret")
+        time.sleep(1)
+        data = screen()
+        assert b"|>>>" in data, data
+        keys("4", "0", "shift-equal", "3", "backspace", "2")
+        data = screen()
+        assert b"|>>> 40+2\n" in data, data
+        keys("ret")
+        data = screen()
+        assert b"|42\n" in data and data.count(b"|>>>") == 2, data
+        keys("ctrl-d")
+        data = screen()
+        assert data.count(b"|yarix:") >= 2, data
+        print("Desktop Python echo, editing, Return and EOF passed", flush=True)
+
+        check("echo 'print(6 * 7)' | python3", b"\n42\n")
         check("python3 --version", b"Python 3.11.")
         guest.stdin.write(b"python3 -i\n")
         guest.stdin.flush()

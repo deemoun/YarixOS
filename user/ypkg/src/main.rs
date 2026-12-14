@@ -531,14 +531,14 @@ fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
     cmd = match pkg.path.as_str() {
         "/linux/workbench/libexec/vim" | "/linux/workbench/libexec/htop"
         | "/linux/workbench/libexec/tmux" | "/linux/workbench/libexec/screen" => cmd
-            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so:/linux/lib/libyarix-desktop.so")
             .arg("TERMINFO=/linux/workbench/share")
             .arg("TERM=xterm-256color")
             .arg("SHELL=/linux/workbench/libexec/bash")
             .arg("TMPDIR=/data").arg("TMUX_TMPDIR=/data")
             .arg(&pkg.path),
         "/linux/workbench/libexec/bash" => cmd
-            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so:/linux/lib/libyarix-desktop.so")
             .arg("TERMINFO=/linux/workbench/share")
             .arg("SHELL=/linux/workbench/libexec/bash")
             .arg("TMPDIR=/data")
@@ -546,7 +546,7 @@ fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
         "/linux/bin/dn" => Command::new(&pkg.path).linux(),
         "/linux/workbench/libexec/git" => cmd
             // libcurl uses select for its resolver thread. Reuse MC's poll adapter.
-            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so:/linux/lib/libyarix-desktop.so")
             .arg("GIT_EXEC_PATH=/linux/workbench/libexec")
             .arg("GIT_TEMPLATE_DIR=/linux/workbench/templates")
             .arg("GIT_PAGER=cat").arg("GIT_ALLOW_PROTOCOL=file:https")
@@ -555,7 +555,7 @@ fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
                    "-c", "pack.threads=1", "-c", "index.threads=1",
                    "-c", "gc.auto=0", "-c", "maintenance.auto=false"]),
         "/linux/workbench/libexec/mc" => cmd
-            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so:/linux/lib/libyarix-desktop.so")
             .arg("TERMINFO=/linux/workbench/share")
             .arg("MC_DATADIR=/linux/workbench/share")
             .arg("MC_KEYMAP=/linux/workbench/share/mc.default.keymap")

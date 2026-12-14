@@ -503,6 +503,10 @@ choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS
 PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
 `qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
 
+DOSBox Pure creates `/data/DosSoftware` on startup and mounts it as drive
+`S:` when that letter is free. Copy DOS programs there, then type `S:` and
+`DIR` at the DOS prompt. DOS programs can modify files in this folder.
+
 DOSBox Pure sends its mixer output through the same guest audio device and volume
 control. Run `dosbox /examples/dos/TONE.COM` for a 440 Hz PC speaker tone and
 press a key to stop it. Native Rust apps can submit 48 kHz signed 16-bit stereo

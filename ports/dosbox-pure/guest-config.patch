@@ -13,6 +13,16 @@
  		trim(line);
  		switch (line.size() ? line[0] : 0)
  		{
+@@ -2819,0 +2822,9 @@
++	// Expose only the dedicated user folder. Preserve any configured S: drive.
++	if (!Drives['S'-'A'])
++	{
++		if (dir_information* folder = open_directory("/data/DosSoftware/"))
++		{
++			close_directory(folder);
++			Drives['S'-'A'] = new localDrive("/data/DosSoftware/", 512, 32, 32765, 16000, 0xF8);
++		}
++	}
 --- a/src/misc/setup.cpp
 +++ b/src/misc/setup.cpp
 @@ -187,54 +187,36 @@

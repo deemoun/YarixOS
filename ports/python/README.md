@@ -12,6 +12,16 @@ sources. The image builder expands these under `/linux/lib/python3.11`.
 The installed runtime adds about 17 MiB to the system image. The guest
 also uses the existing glibc, libm and Expat libraries.
 
+## Interactive input
+
+Run `python3` in Terminal. The Linux runtime uses CPython's
+`PyOS_ReadlineFunctionPointer` hook for interactive input. It echoes typed
+characters, accepts Return or LF, handles Backspace and Ctrl+U, and treats
+Ctrl+D on an empty line as EOF. Script files and piped input continue to
+use CPython's standard streams. This basic editor has no command history.
+The hook lives in `ports/linux-runtime/python-input.c` and is built into
+the desktop shim for each architecture.
+
 ## Repack from upstream
 
 Run `python3 ports/python/package.py` with host Python 3.15 and bsdtar.

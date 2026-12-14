@@ -306,6 +306,29 @@ pub(super) fn flock(file: alloc::sync::Arc<fs::File>, operation: u64) -> KResult
 fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
     let p = proc::current();
     let state = p.linux.as_ref().ok_or(Error::BAD_STATE)?;
+    // The dynamic Linux runtime opts in for waits with a SIGWINCH handler.
+    // Consume the control messages here, before calling back into userspace.
+    let update_size = || {
+        let previous = state.tty.lock().1;
+        let ctl = state.tty.lock().0;
+        if let Ok(ch) = p.get::<crate::object::channel::Channel>(ctl, rights::READ) {
+            for _ in 0..64 {
+                let Ok(msg) = ch.read_if(|_, _| Ok(())) else {
+                    break;
+                };
+                if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = msg.data.as_slice() {
+                    state.tty.lock().1 = [*r0, *r1, *c0, *c1, *w0, *w1, *h0, *h1];
+                }
+            }
+        }
+        let size = state.tty.lock().1;
+        previous != size
+    };
+    let resize = || {
+        if !matches!(n, 0x59580003 | 0x59580004) { return None; }
+        let ctl = state.tty.lock().0;
+        p.get::<crate::object::channel::Channel>(ctl, rights::READ).ok()
+    };
     let handle = |fd: u64| -> KResult<u32> {
         state
             .descriptors
@@ -476,6 +499,8 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             Ok(fd)
         }
         // Guest desktop bridge used by libyarix-desktop's posix_spawnp.
+        0x59580005 => super::handlers::call(sys::AUDIO_PLAY, &[a[0], a[1], 0, 0, 0, 0]),
+        0x59580006 => super::handlers::call(sys::AUDIO_VOLUME, &[0; 6]),
         0x59580001 | 0x59580002 => {
             let target = path(-100i64 as u64, a[0])?;
             let mut children = state.children.lock();
@@ -621,17 +646,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     state.foreground.lock().store(group, Release);
                 }
                 0x5413 => {
-                    let ctl = state.tty.lock().0;
-                    if let Ok(ch) = p.get::<crate::object::channel::Channel>(ctl, rights::READ) {
-                        for _ in 0..64 {
-                            let Ok(msg) = ch.read_if(|_, _| Ok(())) else {
-                                break;
-                            };
-                            if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = msg.data.as_slice() {
-                                state.tty.lock().1 = [*r0, *r1, *c0, *c1, *w0, *w1, *h0, *h1];
-                            }
-                        }
-                    }
+                    update_size();
                     let size = state.tty.lock().1;
                     copy_to_user(a[2] as usize, &size)?;
                 }
@@ -724,7 +739,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             }
             Ok(0)
         }
-        22 => {
+        22 | 0x59580004 => {
             if a[2] == 0 || a[2] > i32::MAX as u64 {
                 return Err(Error::INVALID);
             }
@@ -759,7 +774,13 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                     crate::time::now_ns().saturating_add(timeout as u64 * 1_000_000),
                 ))
             };
+            use crate::object::KernelObject;
+            let control = resize();
+            if let Some(signal) = control.as_ref().and_then(|ch| ch.signals()) {
+                pairs.push((signal, yarixos_abi::signals::READABLE));
+            }
             loop {
+                if control.is_some() && update_size() { return Ok(0x5958); }
                 let mut count = 0;
                 for (o, m, t) in &objects {
                     let v = o.signals().map_or(3, |s| s.get());
@@ -1110,7 +1131,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             }
             Ok(0)
         }
-        73 => {
+        73 | 0x59580003 => {
             if a[1] > 1064 {
                 return Err(Error::INVALID);
             }
@@ -1162,7 +1183,13 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                         .saturating_add(ns as u64),
                 ))
             };
+            use crate::object::KernelObject;
+            let control = resize();
+            if let Some(signal) = control.as_ref().and_then(|ch| ch.signals()) {
+                pairs.push((signal, yarixos_abi::signals::READABLE));
+            }
             loop {
+                if control.is_some() && update_size() { return Ok(0x5958); }
                 let mut ready = 0;
                 for (e, obj) in arr.chunks_exact_mut(8).zip(&objects) {
                     let fd = i32::from_le_bytes(e[..4].try_into().unwrap());

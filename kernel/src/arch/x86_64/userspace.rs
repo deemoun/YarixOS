@@ -389,6 +389,9 @@ pub(super) fn finish(s: &mut Scheduler, code: i64) {
     stop_group(s, &t, code);
 }
 fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64> {
+    if it.handle == 0 && p.linux && let Some(control) = &p.lx.resize {
+        return Ok(control.0.signals() & signals::READABLE);
+    }
     let ready = match p.get(it.handle as usize)? {
         Object::Channel(ch) => {
             if ch.rights & rights::WAIT == 0 {

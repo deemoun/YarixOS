@@ -19,3 +19,7 @@ int posix_spawnp(int *pid, const char *file, const void *actions, const void *at
     spawn_fn next = (spawn_fn)dlsym((void *)-1L, "posix_spawnp");
     return next ? next(pid, file, actions, attr, argv, envp) : 38;
 }
+
+#include "terminal-wait.c"
+#include "pcm-output.c"
+#include "python-input.c"

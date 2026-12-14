@@ -6,8 +6,33 @@ a small Terminal window.
 
 Opening a file in DN submits its absolute guest path to /bin/xdg-open.
 The guest opens text files in Editor and DOS programs in DOSBox Pure.
-The ARM64 glibc runtime preloads libyarix-desktop.so for this specific
-posix_spawnp request. Rebuild it with ports/linux-runtime/build-desktop-shim.sh.
+Both glibc runtimes preload libyarix-desktop.so. Rebuild with
+`ports/linux-runtime/build-desktop-shim.sh aarch64` and
+`ports/linux-runtime/build-desktop-shim.sh x86_64`, then update SHA256SUMS.
+
+The shim delivers SIGWINCH callbacks at poll, ppoll and epoll_wait boundaries.
+The workbench select adapter uses the same waits. Applications can query the
+latest terminal size with TIOCGWINSZ. Static executables and programs blocked
+in a direct read do not get this callback.
+
+DN's optional Music Player uses the ALSA default playback PCM. The shim
+registers an ioplug with libasound and sends 48 kHz stereo S16_LE interleaved
+audio to the guest sound device in 960-frame periods. Capture, hardware card
+enumeration and direct /dev/snd access are unsupported. To test playback and
+terminal resizing run `python3 xtask/tests/dn_terminal.py aarch64` or replace
+the architecture with `x86_64`.
+
+The test uses these settings in a disposable DN version 2 config. In an
+existing `/data/home/.config/dn/config.conf`, keep the other entries in
+`enabled` and edit the existing sections if you want Enter to use DN's player.
+
+```toml
+[plugins]
+enabled = ["mp3_player"]
+
+[plugins.mp3_player]
+play_on_enter = true
+```
 
 Open **Linux Shell** from the ARM64 or x86-64 desktop launcher for an interactive BusyBox shell.
 Commands use the Linux ABI and look for programs in /linux/bin. Try
@@ -32,8 +57,7 @@ The ARM64 implementation covers the ELF and syscall paths exercised during
 startup and interactive directory navigation. Applications that require
 additional Linux services can still fail. Fork snapshots writable private mappings,
 and exec replaces a single-threaded caller. Full signal delivery and process groups
-are still missing. Loading the
-ALSA client library does not imply Linux audio device support.
+are still missing.
 
 ## Linux Qt windows
 

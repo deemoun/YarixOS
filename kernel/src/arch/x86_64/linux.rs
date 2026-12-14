@@ -625,6 +625,20 @@ fn wake_futex(s: &mut Scheduler, addr: usize, limit: usize) -> i64 {
     }
     n as i64
 }
+fn update_size(control: &(Endpoint, Cell<[u8; 8]>)) -> bool {
+    let previous = control.1.get();
+    // Match ARM64: consume queued resize notices without blocking.
+    for _ in 0..64 {
+        if control.0.front(|bytes, _| {
+            if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = *bytes {
+                control.1.set([r0, r1, c0, c1, w0, w1, h0, h1]);
+            }
+            Ok(())
+        }).is_err() { break; }
+    }
+    previous != control.1.get()
+}
+
 pub(in super::super) fn call(
     s: &mut Scheduler,
     f: &mut Frame,
@@ -688,6 +702,12 @@ pub(in super::super) fn call(
             let fd = p.add(Object::Route(Rc::default())).map_err(errno)? - 1;
             if b & 0x80000 != 0 { p.lx.cloexec.insert(fd as usize); }
             fd as i64
+        }
+        0x59580005 | 0x59580006 => {
+            let mut native = *f;
+            native.rax = if f.rax == 0x59580005 { sys::AUDIO_PLAY } else { sys::AUDIO_VOLUME };
+            native.rdx = 0;
+            return super::call(s, &mut native, fp).map_err(errno);
         }
         0x59580001 | 0x59580002 => {
             let target = path(&p.lx.cwd, string(r, a)?)?;
@@ -1308,7 +1328,7 @@ pub(in super::super) fn call(
             }
             0
         }
-        232 | 281 => {
+        232 | 281 | 0x59580004 => {
             if c == 0 || c > i32::MAX as usize { return Err(-22) }
             let Object::Epoll(set) = p.get(fd(a)?).map_err(errno)? else { return Err(-22) };
             let now = s.ticks*10_000_000;
@@ -1316,6 +1336,11 @@ pub(in super::super) fn call(
                 u64::MAX
             } else { now.saturating_add(d as u64 * 1_000_000) });
             let mut waits = Vec::new();
+            if f.rax == 0x59580004 && let Some(control) = &p.lx.resize {
+                if update_size(control) { return Ok(Some(0x5958)); }
+                // Zero is reserved for the private terminal control endpoint.
+                waits.push(abi::WaitItem { handle: 0, signals: signals::READABLE, observed: 0, _reserved: 0 });
+            }
             let mut count = 0;
             for (&watched, (flags, token)) in set.borrow_mut().iter_mut() {
                 if *flags == 0 { continue }
@@ -1360,16 +1385,16 @@ pub(in super::super) fn call(
             put(r, d, &[p.nofile as u64, p.nofile as u64]).map_err(errno)?;
             0
         }
-        7 | 271 => {
+        7 | 271 | 0x59580003 => {
             if b > 1064 {
                 return Err(-22);
             }
             let now = s.ticks * 10_000_000;
-            let timeout = if f.rax == 271 && c != 0 {
+            let timeout = if matches!(f.rax, 271 | 0x59580003) && c != 0 {
                 let [sec, ns]: [i64; 2] = get(r, c).map_err(errno)?;
                 if sec < 0 || !(0..1_000_000_000).contains(&ns) { return Err(-22) }
                 Some(now.saturating_add((sec as u64).saturating_mul(1_000_000_000)).saturating_add(ns as u64))
-            } else if f.rax == 271 { Some(u64::MAX) } else { None };
+            } else if matches!(f.rax, 271 | 0x59580003) { Some(u64::MAX) } else { None };
             let deadline = t.poll_deadline.take().or(timeout).unwrap_or_else(|| {
                 if (c as i32) < 0 {
                     u64::MAX
@@ -1378,6 +1403,11 @@ pub(in super::super) fn call(
                 }
             });
             let mut waits = Vec::new();
+            if f.rax == 0x59580003 && let Some(control) = &p.lx.resize {
+                if update_size(control) { return Ok(Some(0x5958)); }
+                // Zero is reserved for the private terminal control endpoint.
+                waits.push(abi::WaitItem { handle: 0, signals: signals::READABLE, observed: 0, _reserved: 0 });
+            }
             let mut count = 0;
             for i in 0..b {
                 let ptr = a.checked_add(i * 8).ok_or(-14)?;
@@ -1679,19 +1709,10 @@ pub(in super::super) fn call(
                     Ok(())
                 }
                 0x5413 => {
-                    let mut size = [28, 0, 80, 0, 0, 0, 0, 0];
-                    if let Some(control) = &p.lx.resize {
-                        // Match ARM64: consume queued resize notices without blocking.
-                        for _ in 0..64 {
-                            if control.0.front(|bytes, _| {
-                                if let [1, c0, c1, r0, r1, w0, w1, h0, h1] = *bytes {
-                                    control.1.set([r0, r1, c0, c1, w0, w1, h0, h1]);
-                                }
-                                Ok(())
-                            }).is_err() { break; }
-                        }
-                        size = control.1.get();
-                    }
+                    let size = if let Some(control) = &p.lx.resize {
+                        update_size(control);
+                        control.1.get()
+                    } else { [28, 0, 80, 0, 0, 0, 0, 0] };
                     r.copy_out(c, &size)
                 }
                 _ => return Err(-25),
