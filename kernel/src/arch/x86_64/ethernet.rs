@@ -395,6 +395,12 @@ pub fn process(ticks: u64) {
         }
     }
 }
+pub fn loopback_counts() -> (u64, u64) {
+    let Some(d) = DRIVER.get() else { return (0,0) };
+    let c = d.0.borrow().0.info().counters;
+    (c.loopback_packets, c.loopback_bytes)
+}
+
 pub fn info(now: u64) -> NetInfoV2 {
     let mut snap = NetInfoV2::default();
     let ni = &mut snap.base;

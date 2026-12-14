@@ -44,6 +44,7 @@ use crate::{info, warn};
 pub use vm::Vm;
 
 /// Processes alive (not yet terminated).
+static LAST_PID: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// Every process object still referenced (for `sys_info`), by pid.
 static ALL: SpinLock<BTreeMap<u64, Weak<Process>>> = SpinLock::new(BTreeMap::new());
@@ -54,6 +55,10 @@ pub const MAX_USER_THREADS: usize = 1024;
 
 pub fn live_processes() -> usize {
     LIVE.load(Ordering::Relaxed)
+}
+
+pub fn last_pid() -> u64 {
+    LAST_PID.load(Ordering::Relaxed)
 }
 
 pub fn live_threads() -> usize {
@@ -222,6 +227,7 @@ impl Process {
             start_ns: crate::time::now_ns(),
         });
         ALL.lock().insert(p.pid, Arc::downgrade(&p));
+        LAST_PID.fetch_max(p.pid, Ordering::Relaxed);
         Ok(p)
     }
 

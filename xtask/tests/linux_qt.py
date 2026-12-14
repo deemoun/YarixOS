@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=None, before_boot=None, backup_disk=None, backup_readonly=True, network_wire=None):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=None, before_boot=None, backup_disk=None, backup_readonly=True, network_wire=None, network=False):
     if memory is None:
         memory = 768 if arch == "x86_64" else 512
     if arch == "aarch64":
@@ -74,7 +74,10 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
                 args.extend(["-device","piix3-usb-uhci,id=backupusb","-device",
                              "usb-storage,drive=backupdisk,bus=backupusb.0,port=1"])
         extra_fds = ()
-        if network_wire is not None:
+        if network:
+            model = "virtio-net-device" if arch == "aarch64" else "e1000"
+            args.extend(["-netdev", "user,id=lan,restrict=on,ipv6=off", "-device", model + ",netdev=lan"])
+        elif network_wire is not None:
             model = "virtio-net-device" if arch == "aarch64" else "e1000"
             extra_fds = tuple(sock.fileno() for sock in network_wire)
             for label,fd in zip(("request","forward","answer"),extra_fds):

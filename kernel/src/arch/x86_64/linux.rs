@@ -2,7 +2,7 @@
 #[path = "../../linux_eventfd.rs"]
 pub(super) mod eventfd;
 #[path="../../linux_net.rs"]
-mod inet;
+pub(super) mod inet;
 use super::*;
 #[path="linux_local.rs"] mod local;
 use alloc::{
@@ -277,6 +277,11 @@ fn disk(name: &str) -> ResultL<Option<String>> {
 }
 fn proc_node(s: &Scheduler, p: &ProcessState, path: &str) -> ResultL<Arc<dyn crate::removable::Node>> {
     use crate::removable::{Node, procfs::Tree};
+    if path == "/proc/loadavg" {
+        let running = s.queue.len() + 1;
+        let text = crate::loadavg::snapshot(running, running + s.parked.len(), s.next_pid.saturating_sub(6) as u64);
+        return Ok(Arc::new(crate::linux_timezone::SnapshotFile::new(text.into_bytes(), 1)));
+    }
     if matches!(path, "/proc/stat" | "/proc/uptime") {
         let idle = s.idle_ticks;
         let busy = s.ticks.saturating_sub(idle);
@@ -642,7 +647,48 @@ pub(in super::super) fn call(
         return Err(-38);
     }
     let fd = |n: usize| n.checked_add(1).ok_or(-9);
+    if matches!(f.rax, 16 | 44 | 45 | 49 | 51) {
+        if let Ok(Object::Route(route)) = p.get(fd(a)?) {
+            let address = |ptr: usize, size: usize, port| -> ResultL<()> {
+                let mut len = [0;4];
+                r.copy_in(size,&mut len).map_err(errno)?;
+                r.copy_out(ptr,&inet::sockaddr(port)[..u32::from_ne_bytes(len).min(12) as usize]).map_err(errno)?;
+                r.copy_out(size,&12u32.to_ne_bytes()).map_err(errno)
+            };
+            return Ok(Some(match f.rax {
+                49 if c >= 12 => 0,
+                51 => { address(b,c,t.pid as u32)?; 0 }
+                16 if b == 0x5421 => { r.copy_in(c,&mut [0;4]).map_err(errno)?; 0 }
+                44 if c >= 16 => {
+                    let mut hdr = [0;16];
+                    r.copy_in(b,&mut hdr).map_err(errno)?;
+                    if !route.request(hdr,c) { return Err(-22); }
+                    c as i64
+                }
+                45 => {
+                    let data = route.receive(d & 2 != 0).ok_or(-11)?;
+                    let n = data.len().min(c);
+                    r.copy_out(b,&data[..n]).map_err(errno)?;
+                    if f.r8 != 0 { address(f.r8 as usize,f.r9 as usize,0)?; }
+                    if d & 32 != 0 { data.len() as i64 } else { n as i64 }
+                }
+                _ => return Err(-22),
+            }));
+        }
+        if f.rax == 16 && b == 0x8933 && matches!(p.get(fd(a)?), Ok(Object::Socket(_))) {
+            let mut name = [0;16];
+            r.copy_in(c,&mut name).map_err(errno)?;
+            let index = inet::index(&name).ok_or(-19)?;
+            r.copy_out(c.checked_add(16).ok_or(-14)?,&index.to_ne_bytes()).map_err(errno)?;
+            return Ok(Some(0));
+        }
+    }
     let value = match f.rax {
+        41 if a == 16 && c == 0 && matches!(b & 15, 2 | 3) => {
+            let fd = p.add(Object::Route(Rc::default())).map_err(errno)? - 1;
+            if b & 0x80000 != 0 { p.lx.cloexec.insert(fd as usize); }
+            fd as i64
+        }
         0x59580001 | 0x59580002 => {
             let target = path(&p.lx.cwd, string(r, a)?)?;
             if p.lx.children.len() >= 64 || s.queue.len() + s.parked.len() >= 64 { return Err(-11) }

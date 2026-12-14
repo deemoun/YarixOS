@@ -175,6 +175,7 @@ pub struct Counters {
     pub fragments_dropped: u64,
     pub arp_failures: u64,
     pub loopback_packets: u64,
+    pub loopback_bytes: u64,
     pub tcp_active_opens: u64,
     pub tcp_passive_opens: u64,
     pub tcp_resets_sent: u64,
@@ -1893,6 +1894,7 @@ impl Stack {
             }
             self.loopq.try_reserve(1).map_err(|_| Error::NoMemory)?;
             if let Some(note) = self.packet_observer { note("LO", false, &pkt); }
+            self.counters.loopback_bytes += pkt.len() as u64;
             self.loopq.push_back(pkt);
             self.counters.loopback_packets += 1;
             return Ok(());
@@ -2041,6 +2043,7 @@ impl Stack {
             let reply = v6::packet(dst, src, 64, &msg).ok_or(Error::NoMemory)?;
             if let Some(note) = self.packet_observer { note("LO", false, &request); note("LO", false, &reply); }
             self.echo6_input(&reply, src);
+            self.counters.loopback_bytes += (request.len() + reply.len()) as u64;
             self.counters.loopback_packets += 2;
         } else {
             let mac = mac.ok_or(Error::NetDown)?;
@@ -2759,6 +2762,7 @@ impl Stack {
         ipv4::emit(&mut p, src, dst, proto, ipv4::DEFAULT_TTL, id, len);
         self.counters.loopback_packets += 1;
         if let Some(note) = self.packet_observer { note("LO", false, &p); }
+        self.counters.loopback_bytes += p.len() as u64;
         self.loopq.push_back(p);
     }
 

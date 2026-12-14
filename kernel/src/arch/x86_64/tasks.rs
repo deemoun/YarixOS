@@ -801,10 +801,12 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         let idle = NESTED_TICKS.swap(0, Ordering::Relaxed);
         s.idle_ticks += idle;
         s.ticks += idle;
+        crate::loadavg::sample(s.ticks * 10_000_000, || 0);
         crate::battery::update(s.ticks);
         crate::ethernet::process(s.ticks);
         userspace::wake(s);
     }
+    crate::loadavg::sample(s.ticks * 10_000_000, || s.queue.len());
     if let Some(next) = s.queue.pop_front() {
         s.min_vruntime = s.min_vruntime.max(next.vruntime.load(Ordering::Relaxed));
         if next.id != s.current.id {

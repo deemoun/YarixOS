@@ -21,6 +21,7 @@ mod accounts;
 mod crash;
 mod sandbox;
 mod linux_timezone;
+mod loadavg;
 #[cfg(feature="pi-zero-2w")] mod usb_mass;
 mod bootargs;
 mod bootinfo;

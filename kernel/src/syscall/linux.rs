@@ -3,6 +3,16 @@
 mod eventfd;
 #[path = "../linux_net.rs"]
 mod inet;
+struct RouteSocket {
+    id: u64,
+    ready: crate::object::SignalState,
+    route: inet::Route,
+}
+impl crate::object::KernelObject for RouteSocket {
+    fn obj_type(&self) -> u32 { yarixos_abi::obj::SOCKET }
+    fn koid(&self) -> u64 { self.id }
+    fn signals(&self) -> Option<&crate::object::SignalState> { Some(&self.ready) }
+}
 struct EventFd {
     id: u64,
     count: crate::sync::SpinLock<eventfd::Counter>,
@@ -59,6 +69,9 @@ fn proc_snapshot(path: &str) -> Option<alloc::sync::Arc<fs::File>> {
     let text = match path {
         "/proc/sys/kernel/osrelease" => alloc::format!("{RELEASE}\n"),
         "/proc/sys/kernel/hostname" => alloc::format!("{HOSTNAME}\n"),
+        "/proc/loadavg" => crate::loadavg::snapshot(
+            crate::percpu::online_cpus().map(|cpu| cpu.sched.runnable()).sum(),
+            proc::live_threads(), proc::last_pid()),
         "/proc/uptime" => {
             let elapsed = crate::time::now_ns() / 10_000_000;
             let idle = crate::percpu::online_cpus().map(|cpu| crate::sched::cpu_stats(cpu.id()).idle_ns / 10_000_000).sum::<u64>();
@@ -197,7 +210,10 @@ pub fn call(n: u64, a: [u64; 6]) -> i64 {
     if n == 198 && a[0] == 10 {
         return -97;
     }
-    let internet = (n == 198 && a[0] == 2)
+    let internet = (n == 198 && matches!(a[0], 2 | 16))
+        || (n == 200 && proc::current().linux.as_ref()
+            .and_then(|l| l.descriptors.lock().get(&a[0]).copied())
+            .is_some_and(|h| proc::current().get::<RouteSocket>(h, 0).is_ok()))
         || (matches!(n, 203 | 209)
             && proc::current()
                 .linux
@@ -406,7 +422,59 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             }
         }
     };
+    if matches!(n, 29 | 200 | 204 | 206 | 207) {
+        let h = handle(a[0])?;
+        if let Ok(sock) = p.get::<RouteSocket>(h, 0) {
+            let required = match n { 206 => rights::WRITE, 207 => rights::READ, _ => 0 };
+            p.handle(h)?.require(required)?;
+            let address = |ptr: u64, size: u64, port| -> KResult<()> {
+                let mut len = [0;4];
+                copy_from_user(&mut len,size as usize)?;
+                copy_to_user(ptr as usize,&inet::sockaddr(port)[..u32::from_ne_bytes(len).min(12) as usize])?;
+                copy_to_user(size as usize,&12u32.to_ne_bytes())
+            };
+            return match n {
+                200 if a[2] >= 12 => Ok(0),
+                204 => { address(a[1],a[2],p.pid() as u32)?; Ok(0) }
+                29 if a[1] == 0x5421 => { copy_from_user(&mut [0;4],a[2] as usize)?; Ok(0) }
+                206 if a[2] >= 16 => {
+                    let mut hdr = [0;16];
+                    copy_from_user(&mut hdr,a[1] as usize)?;
+                    if !sock.route.request(hdr,a[2] as usize) { return Err(Error::INVALID); }
+                    sock.ready.update(u32::MAX,sock.route.signals());
+                    Ok(a[2])
+                }
+                207 => {
+                    let data = sock.route.receive(a[3] & 2 != 0).ok_or(Error::SHOULD_WAIT)?;
+                    sock.ready.update(u32::MAX,sock.route.signals());
+                    let size = data.len().min(a[2] as usize);
+                    copy_to_user(a[1] as usize,&data[..size])?;
+                    if a[4] != 0 { address(a[4],a[5],0)?; }
+                    Ok(if a[3] & 32 != 0 { data.len() as u64 } else { size as u64 })
+                }
+                _ => Err(Error::INVALID),
+            };
+        }
+        if n == 29 && a[1] == 0x8933 && p.get::<crate::net::Socket>(h,0).is_ok() {
+            let mut name = [0;16];
+            copy_from_user(&mut name,a[2] as usize)?;
+            let index = inet::index(&name).ok_or(Error::NOT_FOUND)?;
+            copy_to_user((a[2] as usize).checked_add(16).ok_or(Error::FAULT)?,&index.to_ne_bytes())?;
+            return Ok(0);
+        }
+    }
     match n {
+        198 if a[0] == 16 => {
+            if a[2] != 0 || !matches!(a[1]&15, 2|3) { return Err(Error::INVALID); }
+            let socket = RouteSocket {
+                id: crate::object::new_koid(),
+                ready: crate::object::SignalState::new(yarixos_abi::signals::WRITABLE),
+                route: inet::Route::default(),
+            };
+            let fd = add_fd(alloc::sync::Arc::new(socket),rights::BASIC|rights::READ|rights::WRITE)?;
+            if a[1]&0x80000 != 0 { state.cloexec.lock().insert(fd); }
+            Ok(fd)
+        }
         // Guest desktop bridge used by libyarix-desktop's posix_spawnp.
         0x59580001 | 0x59580002 => {
             let target = path(-100i64 as u64, a[0])?;

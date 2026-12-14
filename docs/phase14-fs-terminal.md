@@ -30,7 +30,19 @@ descriptor. This is a live namespace test, not a new power-loss guarantee.
 The image ships `vim` (Vim Tiny), `htop`, `tmux` and GNU `screen` through
 ypkg and LinuxRun. Run `ypkg info vim` or `man tmux` in Terminal. The old
 native process viewer is available as `ytop`. htop uses a partial procfs
-view. CPU accounting is approximate and load averages may be unavailable.
+view. CPU accounting is approximate. LinuxRun supplies /proc/loadavg with
+1, 5 and 15 minute averages of runnable threads. Samples use existing
+scheduler events at five-second intervals. The first few seconds normally
+show zeros. YarixOS does not classify blocked I/O as Linux D-state tasks.
+
+In Directory Navigator, open Utilities → Network Information to inspect
+the external interface (eth0) and loopback (lo). LinuxRun supports
+read-only route netlink queries for interface discovery, SIOCGIFINDEX
+and per-interface sysfs traffic counters. An idle interface shows 0 B/s.
+The link state alone does not demonstrate Internet access.
+
+Run `python3 xtask/tests/linux_monitoring.py ARCH` with aarch64 or x86_64
+after building release media to check both applications on an isolated LAN.
 
 ```sh
 vim /data/notes.txt

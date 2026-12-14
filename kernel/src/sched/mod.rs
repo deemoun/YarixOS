@@ -209,6 +209,10 @@ impl CpuSched {
         self.switches.load(Ordering::Relaxed)
     }
 
+    pub fn runnable(&self) -> usize {
+        self.load.load(Ordering::Relaxed) as usize
+    }
+
     pub fn queued(&self) -> usize {
         self.queued.load(Ordering::Relaxed) as usize
     }
@@ -440,6 +444,10 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
     // Bound a round under contention without adding wakeups on idle CPUs.
     // Keep the normal slice for short queues. Halve at four, quarter at eight.
     let contenders = rq.len() + usize::from(running && !prev_idle);
+    crate::loadavg::sample(time::ticks_to_ns(now), || {
+        contenders + percpu::online_cpus().filter(|other| other.id() != cpu.id())
+            .map(|other| other.sched.load.load(Ordering::Relaxed) as usize).sum::<usize>()
+    });
     let slice = tune(&TUNE.slice) / match contenders {
         0..=3 => 1,
         4..=7 => 2,

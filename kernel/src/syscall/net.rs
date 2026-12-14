@@ -594,7 +594,14 @@ pub fn info() -> NetInfo {
     info_v2().base
 }
 
-fn info_v2() -> yarixos_abi::NetInfoV2 {
+pub fn loopback_counts() -> (u64, u64) {
+    net::with(|st, _| {
+        let c = st.info().counters;
+        (c.loopback_packets, c.loopback_bytes)
+    }).unwrap_or_default()
+}
+
+pub fn info_v2() -> yarixos_abi::NetInfoV2 {
     let mut snap = yarixos_abi::NetInfoV2::default();
     let ni = &mut snap.base;
     let Some(n) = net::get() else { return snap };

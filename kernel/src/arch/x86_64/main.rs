@@ -46,6 +46,7 @@ mod linux_tty;
 #[path="../../sandbox.rs"] mod sandbox;
 #[path="../../linux_timezone.rs"]
 mod linux_timezone;
+#[path="../../loadavg.rs"] mod loadavg;
 #[path="../../usb_mass.rs"] mod usb_mass;
 mod console;
 #[cfg(not(feature = "bios"))]

@@ -57,6 +57,7 @@ pub(super) enum Object {
     Epoll(Rc<core::cell::RefCell<alloc::collections::BTreeMap<usize,(u32,u64)>>>),
     Null,
     Urandom,
+    Route(Rc<linux::inet::Route>),
     EventFd(Rc<core::cell::RefCell<linux::eventfd::Counter>>, Rc<Cell<bool>>),
     Timer(Rc<Cell<u64>>),
     Worker(Rc<Cell<bool>>),
@@ -370,6 +371,7 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64>
             }
             ch.signals()
         }
+        Object::Route(route) => route.signals(),
         Object::EventFd(count, _) => count.borrow().signals(),
         Object::Display(..) => signals::PRESENT_DONE,
         Object::Worker(done) if done.get() => signals::TERMINATED,
@@ -1583,6 +1585,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     ),
                     Object::Urandom => (obj::FILE, rights::BASIC | rights::READ),
                     Object::Epoll(..) | Object::Null => (obj::FILE, rights::BASIC | rights::READ | rights::WRITE),
+                    Object::Route(_) => (obj::SOCKET, rights::BASIC | rights::READ | rights::WRITE),
                     Object::EventFd(..) => (obj::EVENTFD, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Worker(_) => (obj::THREAD, rights::BASIC),
                     Object::Socket(_)=>(obj::SOCKET,rights::BASIC|rights::READ|rights::WRITE),
