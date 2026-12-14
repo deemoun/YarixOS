@@ -14,9 +14,12 @@ fn no_memory() -> *mut c_void {
 }
 
 fn allocate(size: usize, alignment: usize, zeroed: bool) -> *mut c_void {
-    let Some(layout) = layout(size, alignment) else {
-        return no_memory();
-    };
+    let p = try_allocate(size, alignment, zeroed);
+    if p.is_null() { no_memory() } else { p }
+}
+
+fn try_allocate(size: usize, alignment: usize, zeroed: bool) -> *mut c_void {
+    let Some(layout) = layout(size, alignment) else { return ptr::null_mut(); };
     // SAFETY: the layout includes an aligned header plus the requested payload.
     unsafe {
         let p = if zeroed {
@@ -25,7 +28,7 @@ fn allocate(size: usize, alignment: usize, zeroed: bool) -> *mut c_void {
             alloc(layout)
         };
         if p.is_null() {
-            return no_memory();
+            return ptr::null_mut();
         }
         let payload = p.add(alignment);
         let header = payload.sub(HEADER).cast::<usize>();
@@ -47,6 +50,16 @@ extern "C" fn aligned_alloc(alignment: usize, size: usize) -> *mut c_void {
         return ptr::null_mut();
     }
     allocate(size, alignment.max(HEADER), false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn posix_memalign(out: Option<&mut *mut c_void>, align: usize, size: usize) -> i32 {
+    let Some(out) = out else { return 22 };
+    if !align.is_power_of_two() || align < size_of::<usize>() { return 22; }
+    let p = try_allocate(size, align.max(HEADER), false);
+    if p.is_null() { return 12; }
+    *out = p;
+    0
 }
 
 #[unsafe(no_mangle)]

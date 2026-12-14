@@ -95,6 +95,9 @@ impl Db {
                     .and_then(|s| s.split_once(".so."))
                     .ok_or(BAD)?
                     .0;
+                if !m.deps().any(|(name, _)| name == id) {
+                    return Err("undeclared library dependency");
+                }
                 let dep = get(&self.active, id)
                     .filter(|p| p.pkg.manifest().library)
                     .ok_or("missing library")?;
@@ -134,6 +137,27 @@ impl Db {
         }
         Ok(result)
     }
+    /// Walk reverse dependencies once, including indirect users.
+    pub(super) fn consumers(&self, n: &str) -> R<String> {
+        let mut queue = alloc::vec![get(&self.active, n).ok_or("not installed")?];
+        let mut out = String::new();
+        let mut i = 0;
+        while i < queue.len() {
+            let target = queue[i].pkg.manifest().name;
+            for item in &self.active {
+                let m = item.pkg.manifest();
+                if queue.iter().any(|p| p.pkg.manifest().name == m.name) { continue; }
+                if let Some((_, min)) = m.deps().find(|(id, _)| *id == target) {
+                    let _ = writeln!(out, "{} requires {}@{}", m.name, target, min);
+                    queue.push(item);
+                }
+            }
+            i += 1;
+        }
+        if out.is_empty() { out.push_str("No installed dependents"); }
+        Ok(out)
+    }
+
     pub(super) fn linked(&self, n: &str) -> R<String> {
         let mut out = String::new();
         for pkg in self.libraries(n)? {

@@ -5,7 +5,7 @@ use yarixos_abi::identity as id;
 
 pub(super) struct Pty {
     pub master: bool,
-    mux: Option<Box<Multiplexer>>,
+    mux: Option<u32>,
     // Keep the canonical slave reachable while a restricted alias is open.
     origin: Option<Fd>,
     input: Mutex<(Vec<u8>, bool)>,
@@ -15,16 +15,6 @@ impl Pty {
         Box::new(Self { master, mux: None, origin: None, input: Mutex::new((Vec::new(), false)) })
     }
 }
-
-// A master capability owns its unopened slave. The first successful
-// open transfers that reference, so closing the slave still produces EOF.
-struct Multiplexer {
-    number: u32,
-    unlocked: core::sync::atomic::AtomicBool,
-    slave: Mutex<Option<Fd>>,
-    weak: alloc::sync::Weak<Description>,
-}
-static NEXT_PTY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 fn endpoint(ch: yarixos_rt::channel::Channel, master: bool) -> Result<Slot> {
     let mut file = description(ch.into_handle(), true, true)?;
@@ -40,12 +30,7 @@ pub(super) fn device(path: &str, flags: i32, slots: &[Option<Slot>]) -> Result<S
         let (a, b) = yarixos_rt::channel::Channel::terminal_pair().map_err(errno)?;
         let mut master = endpoint(a, true)?.file;
         let slave = endpoint(b, false)?.file;
-        let pair = Box::new(Multiplexer {
-            number: NEXT_PTY.fetch_add(1, Ordering::Relaxed),
-            unlocked: false.into(),
-            weak: Arc::downgrade(&slave),
-            slave: Mutex::new(Some(slave)),
-        });
+        let pair = control(&master, id::PTY_PUBLISH, slave.raw as u64)? as u32;
         Arc::get_mut(&mut master).ok_or(5)?.pty.as_mut().ok_or(5)?.mux = Some(pair);
         control(&master, id::TTY_RESIZE, 24 | (80 << 16))?;
         master.status.store(2 | (flags & 2048), Ordering::Relaxed);
@@ -58,10 +43,12 @@ pub(super) fn device(path: &str, flags: i32, slots: &[Option<Slot>]) -> Result<S
             }).cloned().ok_or(6)?
         } else {
             let number = path.strip_prefix("/dev/pts/").ok_or(2)?.parse::<u32>().map_err(|_| 2)?;
-            let mux = slots.iter().flatten().filter_map(|s| s.file.pty.as_ref()?.mux.as_ref())
-                .find(|m| m.number == number).ok_or(2)?;
-            if !mux.unlocked.load(Ordering::Acquire) { return Err(13); }
-            mux.slave.lock().take().or_else(|| mux.weak.upgrade()).ok_or(2)?
+            let raw = yarixos_rt::fs::raw::identity(id::PTY_OPEN, number as u64, 0)
+                .map_err(|e| if e == Error::ACCESS { 13 } else { errno(e) })?;
+            // SAFETY: PTY_OPEN returns a new owned channel handle.
+            let mut fd = description(unsafe { Handle::from_raw(raw as u32) }, true, true)?;
+            Arc::get_mut(&mut fd).ok_or(5)?.pty = Some(Pty::new(false));
+            fd
         };
         let source = source.pty.as_ref().and_then(|p| p.origin.clone()).unwrap_or(source);
         if flags & 3 == 2 && flags & 2048 == 0 && source.status.load(Ordering::Relaxed) & 2048 == 0 {
@@ -84,8 +71,8 @@ extern "C" fn yarix_pts(fd: i32, unlock: i32) -> i32 {
     finish((|| {
         let file = get(fd)?;
         let mux = file.pty.as_ref().and_then(|p| p.mux.as_ref()).ok_or(25)?;
-        if unlock != 0 { mux.unlocked.store(true, core::sync::atomic::Ordering::Release); }
-        Ok(mux.number as i64)
+        if unlock != 0 { control(&file, id::PTY_UNLOCK, 0)?; }
+        Ok(*mux as i64)
     })()) as i32
 }
 

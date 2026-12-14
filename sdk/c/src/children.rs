@@ -325,6 +325,7 @@ extern "C" fn fork() -> i32 {
         let h = yarixos_rt::fs::raw::identity(yarixos_abi::identity::FORK, 0, 0).map_err(errno)?;
         if h == 0 {
             children.clear();
+            super::mapping::after_fork();
             let mask = super::signals::mask();
             super::signals::cleanup();
             super::signals::inherit(mask);

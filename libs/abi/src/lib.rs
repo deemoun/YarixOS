@@ -177,7 +177,7 @@ pub mod sys {
     /// `file_write(h, buf, len) -> n`. Writes at the current position (console: to the
     /// terminal). Needs `WRITE`. Errors: `ACCESS`, `UNSUPPORTED`.
     pub const FILE_WRITE: u64 = 52;
-    /// `file_seek(h, offset: i64, whence) -> new_position`. `whence`: `fs::SEEK_SET/CUR/END`.
+    /// `file_seek(h, offset: i64, whence) -> new_position`. `whence`: `fs::SEEK_SET/CUR/END/DATA/HOLE`.
     pub const FILE_SEEK: u64 = 53;
     /// `file_readdir(h, buf: *mut DirEntry, count) -> n`. Reads up to `count` (at most 64 per
     /// call) entries of a directory from the current position (advancing it); `0` at the end.
@@ -708,6 +708,9 @@ pub mod vm {
     /// Retain the same backing on native fork.
     pub const SHARED: u32 = 1 << 9;
     pub const FILE_SHARED: u64 = 0x5348_5201;
+    pub const CHECK_RANGE: u32 = 0x4144_0000;
+    pub const POPULATE: u32 = 0x4144_0001;
+    pub const DISCARD_PRIVATE: u32 = 0x4144_0002;
     pub const LAZY: u64 = 0x4c41_5a01;
     pub const PAGE_SIZE: usize = 4096;
 }
@@ -751,6 +754,11 @@ pub mod identity {
     pub const TTY_MODES: u64 = 29;
     pub const TTY_SET_MODES: u64 = 30;
     pub const TTY_SESSION: u64 = 31;
+    pub const PTY_PUBLISH: u64 = 32;
+    pub const PTY_UNLOCK: u64 = 33;
+    pub const PTY_OPEN: u64 = 34;
+    /// Descriptor in x, owner and group in low and high halves of y.
+    pub const FCHOWN: u64 = 35;
     pub const KEEP: u64 = u32::MAX as u64;
     pub const SU: u32 = 1;
     pub const PASSWD: u32 = 2;
@@ -801,6 +809,8 @@ pub mod fs {
     pub const SEEK_SET: u32 = 0;
     pub const SEEK_CUR: u32 = 1;
     pub const SEEK_END: u32 = 2;
+    pub const SEEK_DATA: u32 = 3;
+    pub const SEEK_HOLE: u32 = 4;
     pub const KIND_FILE: u32 = 1;
     pub const KIND_DIR: u32 = 2;
     pub const KIND_DEVICE: u32 = 3;

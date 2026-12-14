@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <pthread.h>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -12,6 +13,18 @@ extern "C" int score(int);
 static int before_main = score(20);
 #endif
 
+static int destroyed;
+struct Local {
+    int value = 7;
+    ~Local() { ++destroyed; }
+};
+static thread_local Local local;
+static void *run_local(void *arg) {
+    if (local.value != 7) return nullptr;
+    local.value = 99;
+    return arg;
+}
+
 static int live;
 struct Base {
     Base() { ++live; }
@@ -21,6 +34,12 @@ struct Child : Base {};
 static Child global;
 int main() {
     if (live != 1) return 1;
+    pthread_t worker;
+    void *result = nullptr;
+    local.value = 17;
+    if (pthread_create(&worker, nullptr, run_local, &worker) ||
+        pthread_join(worker, &result) || result != &worker ||
+        local.value != 17 || destroyed != 1) return 9;
     try {
         std::unique_ptr<Base> obj = std::make_unique<Child>();
         Base *ptr = obj.get();

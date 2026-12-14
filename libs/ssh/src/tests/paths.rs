@@ -166,6 +166,7 @@ fn pty_env_shell_window_change_signal_eof() {
                 }
             ),
             Got::Signal(ch, Signal::Int),
+            Got::Signal(ch, Signal::Usr1),
             Got::Data(ch, b"ls\r".to_vec()),
             Got::Eof(ch),
         ]

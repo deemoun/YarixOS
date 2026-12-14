@@ -86,6 +86,10 @@ pub trait Node: Send + Sync {
     fn append(&self, _buf: &[u8]) -> KResult<(usize, u64)> {
         Err(Error::READ_ONLY)
     }
+    fn seek_extent(&self, off: u64, data: bool) -> KResult<Option<u64>> {
+        let size = self.size();
+        Ok((off < size).then_some(if data { off } else { size }))
+    }
     fn truncate(&self, _size: u64) -> KResult<()> {
         Err(Error::READ_ONLY)
     }
@@ -577,14 +581,31 @@ impl File {
         Ok(n)
     }
 
+    pub(crate) fn update_views(&self, mut pos: u64, mut bytes: &[u8]) {
+        use crate::object::vmo::FILE_PAGES;
+        if FILE_PAGES.lock().is_empty() { return; }
+        let Ok(stat) = self.node.stat() else { return };
+        while !bytes.is_empty() {
+            let offset = (pos % 4096) as usize;
+            let key = [self.fs_id, stat.ino, pos - offset as u64];
+            let page = FILE_PAGES.lock().get(&key).and_then(alloc::sync::Weak::upgrade);
+            let n = (4096 - offset).min(bytes.len());
+            if let Some(page) = page { page.update(offset, &bytes[..n]); }
+            bytes = &bytes[n..];
+            pos += n as u64;
+        }
+    }
+
     pub fn write(&self, buf: &[u8]) -> KResult<usize> {
         let mut st = self.state.lock();
         if self.append {
             let (n, end) = self.node.append(buf)?;
+            self.update_views(end - n as u64, &buf[..n]);
             st.pos = end;
             return Ok(n);
         }
         let n = self.node.write_at(st.pos, buf)?;
+        self.update_views(st.pos, &buf[..n]);
         st.pos += n as u64;
         Ok(n)
     }
@@ -604,6 +625,11 @@ impl File {
                 vfs::SEEK_CUR | vfs::SEEK_END => return Err(Error::INVALID),
                 _ => return Err(Error::INVALID),
             }
+            return Ok(st.pos);
+        }
+        if matches!(whence, vfs::SEEK_DATA | vfs::SEEK_HOLE) {
+            let off = u64::try_from(offset).map_err(|_| Error::INVALID)?;
+            st.pos = self.node.seek_extent(off, whence == vfs::SEEK_DATA)?.ok_or(Error::NOT_FOUND)?;
             return Ok(st.pos);
         }
         let base: i128 = match whence {
@@ -667,8 +693,11 @@ impl File {
     }
 }
 
+pub(crate) static LOCK_CHANGE: crate::sync::WaitQueue = crate::sync::WaitQueue::new();
+
 impl Drop for File {
     fn drop(&mut self) {
+        LOCK_CHANGE.wake_all();
         if self.tracked {
             self.node.close();
         }

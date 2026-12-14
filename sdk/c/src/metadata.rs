@@ -191,6 +191,13 @@ extern "C" fn futimens(fd: i32, times: *const [i64; 2]) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn fchown(fd: i32, uid: u32, gid: u32) -> i32 {
+    let ids = u64::from(uid) | (u64::from(gid) << 32);
+    finish(get(fd).and_then(|d| raw::identity(yarixos_abi::identity::FCHOWN, d.raw as u64, ids)
+        .map_err(errno)).map(|_| 0)) as i32
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn chown(p: *const c_char, uid: u32, gid: u32) -> i32 {
     // SAFETY: chown accepts a live NUL-terminated pathname.
     let result = unsafe { path(p) }.and_then(|name| {

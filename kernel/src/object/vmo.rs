@@ -143,7 +143,63 @@ pub trait PageSource: Send + Sync {
     fn page(&self, idx: usize) -> PhysAddr;
 }
 
+// One weakly cached identity per file page. Zero-filled pages acquire a
+// physical frame only when first accessed, including through another VMO.
+pub(crate) static FILE_PAGES: SpinLock<alloc::collections::BTreeMap<[u64; 3], alloc::sync::Weak<FilePage>>> =
+    SpinLock::new(alloc::collections::BTreeMap::new());
+
+pub(crate) struct FilePage {
+    key: [u64; 3],
+    id: u64,
+    frame: SpinLock<Option<PhysAddr>>,
+}
+impl FilePage {
+    pub(crate) fn from_bytes(key: [u64; 3], bytes: &[u8]) -> KResult<Arc<Self>> {
+        let page = Arc::new(Self { key, id: new_koid(), frame: SpinLock::new(None) });
+        if bytes.iter().any(|&b| b != 0) {
+            if bytes.len() > PAGE_SIZE { return Err(Error::INVALID); }
+            let addr = page.commit()?.to_virt().as_usize();
+            // SAFETY: unpublished page and bounded source, with no aliases.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()); }
+        }
+        Ok(page)
+    }
+    pub(crate) fn update(&self, offset: usize, data: &[u8]) {
+        if data.len() > PAGE_SIZE.saturating_sub(offset) { return; }
+        let Ok(pa) = self.commit() else { return };
+        // SAFETY: live page with checked bounds, source is the syscall staging buffer.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(),
+                (pa.to_virt().as_usize() + offset) as *mut u8, data.len());
+        }
+    }
+    fn commit(&self) -> KResult<PhysAddr> {
+        if let Some(pa) = *self.frame.lock() { return Ok(pa); }
+        let fresh = commit_frame()?;
+        let pa = *self.frame.lock().get_or_insert(fresh);
+        if pa.as_usize() != fresh.as_usize() {
+            frame::free_frame(fresh);
+            COMMITTED.fetch_sub(1, Ordering::Relaxed);
+        }
+        Ok(pa)
+    }
+}
+impl Drop for FilePage {
+    fn drop(&mut self) {
+        // A racing publisher may already have replaced this cache entry.
+        if let Some(mut cache) = FILE_PAGES.try_lock()
+            && cache.get(&self.key).is_some_and(|p| core::ptr::eq(p.as_ptr(), self)) {
+            cache.remove(&self.key);
+        }
+        if let Some(pa) = self.frame.lock().take() {
+            frame::free_frame(pa);
+            COMMITTED.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 enum Kind {
+    File(alloc::vec::Vec<Arc<FilePage>>),
     Anon {
         pages: SpinLock<PageTree>,
     },
@@ -217,6 +273,17 @@ impl Vmo {
         Self::new_kind(size, Kind::Source { src, flags })
     }
 
+    pub(crate) fn file_pages(pages: alloc::vec::Vec<Arc<FilePage>>) -> Arc<Self> {
+        Self::new_kind(pages.len() * PAGE_SIZE, Kind::File(pages))
+    }
+
+    pub(crate) fn shared_key(&self, offset: usize) -> (u64, usize) {
+        match &self.kind {
+            Kind::File(pages) => (pages[offset / PAGE_SIZE].id, offset % PAGE_SIZE),
+            _ => (self.koid, offset),
+        }
+    }
+
     fn new_kind(size: usize, kind: Kind) -> Arc<Self> {
         LIVE.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
@@ -236,7 +303,7 @@ impl Vmo {
     }
 
     pub fn is_physical(&self) -> bool {
-        !matches!(self.kind, Kind::Anon { .. })
+        !matches!(self.kind, Kind::Anon { .. } | Kind::File(_))
     }
 
     /// A user mapping of this VMO was created / removed (`proc::vm` regions).
@@ -257,13 +324,14 @@ impl Vmo {
     pub fn map_flags(&self) -> MapFlags {
         match self.kind {
             Kind::Phys { flags, .. } | Kind::Source { flags, .. } => flags,
-            Kind::Anon { .. } => MapFlags::READ,
+            Kind::Anon { .. } | Kind::File(_) => MapFlags::READ,
         }
     }
 
     pub fn committed(&self) -> usize {
         match &self.kind {
             Kind::Anon { pages } => pages.lock().count,
+            Kind::File(pages) => pages.iter().filter(|p| p.frame.lock().is_some()).count(),
             Kind::Phys { .. } | Kind::Source { .. } => self.pages(),
         }
     }
@@ -276,6 +344,7 @@ impl Vmo {
         match &self.kind {
             Kind::Phys { base, .. } => Ok(base.add(idx * PAGE_SIZE)),
             Kind::Source { src, .. } => Ok(src.page(idx)),
+            Kind::File(pages) => pages[idx].commit(),
             Kind::Anon { pages } => {
                 if let Some(pa) = pages.lock().get(idx) {
                     return Ok(pa);
@@ -314,6 +383,7 @@ impl Vmo {
             Kind::Phys { base, .. } => (idx < self.pages()).then(|| base.add(idx * PAGE_SIZE)),
             Kind::Source { src, .. } => (idx < self.pages()).then(|| src.page(idx)),
             Kind::Anon { pages } => pages.lock().get(idx),
+            Kind::File(pages) => pages.get(idx).and_then(|p| *p.frame.lock()),
         }
     }
 

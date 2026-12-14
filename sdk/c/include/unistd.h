@@ -7,6 +7,8 @@
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +22,7 @@ int dup(int fd);
 int dup2(int fd, int target);
 char *getcwd(char *buffer, size_t size);
 int chdir(const char *path);
+int fchown(int, uid_t, gid_t);
 int chown(const char *, uid_t, gid_t);
 int unlink(const char *path);
 ssize_t readlink(const char *path, char *buffer, size_t size);

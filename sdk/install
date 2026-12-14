@@ -25,6 +25,7 @@ trap 'rm -rf "$tmp"' EXIT
 for src in open stdio strings posix decimal unix; do
     "$out/bin/yarix-cc" -Os -I sdk/c/src -c "sdk/c/src/$src.c" -o "$tmp/$src.o"
 done
+"$out/bin/yarix-cc" -Os -c ports/qt/thread-local.c -o "$tmp/thread-local.o"
 cp "$runtime_target/$target/release/libyarix_c.a" "$tmp/libc.a"
 "$tools/llvm-ar" rcs "$tmp/libc.a" "$tmp"/*.o
 mv "$tmp/libc.a" "$out/lib/"

@@ -637,6 +637,10 @@ impl Node for DiskNode {
         })
     }
 
+    fn seek_extent(&self, off: u64, data: bool) -> KResult<Option<u64>> {
+        self.fs.op(|fs| fs.seek_extent(self.ino, off, data))
+    }
+
     fn truncate(&self, size: u64) -> KResult<()> {
         let ino = self.ino;
         self.fs.op_mut(|fs| fs.truncate(ino, size))

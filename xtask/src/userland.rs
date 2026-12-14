@@ -487,7 +487,7 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
         .status().map_err(|e| e.to_string())?;
     if !navigator.success() { return Err(format!("failed to stage {arch} Directory Navigator")); }
     collect_assets(&root.join("target/dn").join(arch).join("image"), "", files)?;
-    for tool in ["git", "mc", "dn", "bash"] {
+    for tool in ["git", "mc", "dn", "bash", "vim", "htop", "tmux", "screen"] {
         files.push((format!("bin/{tool}"), ypkg.clone()));
     }
     let wrapper = files.iter().find(|(name,_)| name=="bin/linuxrun").ok_or("missing linuxrun")?.1.clone();

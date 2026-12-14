@@ -33,7 +33,7 @@ const HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "Processes",
-        "top, htop, pstree, pgrep, killall",
+        "top, ytop, pstree, pgrep, killall",
         "inspect and manage tasks",
     ),
     (
@@ -209,7 +209,7 @@ impl Shell {
             },
             "id" | "whoami" | "groups" | "chown" | "chgrp" | "umask" => self.identity_command(cmd, args),
             "coredump" | "autologin" | "useradd" | "userdel" | "usermod" | "groupadd" | "groupdel" | "sudoers"
-            | "setfacl" | "getfacl" | "setfattr" | "getfattr" | "ulimit" | "top" | "htop" | "pstree" | "pgrep"
+            | "setfacl" | "getfacl" | "setfattr" | "getfattr" | "ulimit" | "top" | "ytop" | "pstree" | "pgrep"
             | "killall" | "crashes" => self.admin(cmd, args),
             "help" => self.help(),
             "shift" => self.shift(args.first().copied()),

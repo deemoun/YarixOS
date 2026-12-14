@@ -295,7 +295,7 @@ extern "C" fn setpgid(pid: i32, group: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn killpg(group: i32, signal: i32) -> i32 {
-    if group < 0 || !matches!(signal, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
+    if group < 0 || !matches!(signal, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
         return finish(Err(22)) as i32;
     }
     let own = getpgrp();
@@ -310,7 +310,7 @@ pub(super) extern "C" fn killpg(group: i32, signal: i32) -> i32 {
 pub(super) extern "C" fn kill(pid: i32, signal: i32) -> i32 {
     if pid == i32::MIN { return finish(Err(3)) as i32; }
     if pid == 0 || pid < -1 { return killpg(-pid, signal); }
-    if pid == -1 || !matches!(signal, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
+    if pid == -1 || !matches!(signal, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
         return finish(Err(22)) as i32;
     }
     if pid == getpid() {

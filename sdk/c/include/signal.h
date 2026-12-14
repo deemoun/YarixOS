@@ -2,6 +2,10 @@
 #include <sys/types.h>
 #define SIGHUP 1
 #define SIGINT 2
+#define SIGQUIT 3
+#define SIGALRM 14
+#define SIGTTIN 21
+#define SIGTTOU 22
 #define SIGKILL 9
 #define SIGUSR1 10
 #define SIGUSR2 12
@@ -25,11 +29,12 @@ static inline int sigemptyset(sigset_t *set) {
     return 0;
 }
 static inline int sigfillset(sigset_t *set) {
-    *set = (1u << 1) | (1u << 2) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 18) | (1u << 19) | (1u << 13) | (1u << 17) | (1u << 20) | (1u << 28);
+    *set = (1u << SIGQUIT) | (1u << SIGALRM) | (1u << SIGTTIN) | (1u << SIGTTOU) | (1u << 1) | (1u << 2) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 18) | (1u << 19) | (1u << 13) | (1u << 17) | (1u << 20) | (1u << 28);
     return 0;
 }
 static inline int sigismember(const sigset_t *set, int sig) {
-    if (sig != 1 && sig != 2 && sig != 9 && sig != 10 && sig != 12 && sig != 15 && sig != 18 && sig != 19 && sig != 13 && sig != 17 && sig != 20 && sig != 28) {
+    if (sig != SIGQUIT && sig != SIGALRM && sig != SIGTTIN && sig != SIGTTOU &&
+        sig != 1 && sig != 2 && sig != 9 && sig != 10 && sig != 12 && sig != 15 && sig != 18 && sig != 19 && sig != 13 && sig != 17 && sig != 20 && sig != 28) {
         errno = EINVAL;
         return -1;
     }

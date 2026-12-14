@@ -3,6 +3,7 @@
 #define EILSEQ 84
 #define ENOENT 2
 #define EIO 5
+#define ENXIO 6
 #define EBADF 9
 #define EAGAIN 11
 #define ENOMEM 12

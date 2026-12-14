@@ -36,7 +36,7 @@ pub fn relay(
 ) -> i32 {
     let cmd = Command::new("/bin/sh").env("TERM", "dumb");
     let mut s =
-        match Session::spawn_with(cmd, Some(SIZE), root.into_iter().chain(services).collect()) {
+        match Session::interactive(cmd, SIZE, root.into_iter().chain(services).collect()) {
             Ok(s) => s,
             Err(e) => {
                 yarixos_rt::println!("sh: cannot start the console shell: {}", e);
@@ -103,13 +103,13 @@ pub fn relay(
                 Ok(0) => {
                     // Nobody will type any more.
                     input_open = false;
-                    s.close_input();
+                    s.kill();
                 }
                 Ok(k) => forward(&mut s, &buf[..k]),
                 Err(yarixos_rt::Error::SHOULD_WAIT) => {}
                 Err(_) => {
                     input_open = false;
-                    s.close_input();
+                    s.kill();
                 }
             }
         }

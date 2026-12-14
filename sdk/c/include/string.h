@@ -5,6 +5,8 @@ extern "C" {
 #endif
 #ifdef __YARIXOS__
 char *strcat(char *, const char *);
+size_t strlcat(char *, const char *, size_t);
+char *strsep(char **, const char *);
 size_t strlcpy(char *, const char *, size_t);
 char *strncpy(char *, const char *, size_t);
 char *strchr(const char *, int);

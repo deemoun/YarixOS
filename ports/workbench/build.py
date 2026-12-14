@@ -163,7 +163,18 @@ def stage(arch, https, tmp, image=False):
                 env
                 + f'LD_PRELOAD={prefix}/lib/libterm.so TERMINFO={prefix}/share MC_DATADIR={prefix}/share MC_KEYMAP={prefix}/share/mc.default.keymap TMPDIR={prefix}/tmp {prefix}/libexec/mc -u -a "$@"\n'
             )
+            shutil.copytree(tmp / "usr/lib/locale/C.utf8", pkg / "locale/C.utf8")
             queue = [exe / "bash", exe / "mc", exe / "git"]
+            for name in ("vim", "htop", "tmux", "screen"):
+                package = "vim-tiny" if name == "vim" else name
+                src = "vim.tiny" if name == "vim" else name
+                shutil.copy(tmp / "usr/bin" / src, exe / name)
+                shutil.copy(tmp / "usr/share/doc" / package / "copyright", pkg / "share" / (name+"-copyright"))
+                queue.append(exe / name)
+            for name in ("screen", "tmux"):
+                term = pkg / "share" / name[0]
+                term.mkdir(exist_ok=True)
+                shutil.copy(tmp / "lib/terminfo" / name[0] / name, term / name)
         else:
             shutil.copy(
                 tmp / "usr/lib/git-core/git-remote-http", exe / "git-remote-https"

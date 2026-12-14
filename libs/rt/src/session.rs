@@ -203,6 +203,24 @@ impl Session {
     pub fn spawn_with(cmd: Command, size: Option<WinSize>, extra: Vec<Handle>) -> Result<Session> {
         let (input, child_in) = Channel::stream_pair(size.is_some())?;
         let (output, child_out) = Channel::stream_pair(size.is_some())?;
+        Self::with_streams(cmd, size, extra, input, output, child_in, child_out)
+    }
+
+    /// Interactive terminals have a single bidirectional slave. A program
+    /// can pass fd 0 to a multiplexer and still write display output on it.
+    /// Use spawn_with instead for streams requiring independent input EOF.
+    pub fn interactive(cmd: Command, size: WinSize, extra: Vec<Handle>) -> Result<Session> {
+        let (master, slave) = Channel::terminal_pair()?;
+        let input = master.into_handle();
+        let child_in = slave.into_handle();
+        let output = Channel::from_handle(input.duplicate(yarixos_abi::rights::SAME)?);
+        let child_out = Channel::from_handle(child_in.duplicate(yarixos_abi::rights::SAME)?);
+        Self::with_streams(cmd, Some(size), extra, Channel::from_handle(input), output,
+            Channel::from_handle(child_in), child_out)
+    }
+
+    fn with_streams(cmd: Command, size: Option<WinSize>, extra: Vec<Handle>,
+        input: Channel, output: Channel, child_in: Channel, child_out: Channel) -> Result<Session> {
         let mut cmd = cmd
             .handle(child_in.into_handle())
             .handle(child_out.into_handle());

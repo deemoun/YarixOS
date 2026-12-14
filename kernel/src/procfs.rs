@@ -12,6 +12,8 @@ use yarixos_abi::{
 };
 #[derive(Clone)]
 pub struct Tree {
+    #[cfg(target_arch = "x86_64")]
+    proc_pid: Option<u64>,
     data: Option<String>,
     children: Vec<(String, Self)>,
 }
@@ -19,6 +21,8 @@ impl Tree {
     fn dir() -> Self {
         Self {
             data: None,
+            #[cfg(target_arch = "x86_64")]
+            proc_pid: None,
             children: Vec::new(),
         }
     }
@@ -27,6 +31,8 @@ impl Tree {
             name.into(),
             Self {
                 data: Some(data),
+            #[cfg(target_arch = "x86_64")]
+            proc_pid: None,
                 children: Vec::new(),
             },
         ))
@@ -101,6 +107,42 @@ impl Tree {
         }
         tree
     }
+    /// Linux proc readers expect clock ticks at 100 Hz and memory in pages.
+    /// No separate user/system CPU or virtual reservation counts are available.
+    fn task_files(&mut self, p: &ProcInfo, name: &str) {
+        let state = match p.state {
+            yarixos_abi::state::BLOCKED => 'S',
+            yarixos_abi::state::EXITED => 'Z',
+            _ => 'R',
+        };
+        let rss = p.mem_bytes / 4096;
+        let shared = p.shared_bytes / 4096;
+        let ticks = p.cpu_ns / 10_000_000;
+        let start = p.start_ns / 10_000_000;
+        self.file("stat", format!(
+            "{} ({name}) {state} {} 0 0 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 {} 0 {start} {} {rss} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            p.pid, p.parent, p.threads, p.mem_bytes));
+        self.file("statm", format!("{rss} {rss} {shared} 0 0 0 0\n"));
+        self.file("cmdline", format!("{name}\0"));
+    }
+    #[cfg(target_arch = "x86_64")]
+    pub fn linux_dir(pid: u64) -> Self {
+        let mut dir = Self::dir();
+        dir.proc_pid = Some(pid);
+        dir
+    }
+    #[cfg(target_arch = "x86_64")]
+    pub fn list_pid(&mut self, pid: u64) {
+        self.children.push((pid.to_string(), Self::linux_dir(pid)));
+    }
+    #[cfg(target_arch = "x86_64")]
+    pub fn linux_process(&mut self, row: &ProcInfo, uid: u32) {
+        let name = core::str::from_utf8(row.name.split(|b| *b == 0).next().unwrap_or(&[])).unwrap_or("?");
+        self.task_files(row, name);
+        self.file("comm", format!("{name}\n"));
+        self.file("status", format!("Name:\t{name}\nPid:\t{}\nPPid:\t{}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nThreads:\t{}\nVmRSS:\t{} kB\n",
+            row.pid, row.parent, row.threads, row.mem_bytes / 1024));
+    }
     pub fn process(&mut self, p: &ProcInfo, me: bool, policy: &crate::sandbox::Policy, libraries: (bool,usize)) {
         let (provider, count) = libraries;
         let fixed = if provider { "1 fixed + " } else { "" };
@@ -125,12 +167,16 @@ impl Tree {
                     p.cpu_ns
                 ),
             );
+            #[cfg(target_arch = "aarch64")]
+            d.task_files(p, name);
             d.file("comm", format!("{name}\n"));
             self.children.push((entry, d));
         }
     }
 }
 impl Node for Tree {
+    #[cfg(target_arch = "x86_64")]
+    fn proc_pid(&self) -> Option<u64> { self.proc_pid }
     fn kind(&self) -> u32 {
         if self.data.is_some() { KIND_FILE } else { KIND_DIR }
     }

@@ -20,6 +20,7 @@ mod fat;
 #[path = "../../fs/readonly_nodes.rs"]
 mod readonly_nodes;
 pub trait Node: Send + Sync {
+    fn proc_pid(&self) -> Option<u64> { None }
     fn kind(&self) -> u32;
     fn size(&self) -> u64;
     fn lookup(&self, name: &str) -> KResult<Arc<dyn Node>>;

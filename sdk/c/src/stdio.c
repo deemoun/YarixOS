@@ -286,3 +286,11 @@ void perror(const char *s) {
 }
 extern _Noreturn void yarix_exit(int);
 _Noreturn void exit(int code) { fflush(NULL); yarix_exit(code); }
+
+int asprintf(char **out, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int result = vasprintf(out, format, args);
+    va_end(args);
+    return result;
+}

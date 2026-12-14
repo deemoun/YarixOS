@@ -127,3 +127,22 @@ size_t strlcpy(char *dst, const char *src, size_t cap) {
     }
     return len;
 }
+
+size_t strlcat(char *dst, const char *src, size_t cap) {
+    size_t used = strnlen(dst, cap);
+    if (used == cap) return used + strlen(src);
+    return used + strlcpy(dst + used, src, cap - used);
+}
+
+char *strsep(char **next, const char *delimiters) {
+    char *token = *next;
+    if (!token) return NULL;
+    char *end = token + strcspn(token, delimiters);
+    if (*end) {
+        *end = 0;
+        *next = end + 1;
+    } else {
+        *next = NULL;
+    }
+    return token;
+}

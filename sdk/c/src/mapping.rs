@@ -46,6 +46,7 @@ extern "C" fn mmap(
                         let _ = sys::vm_unmap(base, capacity);
                         return Err(errno(e));
                     }
+                    ANON.lock().push((base, base + capacity));
                     return Ok(base as i64);
                 }
                 Err(yarixos_rt::Error::ACCESS) => (),
@@ -67,6 +68,21 @@ extern "C" fn mmap(
             if stat.kind != fs::KIND_FILE {
                 return Err(19);
             }
+            // Full pages of immutable system files use the image as a frozen
+            // source. Other files retain the snapshot path below.
+            if sharing == PRIVATE && length == capacity && file_end <= stat.size {
+                match sys::vm_map(file.raw, offset as usize, length, yarixos_abi::vm::LAZY as u32, 0) {
+                    Ok(base) => {
+                        if prot != 3 && let Err(e) = sys::vm_protect(base, capacity, prot as u32) {
+                            let _ = sys::vm_unmap(base, capacity);
+                            return Err(errno(e));
+                        }
+                        return Ok(base as i64);
+                    }
+                    Err(yarixos_rt::Error::UNSUPPORTED | yarixos_rt::Error::ACCESS) => (),
+                    Err(e) => return Err(errno(e)),
+                }
+            }
             let mut list = REGIONS.lock();
             if sharing == SHARED {
                 if prot & 2 != 0 && !file.writable {
@@ -78,44 +94,51 @@ extern "C" fn mmap(
                         && (entry.file.writable || !file.writable)
                     {
                         let delta = (offset as u64 - entry.start) as usize;
-                        let view = entry.vmo.map(delta, length, access).map_err(errno)?;
+                        let allowed = if entry.read_only_cache { access & !WRITE } else { access };
+                        let view = entry.vmo.map(delta, length, allowed).map_err(errno)?;
                         if prot != 3 {
                             view.protect(prot as u32).map_err(errno)?;
                         }
                         entry.views.push(View { base: view.addr(), size: capacity, writable: file.writable });
                         return Ok(view.leak().0 as i64);
                     }
-                    if entry.start < file_end
-                        && (offset as u64) < entry.start + entry.length as u64
-                    {
-                        return Err(95);
-                    }
                 }
             }
-            let cached = sharing == SHARED && file.writable;
+            let handle = if sharing == SHARED {
+                match sys::shared_file_vmo(file.raw, offset as u64, length) {
+                    Ok(h) => Some(h),
+                    Err(yarixos_rt::Error::UNSUPPORTED) if !file.writable => None,
+                    Err(e) => return Err(errno(e)),
+                }
+            } else { None };
+            let cached = handle.is_some();
+            let read_only_cache = cached && !file.writable;
             let mut baseline = Vec::new();
-            let (object, map) = if cached {
-                baseline.try_reserve_exact(length).map_err(|_| 12)?;
-                baseline.resize(length, 0);
-                let h = sys::shared_file_vmo(file.raw, offset as u64, length).map_err(errno)?;
+            let (object, map) = if let Some(h) = handle {
                 // SAFETY: the kernel returned a fresh, owned handle to the cached file range.
                 let vmo = Vmo::from_handle(unsafe { yarixos_rt::Handle::from_raw(h) });
-                let view = vmo.map(0, length, access).map_err(errno)?;
+                if !read_only_cache {
+                    baseline.try_reserve_exact(length).map_err(|_| 12)?;
+                    baseline.resize(length, 0);
+                }
+                let allowed = if read_only_cache { access & !WRITE } else { access };
+                let view = vmo.map(0, length, allowed).map_err(errno)?;
                 (vmo, view)
             } else { create()? };
-            let bytes = if cached {
-                baseline.as_mut_slice()
-            } else {
-                // SAFETY: private anonymous backing, not published until mmap returns.
-                unsafe { map.as_mut_slice() }
-            };
+            // Reading directly into a private mapping dirties every zero page.
+            // Stage one page at a time so sparse ranges retain demand-zero backing.
+            let mut scratch = [0u8; PAGE_SIZE];
             let mut done = 0;
-            while done < length {
-                let position = (offset as u64).checked_add(done as u64).ok_or(75)?;
-                let count = fs::raw::file_read_at(file.raw, &mut bytes[done..length], position)
+            let available = length.min(stat.size.saturating_sub(offset as u64) as usize);
+            while !read_only_cache && done < available {
+                let end = (done + PAGE_SIZE - done % PAGE_SIZE).min(available);
+                let bytes = if cached { &mut baseline[done..end] } else { &mut scratch[..end-done] };
+                let count = fs::raw::file_read_at(file.raw, bytes, offset as u64 + done as u64)
                     .map_err(errno)?;
-                if count == 0 {
-                    break;
+                if count == 0 { break; }
+                if !cached && bytes[..count].iter().any(|&v| v != 0) {
+                    // SAFETY: this private mapping is unpublished, writable and large enough.
+                    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), map.as_mut_ptr().add(done), count); }
                 }
                 done += count;
             }
@@ -130,6 +153,7 @@ extern "C" fn mmap(
                     start: offset as u64,
                     vmo: object,
                     baseline,
+                    read_only_cache,
                     length,
                 });
                 return Ok(map.leak().0 as i64);
@@ -140,6 +164,9 @@ extern "C" fn mmap(
         };
         if prot != (READ | WRITE) as i32 {
             map.protect(prot as u32).map_err(errno)?;
+        }
+        if anonymous && sharing == PRIVATE {
+            ANON.lock().push((map.addr(), map.addr() + capacity));
         }
         Ok(map.leak().0 as i64)
     })()) as *mut c_void
@@ -163,6 +190,7 @@ extern "C" fn munmap(addr: *mut c_void, length: usize) -> i32 {
                 }
                 s.sync(false)?;
                 sys::vm_unmap(base, rounded).map_err(errno)?;
+                subtract(&mut LOCKED.lock(), base, end);
                 s.views.swap_remove(j);
                 if s.views.is_empty() {
                     list.swap_remove(i);
@@ -171,6 +199,8 @@ extern "C" fn munmap(addr: *mut c_void, length: usize) -> i32 {
             }
         }
         sys::vm_unmap(base, rounded).map_err(errno)?;
+        subtract(&mut ANON.lock(), base, end);
+        subtract(&mut LOCKED.lock(), base, end);
         Ok(0)
     })()) as i32
 }
@@ -245,6 +275,7 @@ struct Shared {
     start: u64,
     vmo: Vmo,
     baseline: Vec<u8>,
+    read_only_cache: bool,
     length: usize,
     views: Vec<View>,
 }
@@ -252,6 +283,7 @@ static REGIONS: Mutex<Vec<Shared>> = Mutex::new(Vec::new());
 
 impl Shared {
     fn sync(&mut self, durable: bool) -> Result<(), i32> {
+        if self.read_only_cache { return Ok(()); }
         let stat = fs::raw::file_stat(self.file.raw).map_err(errno)?;
         let len = self
             .length
@@ -352,6 +384,7 @@ extern "C" fn msync(addr: usize, len: usize, flags: i32) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn mprotect(addr: usize, len: usize, prot: i32) -> i32 {
     finish((|| {
+        if addr % PAGE_SIZE != 0 { return Err(22); }
         if prot & !3 != 0 {
             return Err(13);
         }
@@ -364,7 +397,85 @@ extern "C" fn mprotect(addr: usize, len: usize, prot: i32) -> i32 {
         {
             return Err(13);
         }
-        sys::vm_protect(addr, len, prot as u32).map_err(errno)?;
+        sys::vm_protect(addr, len, prot as u32).map_err(|e|
+            if e == yarixos_rt::Error::NOT_FOUND { 12 } else { errno(e) })?;
+        Ok(0)
+    })()) as i32
+}
+
+type Ranges = Vec<(usize, usize)>;
+static LOCKED: Mutex<Ranges> = Mutex::new(Vec::new());
+static ANON: Mutex<Ranges> = Mutex::new(Vec::new());
+
+pub(super) fn after_fork() {
+    LOCKED.lock().clear();
+}
+
+fn subtract(ranges: &mut Ranges, start: usize, end: usize) {
+    for i in (0..ranges.len()).rev() {
+        let (a, b) = ranges[i];
+        if start >= b || end <= a { continue; }
+        ranges.swap_remove(i);
+        if a < start { ranges.push((a, start)); }
+        if end < b { ranges.push((end, b)); }
+    }
+}
+
+fn bounds(addr: usize, len: usize) -> Result<(usize, usize), i32> {
+    if len == 0 { return Err(22); }
+    let end = addr.checked_add(len).and_then(|v| v.checked_next_multiple_of(PAGE_SIZE)).ok_or(22)?;
+    Ok((addr & !(PAGE_SIZE - 1), end))
+}
+
+fn advise(start: usize, end: usize, op: u32) -> Result<i64, i32> {
+    sys::vm_protect(start, end - start, op).map(|_| 0).map_err(errno)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn madvise(addr: usize, len: usize, advice: i32) -> i32 {
+    use yarixos_abi::vm::*;
+    finish((|| {
+        let (start, end) = bounds(addr, len)?;
+        if start != addr { return Err(22); }
+        match advice {
+            0..=2 => advise(start, end, CHECK_RANGE),
+            3 => advise(start, end, POPULATE),
+            4 => {
+                let anon = ANON.lock();
+                if !anon.iter().any(|&(a,b)| a <= start && end <= b) { return Err(95); }
+                let locked = LOCKED.lock();
+                if locked.iter().any(|&(a,b)| a < end && b > start) { return Err(22); }
+                advise(start, end, DISCARD_PRIVATE)
+            }
+            _ => Err(22),
+        }
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mlock(addr: usize, len: usize) -> i32 {
+    finish((|| {
+        let (mut start, mut end) = bounds(addr, len)?;
+        let mut ranges = LOCKED.lock();
+        advise(start, end, yarixos_abi::vm::POPULATE)?;
+        ranges.retain(|&(a,b)| {
+            if b < start || end < a { return true; }
+            start = start.min(a);
+            end = end.max(b);
+            false
+        });
+        ranges.push((start, end));
+        Ok(0)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn munlock(addr: usize, len: usize) -> i32 {
+    finish((|| {
+        let (start, end) = bounds(addr, len)?;
+        let mut ranges = LOCKED.lock();
+        advise(start, end, yarixos_abi::vm::CHECK_RANGE)?;
+        subtract(&mut ranges, start, end);
         Ok(0)
     })()) as i32
 }

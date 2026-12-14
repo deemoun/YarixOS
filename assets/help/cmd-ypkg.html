@@ -1,9 +1,11 @@
 <!doctype html><meta charset="utf-8"><title>ypkg</title>
 <h1>ypkg — Install and launch applications with sandbox permissions</h1>
+<p>Use <code>ypkg libs NAME</code> to list libraries available to a package. Use <code>ypkg why NAME</code> to list installed packages that depend on it directly or indirectly.</p>
 <h2>Syntax</h2><pre>ypkg search [TEXT]
 ypkg list
 ypkg info NAME
 ypkg libs NAME
+ypkg why NAME
 ypkg install NAME|PATH|HTTPS_URL
 ypkg update [DIRECTORY|HTTPS_BASE]
 ypkg upgrade [NAME]

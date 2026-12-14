@@ -740,7 +740,7 @@ fn main() -> i32 {
     if args.is_empty() && !bash {
         grants.extend(yarixos_rt::initctl::take_startup());
     }
-    let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), grants) {
+    let sess = match Session::interactive(cmd, win_size(&term, px), grants) {
         Ok(s) => s,
         Err(e) => {
             println!("terminal: cannot start {}: {}", path, e);

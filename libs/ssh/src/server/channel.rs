@@ -53,6 +53,10 @@ pub enum Signal {
     Kill,
     Hup,
     Quit,
+    Tstp,
+    Cont,
+    Usr1,
+    Usr2,
 }
 
 #[derive(Debug)]
@@ -370,6 +374,10 @@ impl<R: CryptoRng> Server<R> {
                     b"KILL" => Some(Signal::Kill),
                     b"HUP" => Some(Signal::Hup),
                     b"QUIT" => Some(Signal::Quit),
+                    b"TSTP" => Some(Signal::Tstp),
+                    b"CONT" => Some(Signal::Cont),
+                    b"USR1" => Some(Signal::Usr1),
+                    b"USR2" => Some(Signal::Usr2),
                     _ => None,
                 };
                 let ev = sig.filter(|_| c.started).map(|signal| Ev::Signal {

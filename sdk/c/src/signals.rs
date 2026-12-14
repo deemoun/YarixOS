@@ -32,7 +32,7 @@ use super::finish;
 use alloc::collections::BTreeMap;
 use yarixos_rt::sync::Mutex;
 
-const MASK: u32 = (1 << 1) | (1 << 2) | (1 << 10) | (1 << 12) | (1 << 15) | (1 << 18) | (1 << 13) | (1 << 17) | (1 << 20) | (1 << 28);
+const MASK: u32 = (1 << 3) | (1 << 14) | (1 << 21) | (1 << 22) | (1 << 1) | (1 << 2) | (1 << 10) | (1 << 12) | (1 << 15) | (1 << 18) | (1 << 13) | (1 << 17) | (1 << 20) | (1 << 28);
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct Action {
@@ -102,7 +102,7 @@ extern "C" fn sigpending(out: Option<&mut u32>) -> i32 {
 
 #[unsafe(no_mangle)]
 extern "C" fn sigaction(sig: i32, new: Option<&Action>, old: Option<&mut Action>) -> i32 {
-    if !matches!(sig, 1 | 2 | 10 | 12 | 13 | 15 | 17 | 18 | 20 | 28)
+    if !matches!(sig, 1 | 2 | 3 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 20 | 21 | 22 | 28)
         || new.is_some_and(|a| a.handler == usize::MAX || a.flags & !7 != 0)
     {
         return finish(Err(22)) as i32;
@@ -143,7 +143,7 @@ pub(super) fn deliver(sig: i32) {
         if flags & 2 != 0 { actions[sig as usize] = DEFAULT; }
     }
     drop(actions);
-    if sig == 20 && handler == 0 {
+    if matches!(sig, 20..=22) && handler == 0 {
         let _ = super::paths::kill(super::paths::getpid(), 19);
         update(2, saved);
         return;

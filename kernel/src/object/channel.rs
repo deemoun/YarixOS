@@ -217,7 +217,7 @@ struct Pair {
 }
 
 /// One endpoint of a channel.
-pub enum Local { New(Arc<Channel>), Bound(Vec<u8>), Connected(u64) }
+pub enum Local { Pty(Option<Arc<Channel>>, bool), New(Arc<Channel>), Bound(Vec<u8>), Connected(u64) }
 pub struct Channel {
     pub local: SpinLock<Option<Local>>,
     koid: u64,

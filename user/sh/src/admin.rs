@@ -109,7 +109,7 @@ impl Shell {
                     );
                 }
             }
-            "top" | "htop" => {
+            "top" | "ytop" => {
                 let frames = match args {
                     [] => 1,
                     ["-n", v] => v.parse::<usize>().unwrap_or(0),
@@ -143,7 +143,7 @@ impl Shell {
                     );
                     for p in &rows {
                         let pct = percent(p);
-                        let bar = if cmd == "htop" {
+                        let bar = if cmd == "ytop" {
                             format!(" [{}]", "#".repeat((pct / 5).min(20) as usize))
                         } else {
                             String::new()

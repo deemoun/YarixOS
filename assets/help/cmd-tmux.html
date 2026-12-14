@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>tmux — Terminal multiplexer</title>
+<h1>tmux — Terminal multiplexer</h1>
+<h2>Syntax</h2><pre>tmux [options] [command]</pre>
+<p>Start a detached Bash session through LinuxRun. Interactive reattachment is experimental.</p>
+<h2>Try it</h2><pre>tmux new-session -d -s demo
+tmux ls
+tmux send-keys -t demo "echo hello" Enter
+tmux capture-pane -t demo -p
+tmux kill-server</pre>
+<p>See <a href="cmd-bash.html">bash</a>.</p>

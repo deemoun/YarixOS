@@ -514,39 +514,57 @@ fn thread_exit(code: i64, addr: u64, len: u64) -> SysResult {
 
 // ---- memory -----------------------------------------------------------------------------
 
-/// Weak exact-range cache. Validate the open handle on every lookup, even a hit.
-/// Disk I/O happens before publication, outside all spin locks.
+/// Validate the descriptor before cache lookup. Do I/O outside the lock.
 fn shared_file(length: u64, h: u32, offset: u64) -> SysResult {
-    static CACHE: crate::sync::SpinLock<Vec<([u64; 4], alloc::sync::Weak<Vmo>)>> =
-        crate::sync::SpinLock::new(Vec::new());
+    use crate::object::vmo::{FilePage, FILE_PAGES as CACHE};
+    use alloc::sync::Weak;
     let p = proc::current();
-    let file = p.get::<File>(h, rights::READ | rights::WRITE)?;
+    let entry = p.handle(h)?;
+    entry.require(rights::READ)?;
+    let file = downcast_ref::<File>(&entry.obj).ok_or(Error::WRONG_TYPE)?;
+    let allowed = if entry.rights & rights::WRITE != 0 {
+        VMO_RIGHTS
+    } else {
+        VMO_RIGHTS & !rights::WRITE
+    };
+    if allowed & rights::WRITE == 0 && file.node().zero_copy() {
+        return Err(Error::UNSUPPORTED);
+    }
     let st = file.stat()?;
     if st.kind != yarixos_abi::fs::KIND_FILE || !offset.is_multiple_of(4096) ||
         offset.checked_add(length).is_none() { return Err(Error::INVALID); }
-    let key = [st.fs_id as u64, st.ino, offset, length];
-    let cached = CACHE.lock().iter().find(|v| v.0 == key).and_then(|v| v.1.upgrade());
-    if let Some(v) = cached { return add(&p, v, VMO_RIGHTS); }
-    let mut v = Vmo::new_anon(length as usize)?;
-    let mut buf = alloc::vec![0;4096];
-    let mut pos = 0;
-    while pos < length {
-        let n = file.node().read_at(offset + pos, &mut buf[..(length-pos).min(4096) as usize])?;
-        if n == 0 { break; }
-        if buf[..n].iter().any(|b| *b != 0) { v.write(pos as usize, &buf[..n])?; }
-        pos += n as u64;
+    if length == 0 || length > yarixos_abi::limits::VMO_MAX as u64 { return Err(Error::INVALID); }
+    {
+        let mut cache = CACHE.lock();
+        if cache.len() >= 256 { cache.retain(|_, p| p.strong_count() != 0); }
     }
-    let mut cache = CACHE.lock();
-    cache.retain(|entry| entry.1.strong_count() != 0);
-    if let Some(existing) = cache.iter().find(|e| e.0 == key).and_then(|e| e.1.upgrade()) {
-        drop(cache);
-        v = existing;
-    } else {
-        if cache.len() >= 256 { return Err(Error::LIMIT); }
-        cache.push((key, Arc::downgrade(&v)));
-        drop(cache);
+    let mut pages = Vec::new();
+    pages.try_reserve_exact(length.div_ceil(4096) as usize).map_err(|_| Error::NO_MEMORY)?;
+    let mut buf = alloc::vec![0; 4096];
+    for pos in (offset..offset + length).step_by(4096) {
+        let key = [st.fs_id as u64, st.ino, pos];
+        if let Some(page) = CACHE.lock().get(&key).and_then(Weak::upgrade) {
+            pages.push(page);
+            continue;
+        }
+        let mut done = 0;
+        while done < buf.len() {
+            let n = file.node().read_at(pos + done as u64, &mut buf[done..])?;
+            if n == 0 { break; }
+            done += n;
+        }
+        let fresh = FilePage::from_bytes(key, &buf[..done])?;
+        let mut cache = CACHE.lock();
+        if let Some(page) = cache.get(&key).and_then(Weak::upgrade) {
+            pages.push(page);
+        } else {
+            if cache.len() >= 65536 { return Err(Error::LIMIT); }
+            cache.insert(key, Arc::downgrade(&fresh));
+            pages.push(fresh);
+        }
     }
-    add(&p, v, VMO_RIGHTS)
+    let v = Vmo::file_pages(pages);
+    add(&p, v, allowed)
 }
 
 fn vmo_create(size: u64, flags: u64, src: u64) -> SysResult {
@@ -581,6 +599,17 @@ fn vmo_create(size: u64, flags: u64, src: u64) -> SysResult {
 }
 
 fn vm_map(h: u32, offset: u64, len: u64, flags: u64, addr: u64) -> SysResult {
+    if flags == prot::LAZY && h != 0 {
+        let p = proc::current();
+        let file = p.get::<File>(h, rights::READ)?;
+        if addr != 0 || !file.node().zero_copy() || !len.is_multiple_of(4096)
+            || offset.checked_add(len).is_none_or(|end| end > file.node().size()) {
+            return Err(Error::UNSUPPORTED);
+        }
+        p.sandbox.check(sys::VMO_CREATE, len).map_err(Error)?;
+        return p.vm.map_image_private(file.node().vmo()?, offset as usize, len as usize)
+            .map(|v| v as u64);
+    }
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
     if flags & !(prot::READ | prot::WRITE | prot::EXEC | prot::FIXED | prot::SHARED) != 0 {
         return Err(Error::INVALID);
@@ -610,6 +639,10 @@ fn vm_unmap(addr: u64, len: u64) -> SysResult {
 
 fn vm_protect(addr: u64, len: u64, flags: u64) -> SysResult {
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
+    if matches!(flags, prot::CHECK_RANGE | prot::POPULATE | prot::DISCARD_PRIVATE) {
+        proc::current().vm.advise(usize_arg(addr), usize_arg(len), flags)?;
+        return Ok(0);
+    }
     proc::current()
         .vm
         .protect(usize_arg(addr), usize_arg(len), flags)?;

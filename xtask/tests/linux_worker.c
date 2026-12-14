@@ -1,4 +1,6 @@
 /* Link directly to the guest glibc. No host Linux sysroot is required. */
+extern int open(const char *, int, ...);
+extern int close(int);
 extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 extern int pthread_join(unsigned long, void **);
 extern long write(int, const void *, unsigned long);
@@ -16,8 +18,6 @@ extern void _exit(int);
 
 // Two private aliases initially read the same immutable system-image page.
 // The first write after a protection change must remain local to one alias.
-extern int open(const char *, int, ...);
-extern int close(int);
 extern void *mmap(void *, unsigned long, int, int, int, long);
 extern int mprotect(void *, unsigned long, int);
 extern int munmap(void *, unsigned long);
@@ -57,7 +57,33 @@ extern int kill(int, int);
 extern int getpid(void);
 extern int getppid(void);
 extern int execve(const char *, char *const *, char *const *);
+extern int posix_openpt(int);
+extern int unlockpt(int);
+extern int ptsname_r(int, char *, unsigned long);
+extern int setsid(void);
+extern long read(int, void *, unsigned long);
+extern int ioctl(int, unsigned long, ...);
+static void terminal_checks(void) {
+    int master = posix_openpt(2 | 256);
+    char path[64], byte;
+    if (master < 0 || ptsname_r(master, path, sizeof path)) _exit(30);
+    if (open(path, 2) >= 0 || unlockpt(master)) _exit(31);
+    int pid = syscall(CLONE, 17, 0, 0, 0, 0), status;
+    if (!pid) {
+        close(master);
+        if (setsid() != getpid()) _exit(32);
+        int slave = open(path, 2);
+        if (slave < 0 || ioctl(slave, 0x540e, 0)) _exit(33);
+        if (write(slave, "p", 1) != 1) _exit(34);
+        _exit(0);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid) _exit(35);
+    if (status) _exit(status >> 8 ? status >> 8 : 36);
+    if (read(master, &byte, 1) != 1 || byte != 'p') _exit(37);
+    close(master);
+}
 static void process_checks(void) {
+    terminal_checks();
     unsigned long ignored[4] = {1, 0, 0, 0};
     if (syscall(ACTION, 9, ignored, 0, 8) != -1 ||
         syscall(ACTION, 19, ignored, 0, 8) != -1 ||

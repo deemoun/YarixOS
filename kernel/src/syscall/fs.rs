@@ -52,6 +52,16 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                     let group = linux.foreground.lock().load(Acquire);
                     Ok(group)
                 }
+                PTY_PUBLISH | PTY_OPEN | PTY_UNLOCK => {
+                    use crate::object::channel::Channel;
+                    let access = rights::BASIC | rights::READ | rights::WRITE;
+                    if a[0] == PTY_OPEN {
+                        return p.add_handle(pts::open(a[1])?, access).map(u64::from);
+                    }
+                    let master = p.get::<Channel>(a[1] as u32, access)?;
+                    if a[0] == PTY_UNLOCK { return pts::lock(&master, false); }
+                    pts::publish(&master, &p.get::<Channel>(a[2] as u32, access)?)
+                }
                 TTY_SIZE..=TTY_SESSION => {
                     let ch = p.get::<crate::object::channel::Channel>(a[1] as u32, 0)?;
                     let sid = p.sid.load(Relaxed);
@@ -128,6 +138,14 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                 }
                 MASK if a[1] == KEEP => Ok(p.mask.load(Acquire) as u64),
                 MASK if a[1] <= 0o777 => Ok(p.mask.swap(a[1] as u32, AcqRel) as u64),
+                FCHOWN => {
+                    let f = file(a[1], 0)?;
+                    if f.filesystem().is_some_and(|fs| fs.read_only()) { return Err(Error::READ_ONLY); }
+                    let (uid, gid) = (a[2] as u32, (a[2] >> 32) as u32);
+                    f.node().chown((uid != u32::MAX).then_some(uid), (gid != u32::MAX).then_some(gid))?;
+                    fs::activity::note("Chown", &f.opened_path, None, None);
+                    Ok(0)
+                }
                 CHOWN => {
                     let name = path(a[1], a[2])?;
                     let node = fs::OpenNode::new(&name)?;
@@ -135,6 +153,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                         (a[3] != KEEP).then_some(a[3] as u32),
                         (a[4] != KEEP).then_some(a[4] as u32),
                     )?;
+                    fs::activity::note("Chown", &name, None, None);
                     Ok(0)
                 }
                 GET | REPLACE | SWITCH => {
@@ -228,14 +247,16 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             let f = file(a[0], 0)?;
             if f.filesystem().is_some_and(|fs| fs.read_only()) { return Err(Error::READ_ONLY); }
             f.node().chmod(a[1] as u16)?;
+            fs::activity::note("Chmod", &f.opened_path, None, None);
             Ok(0)
         }
         sys::FILE_LOCK => {
             if !matches!(a[1], 1 | 2 | 5 | 6 | 8 | 12) { return Err(Error::INVALID); }
-            match super::linux::flock(file(a[0], 0)?, a[1] | 4) {
-                Err(Error::SHOULD_WAIT) if a[1] & 4 == 0 => Err(Error::UNSUPPORTED),
-                result => result,
-            }
+            let f = file(a[0], 0)?;
+            super::linux::flock(f.clone(), a[1])?;
+            let op = match a[1] & !4 { 8 => "Unlock", 2 => "Lock EX", _ => "Lock SH" };
+            fs::activity::note(op, &f.opened_path, None, None);
+            Ok(0)
         }
         sys::FILE_STAT => {
             let f = file(a[0], 0)?;
@@ -350,6 +371,7 @@ fn write_at(h: u64, buf: u64, len: u64, off: u64) -> SysResult {
             Err(_) if done > 0 => break, // report the bytes written
             Err(e) => return Err(e),
         };
+        f.update_views(off + done as u64, &tmp[..w]);
         done += w;
         if w < n {
             break;
@@ -406,4 +428,57 @@ fn secret_write(res: u64, name: u64, len: u64, buf: u64, n: u64) -> SysResult {
     secrets::write(&*vol, &name, data.as_slice())?;
     secrets::note("replaced", &name, proc::current().pid());
     Ok(0)
+}
+
+/// Shared by the native SDK and LinuxRun. Only the master can unlock its slave.
+pub(super) mod pts {
+    use alloc::sync::{Arc, Weak};
+    use crate::object::{channel::{Channel, Local}, Error, KResult};
+    struct Entry {
+        number: u64, uid: u32, unlocked: bool,
+        master: Weak<Channel>, slave: Weak<Channel>,
+    }
+    static PTYS: crate::sync::SpinLock<alloc::vec::Vec<Entry>> =
+        crate::sync::SpinLock::new(alloc::vec::Vec::new());
+
+    pub fn open(number: u64) -> KResult<Arc<Channel>> {
+        let uid = crate::proc::caller_uid();
+        let entries = PTYS.lock();
+        let entry = entries.iter().find(|e| e.number == number).ok_or(Error::NOT_FOUND)?;
+        let master = entry.master.upgrade().ok_or(Error::NOT_FOUND)?;
+        if !entry.unlocked || (uid != 0 && uid != entry.uid) { return Err(Error::ACCESS); }
+        let slave = entry.slave.upgrade().ok_or(Error::NOT_FOUND)?;
+        drop(entries);
+        if let Some(Local::Pty(initial, _)) = master.local.lock().as_mut() { initial.take(); }
+        Ok(slave)
+    }
+    pub fn lock(master: &Arc<Channel>, locked: bool) -> KResult<u64> {
+        let weak = Arc::downgrade(master);
+        let mut entries = PTYS.lock();
+        let entry = entries.iter_mut().find(|e| e.master.ptr_eq(&weak)).ok_or(Error::NOT_FOUND)?;
+        entry.unlocked = !locked;
+        Ok(0)
+    }
+    pub fn number(master: &Arc<Channel>) -> KResult<u64> {
+        let weak = Arc::downgrade(master);
+        PTYS.lock().iter().find(|e| e.master.ptr_eq(&weak)).map(|e| e.number).ok_or(Error::WRONG_TYPE)
+    }
+    pub fn publish(master: &Arc<Channel>, slave: &Arc<Channel>) -> KResult<u64> {
+        if Arc::ptr_eq(master, slave) || !master.same_pair(slave) || master.tty().is_none() {
+            return Err(Error::INVALID);
+        }
+        let uid = crate::proc::caller_uid();
+        let weak = Arc::downgrade(master);
+        let mut entries = PTYS.lock();
+        entries.retain(|e| e.master.strong_count() != 0 && e.slave.strong_count() != 0);
+        if entries.len() >= 128 || entries.iter().any(|e| e.master.ptr_eq(&weak) || e.slave.ptr_eq(&weak)) {
+            return Err(Error::BUSY);
+        }
+        static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+        let number = u64::from(NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed));
+        // Transfer the initial slave reference on the first successful lookup.
+        *master.local.lock() = Some(Local::Pty(Some(slave.clone()), false));
+        entries.push(Entry { number, uid, unlocked: false, master: weak, slave: Arc::downgrade(slave) });
+        Ok(number)
+    }
 }

@@ -34,6 +34,7 @@ pub struct Thread {
     process: alloc::rc::Rc<UnsafeCell<ProcessState>>,
     waiting: core::cell::RefCell<Vec<yarixos_abi::WaitItem>>,
     deadline: core::cell::Cell<u64>,
+    lock_wait: core::cell::Cell<Option<(u64, bool)>>,
     futex: core::cell::Cell<Option<usize>>,
     terminated: alloc::rc::Rc<core::cell::Cell<bool>>,
     fsbase: core::cell::Cell<u64>,
@@ -87,6 +88,8 @@ struct Frame {
 mod local_names;
 struct Scheduler {
     scrub: Option<yarix_fs::Scrub>,
+    ptys: Vec<channel::Published>,
+    activity: Option<userspace::Activity>,
     file_locks: Vec<(u64, alloc::rc::Weak<crate::disk::OpenFile>, bool)>,
     local_names: local_names::Registry<channel::Endpoint>,
     services: Option<channel::Endpoint>,
@@ -101,8 +104,8 @@ struct Scheduler {
     retired: Option<Arc<Thread>>,
     image: usize,
     parked: Vec<Arc<Thread>>,
-    file_pages: Vec<([u64; 4], alloc::rc::Weak<Vec<memory::FramePage>>)>,
-    libraries: Vec<([u8;32],alloc::rc::Weak<Vec<memory::FramePage>>)>,
+    file_pages: alloc::collections::BTreeMap<[u64; 3], alloc::rc::Weak<memory::FramePage>>,
+    libraries: Vec<([u8;32],alloc::rc::Weak<userspace::Frames>)>,
     next_pid: usize,
     idle_ticks: u64,
     ticks: u64,
@@ -272,6 +275,7 @@ fn make_thread(id:usize,args:&[u8], handles:Vec<Object>,root:alloc::rc::Rc<Root>
         process: alloc::rc::Rc::new(UnsafeCell::new(ProcessState::new(handles))),
         waiting: Default::default(),
         deadline: core::cell::Cell::new(u64::MAX),
+        lock_wait: Default::default(),
         futex: Default::default(),
         terminated: Default::default(),
         fsbase: Default::default(),
@@ -329,6 +333,8 @@ pub fn boot(image: usize) -> ! {
             services: None,
             compositor: None,
             audio: None,
+            ptys: Vec::new(),
+            activity: None,
             file_locks: Vec::new(),
             local_names: local_names::Registry::new(),
             updater: None,
@@ -340,7 +346,7 @@ pub fn boot(image: usize) -> ! {
             retired: None,
             image,
             parked: Vec::new(),
-            file_pages: Vec::new(),
+            file_pages: Default::default(),
             libraries: Vec::new(),
             next_pid: 7,
             scrub: None,
@@ -436,7 +442,14 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     crate::xhci::changes();
     crate::battery::update(s.ticks);
     crate::ethernet::process(s.ticks);
-    drop(s.retired.take());
+    if let Some(retired) = s.retired.take() {
+        drop(retired);
+        // Under pressure release weak metadata left by processes that exited
+        // without closing their file mappings. Frames already drop at last use.
+        if !s.file_pages.is_empty() && memory::available() < 2048 {
+            s.file_pages.retain(|_, page| page.strong_count() != 0);
+        }
+    }
     let mut exited = false;
     let mut parked = false;
     // SAFETY: the boot CPU exclusively owns the running process during a trap.
@@ -762,7 +775,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
         }
         if handles.len() == 2 { crate::screen::console_fallback(); }
-        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::OPEN_PROCESS | yarixos_abi::rights::NET_ADMIN | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::DISK_READ));
+        handles.push(Object::Resource(yarixos_abi::rights::BASIC | yarixos_abi::rights::MANAGE | yarixos_abi::rights::OPEN_PROCESS | yarixos_abi::rights::NET_ADMIN | yarixos_abi::rights::POWER | yarixos_abi::rights::DISK_RESIZE | yarixos_abi::rights::MEDIA_EJECT | yarixos_abi::rights::FILE_INSPECT | yarixos_abi::rights::DISK_READ));
         s.queue.insert(thread(
             s.image,
             6,

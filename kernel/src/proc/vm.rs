@@ -450,12 +450,12 @@ impl Vm {
 
     /// Shared aliases use the same word even at different virtual addresses.
     pub(crate) fn futex_key(&self, pid: u64, addr: usize) -> (u64, usize) {
-        use crate::object::KernelObject;
         let regions = self.inner.lock();
         if let Some((start, r)) = regions.find(addr)
             && r.max_prot & prot::SHARED != 0 && r.prot & prot::READ != 0
         {
-            return (r.vmo.koid() | (1 << 63), r.offset + (addr - start));
+            let (id, offset) = r.vmo.shared_key(r.offset + (addr - start));
+            return (id | (1 << 63), offset);
         }
         (pid, addr)
     }
@@ -483,6 +483,19 @@ impl Vm {
         fixed: Option<usize>,
         stack: bool,
     ) -> KResult<usize> {
+        self.map_with_source(vmo, offset, len, p, max_prot, fixed, stack, None)
+    }
+
+    pub(crate) fn map_image_private(&self, source: Arc<Vmo>, offset: usize, len: usize) -> KResult<usize> {
+        let size = offset.checked_add(len).ok_or(Error::INVALID)?;
+        if size > source.size() { return Err(Error::OUT_OF_RANGE); }
+        let access = prot::READ | prot::WRITE;
+        self.map_with_source(Vmo::new_anon(size)?, offset, len, access, access, None, false, Some(source))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn map_with_source(&self, vmo: Arc<Vmo>, offset: usize, len: usize, p: u32,
+        max_prot: u32, fixed: Option<usize>, stack: bool, source: Option<Arc<Vmo>>) -> KResult<usize> {
         check_prot(p)?;
         if p & !max_prot != 0 {
             return Err(Error::ACCESS);
@@ -518,6 +531,7 @@ impl Vm {
             None => g.pick(len)?,
         };
         let mut r = Region::new(vmo, len, offset, p, max_prot, stack);
+        r.frozen = source.map(|v| Arc::new(alloc::vec![v]));
         if r.vmo.is_physical() {
             let (n, res) = g.map_pages_now(start, &r);
             if let Err(e) = res {
@@ -639,6 +653,45 @@ impl Vm {
         Ok(())
     }
 
+    /// VMOs are nonpageable. Populate without changing the user's protections.
+    pub fn advise(&self, addr: usize, len: usize, op: u32) -> KResult<()> {
+        let end = addr.checked_add(len).ok_or(Error::INVALID)?;
+        if len == 0 || !addr.is_multiple_of(PAGE_SIZE) || !end.is_multiple_of(PAGE_SIZE) {
+            return Err(Error::INVALID);
+        }
+        let mut g = self.inner.lock();
+        let mut at = addr;
+        while at < end {
+            let (s, r) = g.find(at).ok_or(Error::NO_MEMORY)?;
+            if op == prot::DISCARD_PRIVATE && (r.stack || r.max_prot != prot::READ | prot::WRITE
+                || r.vmo.is_physical() || s < MMAP_BASE) { return Err(Error::ACCESS); }
+            at = s + r.len;
+        }
+        if op == prot::CHECK_RANGE { return Ok(()); }
+        if op == prot::POPULATE {
+            drop(g);
+            for va in (addr..end).step_by(PAGE_SIZE) {
+                let g = self.inner.lock();
+                let (s, r) = g.find(va).ok_or(Error::NO_MEMORY)?;
+                let idx = (va - s + r.offset) / PAGE_SIZE;
+                if !r.frozen.as_ref().is_some_and(|versions| versions.iter()
+                    .any(|v| v.page_if_committed(idx).is_some())) {
+                    r.vmo.page(idx)?;
+                }
+            }
+            return Ok(());
+        }
+        if g.regions.len() + 2 > limits::MAPPINGS_PER_PROCESS { return Err(Error::LIMIT); }
+        let fresh = Vmo::new_anon(len)?;
+        g.split_at(addr);
+        g.split_at(end);
+        g.unmap_pages(addr, end);
+        for (&start, r) in g.regions.range_mut(addr..end) {
+            *r = Region::new(fresh.clone(), r.len, start - addr, r.prot, r.max_prot, false);
+        }
+        Ok(())
+    }
+
     /// Resolves a fault at `addr` by mapping the backing VMO page, if the access is allowed.
     pub fn fault(&self, addr: usize, write: bool, exec: bool) -> Result<(), FaultKind> {
         let mut g = self.inner.lock();
@@ -670,13 +723,17 @@ impl Vm {
                 flags = page_flags(p & !prot::WRITE, &vmo);
                 pa
             }
-            Some((src, _)) => {
-                let mut buf = alloc::vec![0; PAGE_SIZE];
-                src.read(idx * PAGE_SIZE, &mut buf).map_err(|_| FaultKind::OutOfMemory)?;
-                vmo.write(idx * PAGE_SIZE, &buf).map_err(|_| FaultKind::OutOfMemory)?;
+            Some((_source, pa)) => {
+                let dst = vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?;
+                // SAFETY: the locked VM retains the frozen source and a distinct,
+                // newly committed private destination. Both span one direct-mapped page.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(pa.to_virt().as_usize() as *const u8,
+                        dst.to_virt().as_usize() as *mut u8, PAGE_SIZE);
+                }
                 let removed = g.unmap_pages(page_va, page_va + PAGE_SIZE);
                 g.regions.get_mut(&start).unwrap().resident -= removed;
-                vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?
+                dst
             }
             None => vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?,
         };

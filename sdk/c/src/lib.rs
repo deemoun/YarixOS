@@ -350,9 +350,12 @@ extern "C" fn lseek(fd: i32, off: i64, whence: i32) -> i64 {
             0 => fs::SEEK_SET,
             1 => fs::SEEK_CUR,
             2 => fs::SEEK_END,
+            3 => fs::SEEK_DATA,
+            4 => fs::SEEK_HOLE,
             _ => return Err(22),
         };
-        let pos = sys::file_seek(d.stream.lock().handle().raw(), off, whence).map_err(errno)?;
+        let pos = sys::file_seek(d.stream.lock().handle().raw(), off, whence)
+            .map_err(|e| if whence >= fs::SEEK_DATA && e == Error::NOT_FOUND { 6 } else { errno(e) })?;
         i64::try_from(pos).map_err(|_| 75)
     })())
 }

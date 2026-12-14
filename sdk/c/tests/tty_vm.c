@@ -51,6 +51,20 @@ int main(int argc, char **argv) {
     printf("anon KiB untouched %ld dirty %ld\n", before - untouched, untouched - free_kib());
     CHECK(!munmap((void *)zero, size));
 
+    int image = open("/bin/ypkg", O_RDONLY);
+    CHECK(image >= 0);
+    enum { span = 512 * 1024 };
+    before = free_kib();
+    volatile unsigned char *view = mmap(NULL, span, 3, MAP_PRIVATE, image, 0);
+    CHECK(view != MAP_FAILED);
+    untouched = free_kib();
+    CHECK(view[0] == 127);
+    for (int i = 0; i < span; i += 4096) view[i] ^= 1;
+    printf("image KiB untouched %ld dirty %ld\n", before - untouched, untouched - free_kib());
+    unsigned char magic;
+    CHECK(pread(image, &magic, 1, 0) == 1 && magic == 127 && view[0] == 126);
+    CHECK(!munmap((void *)view, span) && !close(image));
+
     int fd = open("/data/map-test", O_CREAT | O_RDWR | O_TRUNC, 0600);
     CHECK(fd >= 0 && !ftruncate(fd, 4096));
     char *file = mmap(NULL, 4096, 3, MAP_SHARED, fd, 0);

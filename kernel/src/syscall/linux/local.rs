@@ -43,6 +43,11 @@ pub(in crate::syscall) fn native_connect(name: &[u8], pid: u64) -> KResult<Arc<C
     Ok(client)
 }
 
+pub(super) fn is_socket(path: &str) -> bool {
+    path.starts_with("/data/") && NAMES.lock().get(&names::path_key(path, proc::caller_uid()),
+        |e| !e.peer_closed()).is_ok()
+}
+
 pub(super) fn call(n: u64, a: [u64; 6]) -> Result<u64, i64> {
     let p = proc::current();
     let state = p.linux.as_ref().ok_or(-22)?;
@@ -68,7 +73,7 @@ pub(super) fn call(n: u64, a: [u64; 6]) -> Result<u64, i64> {
         }
         let mut b = vec![0; len as usize];
         copy_from_user(&mut b, ptr as usize).map_err(convert)?;
-        Ok(names::abstract_name(&b)?.to_vec())
+        names::socket_name(&b, proc::caller_uid())
     };
     match n {
         198 => {
@@ -84,6 +89,16 @@ pub(super) fn call(n: u64, a: [u64; 6]) -> Result<u64, i64> {
         }
         200 | 203 => {
             let name = addr(a[1], a[2])?;
+            if let Some(path) = names::socket_path(&name) {
+                p.sandbox.linux_open(path, 2).map_err(|_| -13)?;
+                if n == 200 {
+                    use yarixos_abi::fs as vf;
+                    let channel = get(a[0])?;
+                    if !matches!(*channel.local.lock(), Some(Local::New(_))) { return Err(-22); }
+                    fs::ops::open_mode(path, vf::CREATE | vf::WRITE | vf::EXCL, 0o600)
+                        .map_err(|e| if e == Error::ALREADY_EXISTS { -98 } else { convert(e) })?;
+                } else if fs::ops::stat(path).is_err() { return Err(-2); }
+            }
             let c = get(a[0])?;
             let mut local = c.local.lock();
             let Some(Local::New(peer)) = local.as_ref() else {

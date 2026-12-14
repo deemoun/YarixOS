@@ -41,6 +41,15 @@ int main(void) {
     CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
     CHECK(!kill(child, SIGCONT));
     CHECK(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 46);
+    sigset_t all;
+    CHECK(sigfillset(&all) == 0);
+    int extra[] = {SIGQUIT, SIGALRM, SIGTTIN, SIGTTOU};
+    for (unsigned i = 0; i < sizeof extra / sizeof extra[0]; ++i) {
+        int sig = extra[i];
+        CHECK(sigismember(&all, sig) == 1);
+        CHECK(signal(sig, handler) != SIG_ERR);
+        CHECK(!raise(sig) && received == sig);
+    }
     puts("async_signal PASS");
     return 0;
 }

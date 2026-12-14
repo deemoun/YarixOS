@@ -35,6 +35,13 @@ pub fn snapshot(path: &str) -> Option<crate::linux_timezone::SnapshotFile> {
     use crate::linux_timezone::SnapshotFile;
     use alloc::string::String;
     use core::fmt::Write;
+    #[cfg(target_arch = "x86_64")]
+    if path == "/proc/meminfo" {
+        let total = crate::bootinfo::get().ram.as_slice().iter().map(|(lo, hi)| (hi - lo) as u64).sum::<u64>() / 1024;
+        let free = crate::memory::memory_info().free_ram / 1024;
+        let text = alloc::format!("MemTotal: {total} kB\nMemFree: {free} kB\nMemAvailable: {free} kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
+        return Some(SnapshotFile::new(text.into_bytes(), 1));
+    }
     // Avoid external DNS queries for the guest's own host name.
     if path == "/etc/hosts" {
         return Some(SnapshotFile::new(

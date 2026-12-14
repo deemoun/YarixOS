@@ -23,7 +23,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> ResultL<i64> {
         }
         let mut bytes = vec![0; c];
         root.copy_in(b, &mut bytes).map_err(errno)?;
-        Ok(super::super::super::local_names::abstract_name(&bytes)?.to_vec())
+        super::super::super::local_names::socket_name(&bytes, p.uid)
     };
     match f.rax {
         41 => {
@@ -50,11 +50,22 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> ResultL<i64> {
                 return Err(-22);
             };
             if f.rax == 49 {
+                if let Some(path) = super::super::super::local_names::socket_path(&name) {
+                    p.sandbox.linux_open(path, 2).map_err(|_| -13)?;
+                    let path = disk(path)?.ok_or(-30)?;
+                    use abi::fs as vf;
+                    crate::disk::open_mode(&path, vf::CREATE | vf::WRITE | vf::EXCL, 0o600)
+                        .map_err(|e| if e == err::ALREADY_EXISTS { -98 } else { errno(e) })?;
+                }
                 s.local_names.bind(&name, t.pid as u64, peer.clone(), |e| {
                     e.signals() & signals::PEER_CLOSED == 0
                 })?;
                 *state = Some(Local::Bound(name));
             } else {
+                if let Some(path) = super::super::super::local_names::socket_path(&name) {
+                    p.sandbox.linux_open(path, 2).map_err(|_| -13)?;
+                    crate::disk::lookup(&disk(path)?.ok_or(-2)?).map_err(errno)?;
+                }
                 let (pid, listener) = s
                     .local_names
                     .get(&name, |e| e.signals() & signals::PEER_CLOSED == 0)?;

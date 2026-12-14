@@ -12,7 +12,7 @@ def run(arch):
     cc = root / "target/sdk" / arch / "bin/yarix-cc"
     with tempfile.TemporaryDirectory() as tmp:
         share = Path(tmp)
-        programs = ["descriptors", "stdio", "paths", "processes", "posix", "fork_exec", "async_signal", "tty_vm", "phase14", "posixcheck"]
+        programs = ["descriptors", "stdio", "paths", "processes", "posix", "fork_exec", "async_signal", "tty_vm", "vm_link", "fs_tty", "phase14", "posixcheck"]
         for name in programs:
             src = "ports/native10" if name == "posixcheck" else "sdk/c/tests"
             subprocess.run([cc, "-Os", "-s", root / src / (name + ".c"), "-o", share / name], check=True)
@@ -26,7 +26,7 @@ def run(arch):
                 output = wait_for(guest, b"end-37")
                 if line == "/data/tty_vm":
                     for row in output.splitlines():
-                        if row.startswith(b"anon KiB"):
+                        if row.startswith((b"anon KiB", b"image KiB")):
                             print(arch, row.decode(), flush=True)
                 if f"rc-{status}-end-37".encode() not in output or marker not in output:
                     raise RuntimeError(output[-1200:])
@@ -36,7 +36,7 @@ def run(arch):
             for name in programs:
                 check(f"cp /shared/{name} . && chmod 755 {name}")
                 args = " /data" if name == "paths" else ""
-                marker = (name + " PASS").encode() if name in {"posixcheck", "tty_vm", "phase14"} else b""
+                marker = (name + " PASS").encode() if name in {"posixcheck", "tty_vm", "vm_link", "fs_tty", "phase14"} else b""
                 check("/data/" + name + args, marker)
             send("sleep 20")
             time.sleep(0.35)

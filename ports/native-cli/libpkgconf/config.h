@@ -5,5 +5,5 @@
 #define PACKAGE_BUGREPORT "https://github.com/pkgconf/pkgconf/issues"
 #define HAVE_DECL_REALLOCARRAY 1
 #define HAVE_DECL_STRNDUP 1
-#define HAVE_DECL_STRLCPY 0
-#define HAVE_DECL_STRLCAT 0
+#define HAVE_DECL_STRLCPY 1
+#define HAVE_DECL_STRLCAT 1

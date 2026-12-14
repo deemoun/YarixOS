@@ -80,6 +80,31 @@ impl<D: BlockDevice> Fs<D> {
         Ok(())
     }
 
+    /// Walk extents without touching data blocks. Adjacent runs may
+    /// have different checksums or physical addresses yet form one data range.
+    pub fn seek_extent(&mut self, ino: Ino, off: u64, data: bool) -> Result<Option<u64>> {
+        let i = self.inode(ino)?;
+        if i.is_dir() { return Err(Error::IsDir); }
+        if off >= i.size { return Ok(None); }
+        if i.flags & (PACKED | F_INLINE) != 0 {
+            return Ok(Some(if data { off } else { i.size }));
+        }
+        let mut pos = off;
+        let mut cur = self.find_le(&k_ext(ino, off / BSU))?;
+        while let Some(ext) = self.next_ext(&mut cur, ino, pos / BSU)? {
+            let start = ext.fb.saturating_mul(BSU);
+            if data {
+                let next = pos.max(start);
+                return Ok((next < i.size).then_some(next));
+            }
+            if start > pos { break; }
+            pos = ext.end().saturating_mul(BSU).min(i.size);
+            if pos == i.size { break; }
+            self.advance(&mut cur)?;
+        }
+        Ok((!data).then_some(pos))
+    }
+
     /// Reads up to `buf.len()` bytes at `off`; returns the count (0 at or past the end).
     pub fn read_at(&mut self, ino: Ino, off: u64, buf: &mut [u8]) -> Result<usize> {
         let i = self.inode(ino)?;

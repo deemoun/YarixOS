@@ -437,6 +437,9 @@ pub fn read(ino: u64, off: u64, buf: &mut [u8]) -> Result<usize, i64> {
 pub fn write(ino: u64, off: u64, buf: &[u8]) -> Result<usize, i64> {
     with(|fs| fs.write_at(ino, off, buf))
 }
+pub fn seek_extent(ino: u64, off: u64, data: bool) -> Result<Option<u64>, i64> {
+    with(|fs| fs.seek_extent(ino, off, data))
+}
 pub fn truncate(ino: u64, length: u64) -> Result<(), i64> {
     with(|fs| fs.truncate(ino, length))
 }

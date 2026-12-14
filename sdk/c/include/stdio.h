@@ -51,6 +51,7 @@ off_t ftello(FILE *);
 int sscanf(const char *, const char *, ...);
 int vsscanf(const char *, const char *, va_list);
 #endif
+int asprintf(char **, const char *, ...);
 int vasprintf(char **, const char *, va_list);
 int vsnprintf(char *, size_t, const char *, va_list);
 void perror(const char *);

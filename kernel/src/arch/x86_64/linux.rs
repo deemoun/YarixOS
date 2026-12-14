@@ -11,10 +11,14 @@ use alloc::{
 };
 #[derive(Clone)]
 struct ChildState {
+    pgid: Rc<Cell<u64>>,
     exit: Rc<Cell<Option<i64>>>,
     event: Rc<Cell<u32>>,
 }
 impl ChildState {
+    fn matches(&self, id: usize, pid: i64) -> bool {
+        pid == -1 || id as i64 == pid || (pid < -1 && self.pgid.get() + 5 == (-pid) as u64)
+    }
     fn status(&self, options: usize) -> Option<i32> {
         if let Some(code) = self.exit.get() {
             return Some(match code {
@@ -85,7 +89,7 @@ impl State {
             || self.waiting.is_some_and(|(pid, options)| {
                 self.children
                     .iter()
-                    .any(|(id, s)| (pid == -1 || *id as i64 == pid) && s.status(options).is_some())
+                    .any(|(id, s)| s.matches(*id, pid) && s.status(options).is_some())
             })
     }
 }
@@ -252,6 +256,10 @@ fn path(cwd: &str, raw: Vec<u8>) -> ResultL<String> {
 fn at_path(p: &ProcessState, dirfd: usize, raw: Vec<u8>) -> ResultL<String> {
     if raw.starts_with(b"/") || dirfd as i32 == -100 { return path(&p.lx.cwd, raw) }
     let base = match p.get(dirfd.checked_add(1).ok_or(-9)?).map_err(errno)? {
+        Object::Media(node, _) => match node.proc_pid().ok_or(-20)? {
+            0 => "/proc".into(),
+            pid => alloc::format!("/proc/{pid}"),
+        },
         Object::Disk(node, _, _) => crate::disk::directory_path(node.ino).map_err(errno)?,
         Object::File(node, _) if node.data.is_none() => alloc::format!("/{}", node.path),
         _ => return Err(-20),
@@ -267,11 +275,70 @@ fn disk(name: &str) -> ResultL<Option<String>> {
     }
     Ok(d)
 }
-fn stat(name: &str) -> ResultL<abi::Stat> {
+fn proc_node(s: &Scheduler, p: &ProcessState, path: &str) -> ResultL<Arc<dyn crate::removable::Node>> {
+    use crate::removable::{Node, procfs::Tree};
+    if matches!(path, "/proc/stat" | "/proc/uptime") {
+        let idle = s.idle_ticks;
+        let busy = s.ticks.saturating_sub(idle);
+        let boot = super::super::file_time_ns().saturating_sub(s.ticks * 10_000_000) / 1_000_000_000;
+        let text = if path == "/proc/uptime" {
+            alloc::format!("{}.{:02} {}.{:02}\n", s.ticks / 100, s.ticks % 100, idle / 100, idle % 100)
+        } else {
+            alloc::format!("cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\ncpu0 {busy} 0 0 {idle} 0 0 0 0 0 0\nbtime {boot}\n")
+        };
+        return Ok(Arc::new(crate::linux_timezone::SnapshotFile::new(text.into_bytes(), 1)));
+    }
+    let mut parts = path.trim_end_matches('/').split('/').skip(2);
+    let id = match parts.next() {
+        None => 0,
+        Some("self") => (s.current.pid - 5) as u64,
+        Some(n) => n.parse::<u64>().ok().filter(|n| *n > 0).ok_or(-2)?,
+    };
+    let tasks = || core::iter::once((&s.current, abi::state::RUNNING))
+        .chain(s.queue.iter().map(|t| (t, abi::state::READY)))
+        .chain(s.parked.iter().map(|t| (t, abi::state::BLOCKED)))
+        .filter(|(t, _)| t.pid >= 6);
+    let mut tree = Tree::linux_dir(id);
+    for (task, state) in tasks().filter(|(t, _)| t.id == t.pid) {
+        let pid = (task.pid - 5) as u64;
+        if id == 0 { tree.list_pid(pid); continue; }
+        if id != pid { continue; }
+        let owner = if task.pid == s.current.pid { p } else {
+            // SAFETY: other processes cannot run during this boot CPU syscall.
+            unsafe { &*task.process.get() }
+        };
+        // SAFETY: ProcInfo contains integer fields and arrays only.
+        let mut row: abi::ProcInfo = unsafe { core::mem::zeroed() };
+        row.pid = pid;
+        row.parent = owner.parent;
+        row.state = state;
+        row.name = task.name;
+        row.mem_bytes = task.root.private_bytes();
+        for (worker, _) in tasks().filter(|(t, _)| t.pid == task.pid) {
+            row.threads += 1;
+            row.cpu_ns += worker.cpu_ticks.load(Ordering::Relaxed) * 10_000_000;
+        }
+        tree.linux_process(&row, owner.uid);
+        return match parts.next() {
+            None => Ok(Arc::new(tree)),
+            Some(name) if parts.next().is_none() => tree.lookup(name).map_err(errno),
+            _ => Err(-2),
+        };
+    }
+    if id == 0 { Ok(Arc::new(tree)) } else { Err(-2) }
+}
+fn stat(s: &Scheduler, p: &ProcessState, name: &str) -> ResultL<abi::Stat> {
     if let Some(zone) = inet::snapshot(name) { return Ok(zone.metadata()); }
-    if name == "/dev/tty" { return Ok(crate::linux_statx::tty_stat()); }
+    if name == "/proc" || name.starts_with("/proc/") { return Ok(proc_node(s, p, name)?.stat()); }
+    if matches!(name, "/dev/null" | "/dev/urandom") {
+        return Ok(crate::linux_statx::byte_device(name == "/dev/urandom"));
+    }
+    if matches!(name, "/dev/tty" | "/dev/console") { return Ok(crate::linux_statx::tty_stat()); }
     if let Some(d) = disk(name)? {
-        crate::disk::stat(crate::disk::lookup(&d).map_err(errno)?).map_err(errno)
+        let mut stat = crate::disk::stat(crate::disk::lookup(&d).map_err(errno)?).map_err(errno)?;
+        if s.local_names.get(&super::super::local_names::path_key(name, p.uid),
+            |e| e.signals() & signals::PEER_CLOSED == 0).is_ok() { stat.mode |= 0o140000; }
+        Ok(stat)
     } else {
         let mut s = crate::image::lookup(name.as_bytes()).ok_or(-2)?.stat();
         if name.starts_with("/linux/bin/") {
@@ -287,7 +354,7 @@ fn statout(root: &Root, addr: usize, s: abi::Stat) -> ResultL<()> {
     b[16..24].copy_from_slice(&(s.nlink as u64).to_le_bytes());
     b[24..28].copy_from_slice(
         &(s.mode
-            | if s.kind == abi::fs::KIND_DIR {
+            | if s.kind == abi::fs::KIND_DEVICE { 0o020000 } else if s.kind == abi::fs::KIND_DIR {
                 0o040000
             } else {
                 0o100000
@@ -296,6 +363,9 @@ fn statout(root: &Root, addr: usize, s: abi::Stat) -> ResultL<()> {
     );
     b[28..32].copy_from_slice(&s.uid.to_le_bytes());
     b[32..36].copy_from_slice(&s.gid.to_le_bytes());
+    if let Some((major, minor)) = crate::linux_statx::rdev(&s) {
+        b[40..48].copy_from_slice(&u64::from(major << 8 | minor).to_le_bytes());
+    }
     b[48..56].copy_from_slice(&s.size.to_le_bytes());
     b[56..64].copy_from_slice(&4096u64.to_le_bytes());
     root.copy_out(addr, &b).map_err(errno)
@@ -492,6 +562,13 @@ fn transfer(
         park(s, handle, if write { signals::WRITABLE } else { signals::READABLE });
         return Ok(None)
     }
+    let packet = !write && len > 0 && matches!(&object, Ok(Object::Channel(ch))
+        if ch.terminal && matches!(*ch.local.borrow(), Some(channel::Local::Pty(_, true))));
+    let (addr, len) = if packet {
+        s.current.root.copy_out(addr, &[0]).map_err(errno)?;
+        if len == 1 { return Ok(Some(1)); }
+        (addr.checked_add(1).ok_or(-14)?, len - 1)
+    } else { (addr, len) };
     let mut f = Frame::default();
     f.rax = if write {
         sys::FILE_WRITE
@@ -520,6 +597,7 @@ fn transfer(
             );
             Ok(None)
         }
+        Ok(Some(n)) if packet && n > 0 => Ok(Some(n + 1)),
         other => other.map_err(errno),
     }
 }
@@ -587,7 +665,7 @@ pub(in super::super) fn call(
                 cp.uid = p.uid;
                 cp.lx.umask = p.lx.umask;
                 cp.main = Some(Arc::downgrade(&child));
-                p.lx.children.insert(id, ChildState { exit: cp.exit.clone(), event: cp.event.clone() });
+                p.lx.children.insert(id, ChildState { pgid: cp.pgid.clone(), exit: cp.exit.clone(), event: cp.event.clone() });
             }
             s.next_pid += 1;
             s.enqueue_new(child);
@@ -675,12 +753,11 @@ pub(in super::super) fn call(
                 if len == 0 {
                     continue;
                 }
-                let Some(n) = transfer(s, a, addr, len, f.rax == 20,false)? else {
-                    if done > 0 {
-                        s.parked.pop();
-                        break;
-                    }
-                    return Ok(None);
+                let n = match transfer(s, a, addr, len, f.rax == 20, done != 0) {
+                    Ok(Some(n)) => n,
+                    Ok(None) => return Ok(None),
+                    Err(_) if done != 0 => break,
+                    Err(e) => return Err(e),
                 };
                 done += n;
                 if n as usize != len {
@@ -699,15 +776,40 @@ pub(in super::super) fn call(
             if flags & 0x400000 != 0 { return Err(-95); }
             let name = at_path(p, at as usize, string(r, ptr)?)?;
             p.sandbox.linux_open(&name,flags as u64).map_err(|_|-13)?;
-            let obj = if let Some(zone) = inet::snapshot(&name) {
+            let obj = if name == "/dev/ptmx" || name.starts_with("/dev/pts/") {
+                if flags & 3 != 2 || flags & 0x10000 != 0 { return Err(-22); }
+                s.ptys.retain(channel::Published::live);
+                let ch = if name == "/dev/ptmx" {
+                    if s.ptys.len() >= 128 { return Err(-16); }
+                    let (mut master, mut slave) = Endpoint::pair();
+                    master.terminal = true;
+                    slave.terminal = true;
+                    master.tty = Some(Default::default());
+                    slave.tty = master.tty.clone();
+                    s.ptys.push(channel::Published::new(&master, &slave, p.uid).ok_or(-22)?);
+                    master
+                } else {
+                    let n = name[9..].parse::<u32>().map_err(|_| -2)?;
+                    let entry = s.ptys.iter().find(|e| e.number == n).ok_or(-2)?;
+                    if !entry.unlocked || (p.uid != 0 && entry.uid != p.uid) { return Err(-13); }
+                    entry.open().ok_or(-2)?
+                };
+                ch.nonblocking.set(flags & 2048 != 0);
+                Object::Channel(ch)
+            } else if let Some(zone) = inet::snapshot(&name) {
                 if flags & 3 != 0 { return Err(-30); }
                 if flags & 0x10000 != 0 { return Err(-20); }
                 Object::Media(alloc::sync::Arc::new(zone), Rc::default())
+            } else if name == "/proc" || name.starts_with("/proc/") {
+                if flags & 3 != 0 { return Err(-30); }
+                let node = proc_node(s, p, &name)?;
+                if flags & 0x10000 != 0 && node.kind() != abi::fs::KIND_DIR { return Err(-20); }
+                Object::Media(node, Rc::default())
             } else if name == "/dev/urandom" {
                 if flags & 3 != 0 { return Err(-13); }
                 Object::Urandom
             } else if name == "/dev/null" { Object::Null
-            } else if name == "/dev/tty" {
+            } else if matches!(name.as_str(), "/dev/tty" | "/dev/console") {
                 if flags & 0x10000 != 0 { return Err(-20); }
                 let mode = flags & 3;
                 if mode == 3 { return Err(-22); }
@@ -760,6 +862,19 @@ pub(in super::super) fn call(
             }
             n
         }
+        436 => {
+            let (first, last, flags) = (a as u32 as usize, b as u32 as usize, c as u32);
+            if first > last || !matches!(flags, 0 | 4) { return Err(-22); }
+            for n in first..p.handles.len().min(last + 1) {
+                if p.handles[n].is_none() { continue; }
+                if flags == 4 { p.lx.cloexec.insert(n); } else {
+                    forget_epoll_fd(p, n);
+                    p.handles[n] = None;
+                    p.lx.cloexec.remove(&n);
+                }
+            }
+            0
+        }
         3 => {
             p.get(fd(a)?).map_err(errno)?;
             forget_epoll_fd(p,a);
@@ -772,9 +887,11 @@ pub(in super::super) fn call(
             let raw = if b == 0 && c & 0x1000 != 0 { Vec::new() } else { string(r, b)? };
             let st = if raw.is_empty() && c & 0x1000 != 0 && a as i32 == -100 {
                 p.sandbox.linux_open(&p.lx.cwd, 0).map_err(|_| -13)?;
-                stat(&p.lx.cwd)?
+                stat(s, p, &p.lx.cwd)?
             } else if raw.is_empty() && c & 0x1000 != 0 {
                 match p.get(fd(a)?).map_err(errno)? {
+                    Object::Null => crate::linux_statx::byte_device(false),
+                    Object::Urandom => crate::linux_statx::byte_device(true),
                     Object::Media(n, _) => n.stat(),
                     Object::File(node, _) => node.stat(),
                     Object::Disk(node, _, _) => crate::disk::stat(node.ino).map_err(errno)?,
@@ -785,7 +902,7 @@ pub(in super::super) fn call(
                 if raw.is_empty() { return Err(-2); }
                 let name = at_path(p, a, raw)?;
                 p.sandbox.linux_open(&name, 0).map_err(|_| -13)?;
-                stat(&name)?
+                stat(s, p, &name)?
             };
             r.copy_out(f.r8 as usize, &crate::linux_statx::encode(&st)).map_err(errno)?;
             0
@@ -801,14 +918,17 @@ pub(in super::super) fn call(
             } else if f.rax == 262 { at_path(p, a, raw)? }
             else { path(&p.lx.cwd, raw)? };
             p.sandbox.linux_open(&name,0).map_err(|_| -13)?;
-            statout(r, out, stat(&name)?)?;
+            statout(r, out, stat(s, p, &name)?)?;
             0
         }
         5 | 262 => {
             let st = match p.get(fd(a)?).map_err(errno)? {
+                Object::Null => crate::linux_statx::byte_device(false),
+                Object::Urandom => crate::linux_statx::byte_device(true),
                 Object::Media(n, _) => n.stat(),
                 Object::File(n, _) => n.stat(),
                 Object::Disk(n, _, _) => crate::disk::stat(n.ino).map_err(errno)?,
+                Object::Console | Object::Channel(Endpoint { terminal: true, .. }) => crate::linux_statx::tty_stat(),
                 _ => abi::Stat {
                     mode: 0o600,
                     ..Default::default()
@@ -971,13 +1091,13 @@ pub(in super::super) fn call(
                 if !matches!(*ep.local.borrow(),Some(super::super::channel::Local::Connected(_))) {return Err(-107)}
                 if let Some(source)=control.file {
                     let obj=p.get(fd(source as usize)?).map_err(errno)?.clone();
-                    if !matches!(obj,Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null) {return Err(-95)}
+                    if !matches!(obj,Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null|Object::Console|Object::Channel(Endpoint { terminal: true, .. })) {return Err(-95)}
                     let byte=get::<u8>(r,ptr).map_err(errno)?;
                     ep.send(alloc::vec![byte],alloc::vec![obj]).map_err(errno)?;
                 } else {
                     ep.front(|bytes,objects|{
                         if bytes.len()!=1 || objects.len()!=1 {return Err(-22)}
-                        if !matches!(objects[0],Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null) {return Err(-95)}
+                        if !matches!(objects[0],Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null|Object::Console|Object::Channel(Endpoint { terminal: true, .. })) {return Err(-95)}
                         r.copy_out(ptr,bytes).map_err(errno)?;
                         let received=if control.fits(){p.add(objects[0].clone()).ok().map(|h|(h-1) as u32)}else{None};
                         if let Err(e)=control.deliver(received,|addr,data|r.copy_out(addr,data).map_err(errno)){
@@ -1182,8 +1302,12 @@ pub(in super::super) fn call(
             if b & 0x80000 != 0 { p.lx.cloexec.insert(fd as usize); }
             fd as i64
         }
+        302 if a == 0 && b == 7 && c == 0 && d != 0 => {
+            put(r, d, &[p.nofile as u64, p.nofile as u64]).map_err(errno)?;
+            0
+        }
         7 | 271 => {
-            if b > 64 {
+            if b > 1064 {
                 return Err(-22);
             }
             let now = s.ticks * 10_000_000;
@@ -1250,9 +1374,9 @@ pub(in super::super) fn call(
             }
             count
         }
-        8 => {
+        8 | 73 => {
             let mut native = *f;
-            native.rax = sys::FILE_SEEK;
+            native.rax = if f.rax == 73 { sys::FILE_LOCK } else { sys::FILE_SEEK };
             native.rdi = fd(a)? as u64;
             return super::call(s, &mut native, fp).map_err(errno);
         }
@@ -1273,6 +1397,12 @@ pub(in super::super) fn call(
         }
         217 => {
             let (entries, cursor): (Vec<_>, _) = match p.get(fd(a)?).map_err(errno)? {
+                Object::Media(node, pos) if node.proc_pid().is_some() => {
+                    let mut entries = vec![abi::DirEntry::empty(); 64];
+                    let (n, _) = node.readdir(pos.get() as u64, &mut entries).map_err(errno)?;
+                    entries.truncate(n);
+                    (entries, pos)
+                }
                 Object::File(node, pos) if node.data.is_none() => {
                     (node.entries(pos.get()).take(64).collect(), pos)
                 }
@@ -1446,6 +1576,34 @@ pub(in super::super) fn call(
                 return Err(-25);
             }
             match b {
+                0x5420 => {
+                    let Object::Channel(ch) = p.get(fd(a)?).map_err(errno)? else { return Err(-25); };
+                    let mut local = ch.local.borrow_mut();
+                    let Some(channel::Local::Pty(_, enabled)) = local.as_mut() else { return Err(-25); };
+                    *enabled = get::<u32>(r, c).map_err(errno)? != 0;
+                    Ok(())
+                }
+                0x80045430 | 0x40045431 | 0x540e | 0x5414 => {
+                    let Object::Channel(ch) = p.get(fd(a)?).map_err(errno)?.clone() else { return Err(-25); };
+                    if matches!(b, 0x80045430 | 0x40045431) {
+                        let entry = s.ptys.iter_mut().find(|e| e.matches(&ch)).ok_or(-25)?;
+                        if b == 0x80045430 { r.copy_out(c, &entry.number.to_ne_bytes()) } else {
+                            entry.unlocked = get::<u32>(r, c).map_err(errno)? == 0;
+                            Ok(())
+                        }
+                    } else {
+                        let tty = ch.tty.as_ref().ok_or(-25)?;
+                        let pid = (t.pid - 5) as u64;
+                        if b == 0x540e {
+                            tty.control(abi::identity::TTY_CLAIM, 0, pid, p.sid, p.pgid.get(), |_| false).map_err(errno)?;
+                            p.lx.tty_io = [Some(Object::Channel(ch.clone())), Some(Object::Channel(ch))];
+                        } else {
+                            let size = get::<u64>(r, c).map_err(errno)?;
+                            tty.control(abi::identity::TTY_RESIZE, size, pid, p.sid, p.pgid.get(), |_| false).map_err(errno)?;
+                        }
+                        Ok(())
+                    }
+                }
                 0x5401 => r.copy_out(c, &p.lx.term),
                 0x5402..=0x5404 => r.copy_in(c, &mut p.lx.term),
                 0x540f => {
@@ -1490,7 +1648,25 @@ pub(in super::super) fn call(
         21 | 269 | 439 | 89 | 267 => {
             let at = matches!(f.rax, 269 | 439 | 267);
             let raw = string(r, if at { b } else { a })?;
-            let name=at_path(p,if at{a}else{-100isize as usize},raw)?;let st=stat(&name)?;
+            let name = at_path(p, if at { a } else { -100isize as usize }, raw)?;
+            if matches!(f.rax, 89 | 267) {
+                if matches!(name.as_str(), "/dev" | "/dev/pts" | "/dev/ptmx") { return Err(-22); }
+                if let Some(number) = name.strip_prefix("/proc/self/fd/") {
+                    let index = number.parse::<usize>().map_err(|_| -2)?;
+                    let target = match p.get(fd(index)?).map_err(|_| -2)? {
+                        Object::Channel(Endpoint { terminal: true, .. }) | Object::Console => "/dev/console",
+                        Object::Null => "/dev/null",
+                        Object::Urandom => "/dev/urandom",
+                        _ => return Err(-2),
+                    };
+                    let (dst, len) = if at { (c, d) } else { (b, c) };
+                    if len == 0 { return Err(-22); }
+                    let n = len.min(target.len());
+                    r.copy_out(dst, &target.as_bytes()[..n]).map_err(errno)?;
+                    return Ok(Some(n as i64));
+                }
+            }
+            let st = stat(s, p, &name)?;
             if matches!(f.rax, 89 | 267) { return Err(-22) } // No symlinks on these volumes.
             let mode = if at { c } else { b };
             if mode & !7 != 0 || f.rax == 439 && d & !(0x100 | 0x200) != 0 { return Err(-22) }
@@ -1506,7 +1682,10 @@ pub(in super::super) fn call(
             }
             let (mut left, mut right) = Endpoint::pair();
             if flags & 2048 != 0 { left.nonblocking.set(true); right.nonblocking.set(true); }
-            if !pair {
+            if pair {
+                *left.local.borrow_mut() = Some(channel::Local::Connected(t.pid as u64));
+                *right.local.borrow_mut() = Some(channel::Local::Connected(t.pid as u64));
+            } else {
                 left.rights &= !rights::WRITE;
                 right.rights &= !rights::READ;
             }
@@ -1590,13 +1769,35 @@ pub(in super::super) fn call(
             new as i64
         }
         // Linux PIDs include the scheduler offset, native group IDs do not.
+        124 if a == 0 || a == t.pid => p.sid as i64 + 5,
+        112 => {
+            let id = (t.pid - 5) as u64;
+            if p.pgid.get() == id || p.lx.children.values().any(|ch| ch.pgid.get() == id) {
+                return Err(-1);
+            }
+            p.sid = id;
+            p.pgid.set(id);
+            p.lx.foreground = Rc::new(Cell::new(id));
+            p.lx.tty_io = [None, None];
+            t.pid as i64
+        }
         111 => p.pgid.get() as i64 + 5,
         121 if a == 0 || a == t.pid => p.pgid.get() as i64 + 5,
-        109 if a == 0 || a == t.pid => {
-            let group = if b == 0 { t.pid } else { b };
-            if group != t.pid && group as u64 != p.pgid.get() + 5 { return Err(-1); }
-            if p.sid + 5 == t.pid as u64 { return Err(-1); }
-            p.pgid.set((group - 5) as u64);
+        121 => p.lx.children.get(&a).ok_or(-3)?.pgid.get() as i64 + 5,
+        109 => {
+            let target = if a == 0 { t.pid } else { a };
+            let group = if b == 0 { target } else { b };
+            let pgid = if target == t.pid { &p.pgid } else {
+                let child = p.lx.children.get(&target).ok_or(-3)?;
+                if child.exit.get().is_some() { return Err(-3); }
+                &child.pgid
+            };
+            if p.sid + 5 == target as u64 || group < 5 { return Err(-1); }
+            if group != target && group as u64 != p.pgid.get() + 5 &&
+                !p.lx.children.values().any(|ch| ch.exit.get().is_none() && ch.pgid.get() + 5 == group as u64) {
+                return Err(-1);
+            }
+            pgid.set((group - 5) as u64);
             0
         }
         39 => t.pid as i64,
@@ -1623,6 +1824,10 @@ pub(in super::super) fn call(
             s.next_pid += 1;
             s.enqueue_new(worker);
             id as i64
+        }
+        105 | 106 => {
+            if a as u32 != p.uid { return Err(-1); }
+            0
         }
         102 | 104 | 107 | 108 => p.uid as i64,
         110 => if p.parent != 0 && s.queue.iter().chain(s.parked.iter())
@@ -1677,7 +1882,7 @@ pub(in super::super) fn call(
                 *child.fp.get() = *fp;
                 child.fsbase.set(t.fsbase.get());
                 child.signal_mask.set(t.signal_mask.get());
-                p.lx.children.insert(id, ChildState { exit: cs.exit.clone(), event: cs.event.clone() });
+                p.lx.children.insert(id, ChildState { pgid: cs.pgid.clone(), exit: cs.exit.clone(), event: cs.event.clone() });
             }
             s.next_pid += 1;
             s.enqueue_new(child);
@@ -1771,9 +1976,9 @@ pub(in super::super) fn call(
         }
         61 => {
             if c & !(1 | 2 | 8 | 0x40000000 | 0x80000000 | 0x20000000) != 0 { return Err(-22); }
-            let pid = a as i32 as i64;
+            let pid = if a as i32 == 0 { -(p.pgid.get() as i64 + 5) } else { a as i32 as i64 };
             let child = p.lx.children.iter().find_map(|(&id, child)| {
-                if pid != -1 && id as i64 != pid { return None; }
+                if !child.matches(id, pid) { return None; }
                 child.status(c).map(|status| (id, status, child))
             });
             if let Some((id, status, child)) = child {
@@ -1789,8 +1994,8 @@ pub(in super::super) fn call(
                 if !p
                     .lx
                     .children
-                    .keys()
-                    .any(|id| pid == -1 || *id as i64 == pid)
+                    .iter()
+                    .any(|(id, child)| child.matches(*id, pid))
                 {
                     return Err(-10);
                 }
@@ -1814,7 +2019,7 @@ pub(in super::super) fn call(
         }
         80 => {
             let name = path(&p.lx.cwd, string(r, a)?)?;
-            let st = stat(&name)?;
+            let st = stat(s, p, &name)?;
             if st.kind != abi::fs::KIND_DIR {
                 return Err(-20);
             }

@@ -1,5 +1,5 @@
 //! Native small DSO loader. Only the immutable image and explicit startup
-//! capabilities are searched. No path environment or global symbol injection.
+//! capabilities are searched. Global lookup only covers explicitly promoted libraries.
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::ffi::{c_char, c_void};
 use yarixos_abi::{
@@ -21,12 +21,19 @@ struct Library {
     map: Mapping,
     _private: Option<Mapping>,
     refs: usize,
+    global: bool,
     symbols: BTreeMap<String, usize>,
     deps: Vec<usize>,
 }
+const MAIN: usize = usize::MAX;
+static MAIN_REFS: Mutex<usize> = Mutex::new(0);
 static LIBS: Mutex<Vec<Library>> = Mutex::new(Vec::new());
 static PACKAGES: Mutex<Vec<(String, Vmo, usize)>> = Mutex::new(Vec::new());
 static ERRORS: Mutex<BTreeMap<usize, &'static core::ffi::CStr>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn clear_error() {
+    ERRORS.lock().remove(&(super::__yarix_errno() as usize));
+}
 
 fn failed(msg: &'static core::ffi::CStr) -> *mut c_void {
     ERRORS.lock().insert(super::__yarix_errno() as usize, msg);
@@ -50,6 +57,25 @@ fn lookup(libs: &[Library], addr: usize, name: &str) -> Option<usize> {
     }
     None
 }
+fn global_symbol(libs: &[Library], name: &str) -> Option<usize> {
+    libs.iter().filter(|l| l.global).find_map(|l| lookup(libs, l.map.addr(), name))
+}
+
+// Hold a global provider until the importing library is unloaded. The
+// dependency list is also the rollback list if a later relocation fails.
+fn bind_global(libs: &mut [Library], deps: &mut Vec<usize>, name: &str) -> Option<usize> {
+    for i in 0..libs.len() {
+        if !libs[i].global { continue; }
+        let addr = libs[i].map.addr();
+        if let Some(value) = lookup(libs, addr, name) {
+            libs[i].refs = libs[i].refs.checked_add(1)?;
+            deps.push(addr);
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn close(libs: &mut Vec<Library>, addr: usize, explicit: bool) -> Option<()> {
     let i = libs.iter().position(|l| l.map.addr() == addr)?;
     if explicit
@@ -63,7 +89,7 @@ fn close(libs: &mut Vec<Library>, addr: usize, explicit: bool) -> Option<()> {
     }
     libs[i].refs -= 1;
     if libs[i].refs == 0 {
-        for d in libs.swap_remove(i).deps {
+        for d in libs.remove(i).deps {
             close(libs, d, false)?;
         }
     }
@@ -158,7 +184,8 @@ fn load(libs: &mut Vec<Library>, name: &str, stack: &mut Vec<String>) -> Option<
                     Some(sym) => symbols
                         .get(sym)
                         .copied()
-                        .or_else(|| deps.iter().find_map(|&d| lookup(libs, d, sym)))?,
+                        .or_else(|| deps.iter().find_map(|&d| lookup(libs, d, sym)))
+                        .or_else(|| bind_global(libs, &mut deps, sym))?,
                     None => base,
                 };
                 buf.get_mut(r.offset..)?
@@ -171,6 +198,7 @@ fn load(libs: &mut Vec<Library>, name: &str, stack: &mut Vec<String>) -> Option<
             map,
             _private: private,
             refs: 1,
+            global: false,
             symbols,
             deps: core::mem::take(&mut deps),
         });
@@ -184,34 +212,58 @@ fn load(libs: &mut Vec<Library>, name: &str, stack: &mut Vec<String>) -> Option<
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_dlopen(path: *const c_char, flags: i32) -> *mut c_void {
+    clear_error();
+    // Resolve eagerly even for LAZY. Never defer capability checks.
+    if !matches!(flags & !(4 | 256), 1 | 2) {
+        return failed(c"invalid dlopen flags");
+    }
+    if path.is_null() {
+        let mut refs = MAIN_REFS.lock();
+        let Some(next) = refs.checked_add(1) else { return failed(c"reference overflow"); };
+        *refs = next;
+        return MAIN as _;
+    }
     // SAFETY: C callers supply a terminated path valid for this call.
     let Ok(path) = (unsafe { super::paths::path(path) }) else {
         return failed(c"invalid library name");
     };
-    // RTLD_LAZY permits eager resolution. Never defer a capability check.
-    if !matches!(flags & !4, 1 | 2) {
-        return failed(c"invalid dlopen flags");
-    }
     let name = path.strip_prefix("/lib/").unwrap_or(path);
     let mut libs = LIBS.lock();
     if flags & 4 != 0 && !libs.iter().any(|lib| lib.name == name) {
         return failed(c"library is not loaded");
     }
-    load(&mut libs, name, &mut Vec::new()).map_or_else(
-        || failed(c"missing or incompatible native library or import"),
-        |v| v as _,
-    )
+    let Some(base) = load(&mut libs, name, &mut Vec::new()) else {
+        return failed(c"missing or incompatible native library or import");
+    };
+    if flags & 256 != 0 {
+        if let Some(lib) = libs.iter_mut().find(|l| l.map.addr() == base) {
+            lib.global = true;
+        }
+    }
+    base as _
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_dlsym(handle: usize, name: *const c_char) -> *mut c_void {
+    clear_error();
     // SAFETY: C callers supply a terminated symbol name valid for this call.
     let Ok(name) = (unsafe { super::paths::path(name) }) else {
         return failed(c"invalid symbol");
     };
-    lookup(&LIBS.lock(), handle, name).map_or_else(|| failed(c"symbol not found"), |v| v as _)
+    let libs = LIBS.lock();
+    let symbol = match handle {
+        0 => global_symbol(&libs, name),
+        MAIN if *MAIN_REFS.lock() > 0 => global_symbol(&libs, name),
+        _ => lookup(&libs, handle, name),
+    };
+    symbol.map_or_else(|| failed(c"symbol not found"), |v| v as _)
 }
 #[unsafe(no_mangle)]
 extern "C" fn yarix_dlclose(handle: usize) -> i32 {
+    clear_error();
+    if handle == MAIN {
+        let mut refs = MAIN_REFS.lock();
+        if *refs > 0 { *refs -= 1; return 0; }
+    }
     if close(&mut LIBS.lock(), handle, true).is_none() {
         failed(c"unknown library");
         return -1;

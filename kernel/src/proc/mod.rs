@@ -1088,7 +1088,7 @@ pub fn caller_mask() -> u32 {
 
 /// Native default signal actions. A zero signal only probes access.
 pub fn signal(pid: u64, sig: u64) -> KResult<()> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
+    if !matches!(sig, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
         return Err(Error::INVALID);
     }
     let target = find(pid).filter(|t| !t.is_terminated()).ok_or(Error::NOT_FOUND)?;
@@ -1103,7 +1103,7 @@ pub fn signal(pid: u64, sig: u64) -> KResult<()> {
         if matches!(sig, 17 | 28) && target.signal_entry.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
-        if sig == 19 || (sig == 20 && target.signal_entry.load(Ordering::Acquire) == 0) {
+        if sig == 19 || (matches!(sig, 20..=22) && target.signal_entry.load(Ordering::Acquire) == 0) {
             if !target.stopped.swap(true, Ordering::AcqRel) {
                 target.resume.update(1, 0);
                 target.signals.update(signals::CONTINUED, signals::STOPPED);

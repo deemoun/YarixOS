@@ -67,6 +67,7 @@ unsafe extern "C" fn yarix_pthread_create(
 fn finish_worker(id: usize, value: usize) -> ! {
     let exit = CANCEL.lock().remove(&id).and_then(|c| c.exit).unwrap();
     destroy_thread_values(id);
+    super::dynamic::clear_error();
     super::signals::cleanup();
     IDENTITIES.lock().remove(&(super::__yarix_errno() as usize));
     // SAFETY: this function is only reached with the current worker's own ID.

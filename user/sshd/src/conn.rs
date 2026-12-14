@@ -531,7 +531,26 @@ fn deliver(
                     Signal::Int => {
                         c.sess.interrupt();
                     }
-                    _ => c.sess.kill(),
+                    Signal::Kill => c.sess.kill(),
+                    Signal::Tstp if c.sess.control().is_some_and(Control::catches_suspend) => {
+                        if let Some(control) = c.sess.control() { let _ = control.suspend(); }
+                    }
+                    other => {
+                        let sig = match other {
+                            Signal::Hup => 1,
+                            Signal::Quit => 3,
+                            Signal::Usr1 => 10,
+                            Signal::Usr2 => 12,
+                            Signal::Term => 15,
+                            Signal::Cont => 18,
+                            Signal::Tstp => 20,
+                            Signal::Int | Signal::Kill => unreachable!(),
+                        };
+                        let pid = c.sess.process().pid();
+                        if pid != 0 {
+                            let _ = yarixos_rt::fs::raw::identity(yarixos_rt::abi::identity::SIGNAL, pid, sig);
+                        }
+                    }
                 }
             }
         }

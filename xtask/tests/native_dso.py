@@ -69,11 +69,20 @@ int main(void) {
     int (*compute)(int) = (int (*)(int))dlsym(a,"compute");
     int (*twice)(int) = (int (*)(int))dlsym(a,"twice");
     if (!compute || !twice || dlsym(a,"missing") || !dlerror()) return 4;
+    if (dlsym(RTLD_DEFAULT,"compute") || !dlerror()) return 10;
+    void *global=dlopen("libcalc.so.1",RTLD_NOLOAD|RTLD_GLOBAL|RTLD_NOW);
+    void *self=dlopen(NULL,RTLD_LAZY);
+    if (global!=a || !self || dlsym(self,"compute")!=(void *)compute ||
+        dlsym(RTLD_DEFAULT,"twice")!=(void *)twice) return 11;
+    if (dlclose(self) || dlclose(global)) return 12;
+    if (dlsym(RTLD_DEFAULT,"compute")!=(void *)compute ||
+        dlsym(RTLD_DEFAULT,"twice")!=(void *)twice) return 14;
     extern int twice_direct(int);
     if(twice_direct(5)!=twice(5)) return 9;
     int first=compute(5);
     if (first!=twice(5)+3 || compute(5)!=first+1) return 5;
     if (dlclose(a) || !dlclose(a)) return 6;
+    if (dlsym(RTLD_DEFAULT,"compute") || !dlerror()) return 13;
     a=dlopen("libcalc.so.1",RTLD_NOW);
     if(!a) return 7;
     compute=(int (*)(int))dlsym(a,"compute");
@@ -108,6 +117,7 @@ int main(void) {
             )
             check("ypkg install probe", "Committed")
             check("ypkg libs probe", "libarith.so.1")
+            check("ypkg why arith", "calc requires arith@1")
             check("ypkg run calc", "cannot be launched", 1)
             check("ypkg run probe", "DSO result 13")
             check("ypkg remove arith", "dependency", 1)

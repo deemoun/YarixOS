@@ -16,6 +16,14 @@ extern "C" {
 int shm_open(const char *, int, mode_t);
 int shm_unlink(const char *);
 void *mmap(void *, size_t, int, int, int, off_t);
+#define MADV_NORMAL 0
+#define MADV_RANDOM 1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED 3
+#define MADV_DONTNEED 4
+int madvise(void *, size_t, int);
+int mlock(const void *, size_t);
+int munlock(const void *, size_t);
 #define MS_ASYNC 1
 #define MS_INVALIDATE 2
 #define MS_SYNC 4

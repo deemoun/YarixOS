@@ -28,24 +28,34 @@ extern "C" fn yarix_wake_word(address: *const u32, count: u32) {
 }
 
 type Destructor = extern "C" fn(*mut c_void);
-static DESTRUCTORS: yarixos_rt::sync::Mutex<alloc::vec::Vec<(Destructor, usize)>> =
+static DESTRUCTORS: yarixos_rt::sync::Mutex<alloc::vec::Vec<(Destructor, usize, usize)>> =
     yarixos_rt::sync::Mutex::new(alloc::vec::Vec::new());
 
 #[unsafe(no_mangle)]
-extern "C" fn __cxa_atexit(callback: Destructor, argument: *mut c_void, _: *mut c_void) -> i32 {
+extern "C" fn __cxa_atexit(callback: Destructor, argument: *mut c_void, dso: *mut c_void) -> i32 {
     let mut list = DESTRUCTORS.lock();
     if list.try_reserve(1).is_err() {
         return -1;
     }
-    list.push((callback, argument as usize));
+    list.push((callback, argument as usize, dso as usize));
     0
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_run_destructors() {
+    __cxa_finalize(core::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __cxa_finalize(dso: *mut c_void) {
     loop {
-        let destructor = DESTRUCTORS.lock().pop();
-        let Some((callback, arg)) = destructor else {
+        // Detach before invoking user code. A destructor can register more.
+        let destructor = {
+            let mut list = DESTRUCTORS.lock();
+            list.iter().rposition(|item| dso.is_null() || item.2 == dso as usize)
+                .map(|index| list.remove(index))
+        };
+        let Some((callback, arg, _)) = destructor else {
             return;
         };
         callback(arg as *mut c_void);

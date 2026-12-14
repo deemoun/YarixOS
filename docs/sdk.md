@@ -39,7 +39,8 @@ debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
   MAP_SHARED mapping. Use shm_open/shm_unlink for named storage, and
   sem_open/sem_close/sem_unlink for named semaphores.
 - posix_openpt opens /dev/ptmx. Use grantpt, unlockpt and ptsname_r
-  before opening /dev/pts/N in the same descriptor table. /dev/tty
+  before opening /dev/pts/N. Another process with the same UID can open
+  the unlocked slave by name while the master is alive. /dev/tty
   resolves an attached controlling PTY.
 - `openpty` in `pty.h` allocates a raw, anonymous, bidirectional pair.
   Pass NULL for the name. The pair shares window size and terminal flags.
@@ -127,6 +128,10 @@ bounded ELF note. The SDK resolves imported C functions before main.
 Use dlopen, dlsym, dlerror and dlclose for optional features. RTLD_NOW
 and RTLD_LAZY both resolve imports at load time. Add RTLD_NOLOAD to
 acquire a reference only if the library is already loaded.
+RTLD_LOCAL is the default. RTLD_GLOBAL exposes a library and its dependencies
+to RTLD_DEFAULT and the handle returned by dlopen(NULL, RTLD_NOW). The
+global scope contains promoted DSOs only. Symbols from the statically
+linked main executable are unavailable. Promotion lasts until unload.
 Each open keeps the dependency graph live until the matching close.
 Stop all callers before releasing their pointers.
 
@@ -156,7 +161,8 @@ A library package named math must supply libmath.so.MAJOR with a positive
 major version. The package version after the name is an independent,
 monotonically increasing release number. Publish math.ypkg and check.ypkg
 in the same signed-package catalog. After ypkg update, ypkg install check
-resolves the dependency. Use ypkg libs check to inspect the set and
+resolves the dependency. Use ypkg why NAME to trace installed dependents,
+ypkg libs check to inspect the set and
 ypkg run check to launch. Each launch transfers immutable snapshots of
 the declared libraries. This requires no package-cache access for the app.
 The loader maps them on demand, with private writable data per process.
@@ -478,9 +484,11 @@ in YARIX_PKG_CONFIG_PATH. Set YARIX_PKGCONF to select a host pkgconf binary.
 
 The [native CLI ports](../ports/native-cli/README.md) exercise string and
 token parsing, allocation overflow checks, in-place sorting, binary search,
-stream pushback and large integer formatting. The SDK also exposes getline,
+stream pushback and large integer formatting. pkgconf uses the SDK's
+strlcpy and strlcat. The C runtime also supplies strsep, posix_memalign,
+asprintf and emulated _Thread_local storage. The SDK also exposes getline,
 getdelim, pread, pwrite and private file and anonymous mappings. Handle short
-I/O. Private file mappings copy data and do not write through. For shared mappings see the next section. Collation is bytewise.
+I/O. Private file changes stay local to the mapping. For shared mappings see the next section. Collation is bytewise.
 This is a POSIX subset. See [measurements](phase9-6-performance.md).
 
 ## Shared files and threading
@@ -489,35 +497,41 @@ Phases 10.1 and 10.2 extend the native SDK on ARM64 and x86_64.
 Build the [optional SQLite, Lua and posixcheck programs](../ports/native10/README.md)
 to exercise these paths.
 
-- Private anonymous memory commits on first write. The x86_64 sandbox
-  keeps the charged allocation path. File data loads at mapping time.
-- Map a readable regular file with a page-aligned offset. Writable MAP_SHARED
-  requires a writable descriptor. The runtime retains the open file even
-  after close. The same process can map a page-aligned subrange of an
-  existing shared view of that inode, including a read-only descriptor
-  over a writable backing. Each view keeps its own write ceiling. A new
-  writable descriptor cannot upgrade a read-only backing. Other overlaps and
-  partial unmaps of shared file views return ENOTSUP. Private mappings copy.
+- Private anonymous memory commits on demand. The x86_64 sandbox
+  retains the charged allocation path. Private page-aligned, whole-page
+  ranges of immutable system files can use copy-on-write image backing.
+  Other private files are staged one page at a time. Zero pages need no
+  write into the destination on ARM64.
+- MAP_SHARED on a readable file requires a page-aligned offset. Writable
+  views require a writable descriptor. Overlapping ranges of the same
+  disk file share backing pages even across separate opens. Each view
+  retains its write ceiling and keeps the file alive after close.
+  Unmap a shared view in full. Partial shared unmaps return ENOTSUP.
 - Synchronize writers. MS_SYNC merges local edits with the file and requests
   file sync. MS_ASYNC currently performs immediate writeback without the
   durability request. Both refresh unmodified bytes. A subrange can flush
   the whole view. A writable view stores a byte-for-byte baseline to detect
   edits. Matching aliases reuse it. Read-only files need no baseline.
-- Fork preserves shared anonymous and file mappings. Independently opened
-  read-write descriptors share matching file ranges through a kernel cache
-  with up to 256 live entries. References expire with the last backing.
-  Different ranges and independent read-only opens need explicit msync
-  in the writer and reader. Concurrent unsynchronized edits can lose
-  changes. SDK read, write, pread, pwrite, fsync and unmap also synchronize.
+- Fork preserves shared anonymous and file mappings. The native
+  writable-volume cache keys pages by filesystem, inode and page offset.
+  Ordinary native descriptor writes update live cache pages. Use msync
+  before relying on the contents through ordinary file reads from other
+  processes. Synchronize concurrent edits to avoid lost updates.
   Writes past EOF do not extend the file. Size the file before mapping.
   Check MS_SYNC errors explicitly before exiting.
 - mprotect supports data protections including PROT_NONE, read-only and
   read-write. Executable upgrades are rejected. On x86_64 a protection
   request must fit a single native data mapping.
+- madvise accepts NORMAL, RANDOM and SEQUENTIAL as validated hints.
+  WILLNEED requests population. DONTNEED discards unlocked private
+  anonymous pages. mlock and munlock round the range to page boundaries.
+  Memory is nonpageable and the SDK prevents explicit discard of locked
+  ranges. Locks do not survive fork. See [VM and loader tests](phase14-vm-loader.md).
 - pthread barriers are reusable within one process. Workers inherit the
   signal mask. The SDK supports signal, raise, pthread_sigmask, sigpending,
-  sigaction and sigprocmask for HUP, INT, USR1, USR2, CONT and TERM.
-  Handlers support sa_mask, SA_NODEFER and SA_RESETHAND. Blocked
+  sigaction and sigprocmask for HUP, INT, USR1, USR2, PIPE, CHLD, TSTP,
+  WINCH, CONT and TERM.
+  Handlers support sa_mask, SA_NODEFER, SA_RESETHAND and limited SA_RESTART. Blocked
   signals coalesce until unblocked. SIGKILL cannot be caught or blocked.
   External handlers run via a user trampoline with a kernel-owned return
   frame. Repeated pending signals can coalesce. Use only async-signal-safe
@@ -642,8 +656,8 @@ objects that exchange a stat structure together.
   returns the copied byte count without adding a terminator.
 - flock supports shared and exclusive whole-file locks on data files.
   Duplicates share the open file description. The last close releases
-  ownership. Request LOCK_NB for EAGAIN on contention. A contended
-  blocking request returns ENOTSUP. Byte-range locks are not implemented.
+  ownership. Request LOCK_NB for EAGAIN on contention. Blocking requests
+  sleep until the conflicting lock is released. Byte-range locks are not implemented.
 - rewinddir resets the kernel position and discards buffered directory
   entries. mkstemps preserves the specified suffix.
 - The optional runtime built by `sdk/install aarch64 --cxx` includes musl

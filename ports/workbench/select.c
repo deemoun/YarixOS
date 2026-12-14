@@ -77,3 +77,35 @@ int pselect(int n, Set *r, Set *w, Set *x, const struct Timespec *ts, const void
         return fail(22);
     return wait_sets(n, r, w, x, 0, ts, mask, 1);
 }
+
+/* A single-threaded caller sending an unblocked signal to itself must run
+ * the handler before kill returns. libevent uses this to wake its own loop.
+ * Leave default dispositions and extended signal frames to LinuxRun. */
+extern int getpid(void);
+extern long syscall(long, ...);
+#ifdef __aarch64__
+enum { SendSignal = 129, Action = 134, Mask = 135 };
+#else
+enum { SendSignal = 62, Action = 13, Mask = 14 };
+#endif
+int kill(int pid, int sig) {
+    if (sig > 0 && sig <= 64 && pid == getpid() && sig != 9 && sig != 19 && sig != 18) {
+        struct { Set handler, flags, restorer, mask; } sa;
+        Set old, bit = 1UL << (sig - 1);
+        if (!syscall(Action, sig, 0L, &sa, 8L)) {
+            if (sa.handler == 1)
+                return 0;
+            if (sa.handler > 1 && !(sa.flags & (4UL | 0x80000000UL))) {
+                Set block = sa.mask | ((sa.flags & 0x40000000UL) ? 0 : bit);
+                if (!syscall(Mask, 0L, &block, &old, 8L)) {
+                    if (!(old & bit))
+                        ((void (*)(int))sa.handler)(sig);
+                    syscall(Mask, 2L, &old, 0L, 8L);
+                    if (!(old & bit))
+                        return 0;
+                }
+            }
+        }
+    }
+    return syscall(SendSignal, pid, sig);
+}

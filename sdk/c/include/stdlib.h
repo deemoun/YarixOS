@@ -44,6 +44,7 @@ char *realpath(const char *, char *);
 char *getenv(const char *);
 long strtol(const char *, char **, int);
 unsigned long strtoul(const char *, char **, int);
+int posix_memalign(void **, size_t, size_t);
 void *aligned_alloc(size_t, size_t);
 void *malloc(size_t);
 void *calloc(size_t, size_t);

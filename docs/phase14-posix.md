@@ -28,9 +28,9 @@ The native SDK exposes /dev/ptmx, /dev/pts/N and /dev/tty through its
 descriptor table. Allocate a master with posix_openpt(O_RDWR | O_NOCTTY),
 call grantpt and unlockpt, obtain the slave name using ptsname_r, then
 open the slave while the master is still available. Use forkpty for a
-controlling session. Slave names are local to the table. There is no global
-devpts mount or guarantee of name lookup after exec. Vim and tmux are
-outside the tested application set.
+controlling session. The kernel now publishes numbered slaves across exec. See
+[filesystem and terminal updates](phase14-fs-terminal.md) for the
+application tests and remaining limits.
 
 ## Threading and IPC
 

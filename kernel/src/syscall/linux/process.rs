@@ -157,7 +157,12 @@ pub(super) fn wait(state: &proc::LinuxState, a: [u64; 6]) -> KResult<u64> {
         .children
         .lock()
         .iter()
-        .filter(|(pid, _)| a[0] as i32 == -1 || **pid == a[0])
+        .filter(|(pid, child)| match a[0] as i32 {
+            -1 => true,
+            0 => child.group() == proc::current().group(),
+            group if group < -1 => child.group() == group.unsigned_abs() as u64,
+            wanted => **pid == wanted as u64,
+        })
         .map(|(_, c)| c.clone())
         .collect();
     if children.is_empty() {

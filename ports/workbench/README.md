@@ -1,7 +1,9 @@
-# Bash, Git and Midnight Commander on YarixOS
+# Terminal workbench on YarixOS
 
-Open Terminal and type `bash`, `git` or `mc`. All three are enabled by default on ARM64
-and x86_64. No shared folder or archive installation is needed. Use a writable
+Open Terminal and type `bash`, `git`, `mc`, `vim`, `htop`, `tmux` or `screen`.
+All are enabled by default on ARM64 and x86_64. Vim uses the Debian Tiny
+build. See [tested terminal workflows](../../docs/phase14-fs-terminal.md)
+for multiplexer examples and limitations. No shared folder or archive installation is needed. Use a writable
 directory such as /data for repositories.
 
 ```sh

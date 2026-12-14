@@ -35,14 +35,29 @@ impl<E: Clone> Registry<E> {
             .ok_or(-111)
     }
 }
-pub fn abstract_name(addr: &[u8]) -> Result<&[u8], i64> {
+pub fn socket_path(key: &[u8]) -> Option<&str> {
+    core::str::from_utf8(key.get(112..)?).ok()
+}
+pub fn path_key(path: &str, uid: u32) -> Vec<u8> {
+    let mut key = alloc::vec![0; 108];
+    key.extend_from_slice(&uid.to_ne_bytes());
+    key.extend_from_slice(path.as_bytes());
+    key
+}
+
+/// Filesystem-style stream addresses live in a per-user namespace. Keys
+/// exceed the longest possible abstract name, even with embedded NUL bytes.
+pub fn socket_name(addr: &[u8], uid: u32) -> Result<Vec<u8>, i64> {
     if addr.len() < 4 || addr.len() > 110 || addr[..2] != 1u16.to_ne_bytes() {
         return Err(-22);
     }
-    if addr[2] != 0 {
-        return Err(-97);
+    if addr[2] == 0 { return Ok(addr[3..].to_vec()); }
+    let path = addr[2..].split(|b| *b == 0).next().ok_or(-22)?;
+    if !path.starts_with(b"/data/") || path[6..].split(|b| *b == b'/')
+        .any(|part| part.is_empty() || part == b"." || part == b"..") {
+        return Err(-13);
     }
-    Ok(&addr[3..])
+    Ok(path_key(core::str::from_utf8(path).map_err(|_| -22)?, uid))
 }
 
 /// Both supported Linux ABIs use the 64-bit msghdr and iovec layouts. A stream

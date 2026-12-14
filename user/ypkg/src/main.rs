@@ -87,6 +87,10 @@ impl Package {
     fn tool(&self) -> Option<&'static str> {
         if self.id != "base" { return None; }
         match self.path.as_str() {
+            "/linux/workbench/libexec/vim" => Some("Vim 9.0 Tiny"),
+            "/linux/workbench/libexec/htop" => Some("htop 3.2.2"),
+            "/linux/workbench/libexec/tmux" => Some("tmux 3.3a"),
+            "/linux/workbench/libexec/screen" => Some("GNU Screen 4.9"),
             "/linux/workbench/libexec/bash" => Some("GNU Bash 5.2.15"),
             "/linux/bin/dn" => Some("Directory Navigator 1.1.21"),
             "/linux/workbench/libexec/git" => Some("Git 2.39.5"),
@@ -220,9 +224,11 @@ impl Db {
             db.available.push(p);
         }
         let mut seeded = false;
+        let mut tools_seeded = false;
         let mut bash_seeded = false;
         let mut dn_seeded = false;
         for line in text(&format!("{}/state", db.root))?.lines() {
+            if line == "terminal-v1" { tools_seeded = true; continue; }
             if line == "bash-v1" {
                 bash_seeded = true;
                 continue;
@@ -276,9 +282,10 @@ impl Db {
             });
         }
         // Seed fresh accounts and pre-workbench catalogs once. Explicit removals persist.
-        if !seeded || !dn_seeded || !bash_seeded {
+        if !seeded || !dn_seeded || !bash_seeded || !tools_seeded {
             for pkg in db.available.iter().filter(|p| {
                 p.tool().is_some() && !match p.manifest().name {
+                    "vim" | "htop" | "tmux" | "screen" => tools_seeded,
                     "bash" => bash_seeded,
                     "dn" => dn_seeded,
                     _ => seeded,
@@ -337,7 +344,7 @@ impl Db {
         Ok(format!("Verified {count} repository packages"))
     }
     fn store(&mut self, action: &str) -> R<String> {
-        let mut buf = String::from("saved\nworkbench-v1\ndn-v1\nbash-v1\n");
+        let mut buf = String::from("saved\nworkbench-v1\ndn-v1\nbash-v1\nterminal-v1\n");
         for (tag, list) in [("active", &self.active), ("previous", &self.previous)] {
             for i in list {
                 writeln!(
@@ -486,8 +493,25 @@ impl Db {
 fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
     let mut cmd = Command::new("/linux/bin/env").linux()
         .arg("LD_LIBRARY_PATH=/linux/workbench/lib:/linux/lib")
+        .arg("LOCPATH=/linux/workbench/locale")
+        .arg("LANG=C.UTF-8")
         .arg("PATH=/linux/workbench/libexec:/linux/bin");
+    if matches!(pkg.path.as_str(), "/linux/workbench/libexec/screen" | "/linux/workbench/libexec/bash") {
+        let uid = fs::raw::identity(identity::UID, 0, 0).map_err(|_| IO)? as u32;
+        let path = format!("/data/screen-{uid}");
+        if private(&path, uid).is_ok() {
+            cmd = cmd.arg(&format!("SCREENDIR={path}"));
+        }
+    }
     cmd = match pkg.path.as_str() {
+        "/linux/workbench/libexec/vim" | "/linux/workbench/libexec/htop"
+        | "/linux/workbench/libexec/tmux" | "/linux/workbench/libexec/screen" => cmd
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("TERMINFO=/linux/workbench/share")
+            .arg("TERM=xterm-256color")
+            .arg("SHELL=/linux/workbench/libexec/bash")
+            .arg("TMPDIR=/data").arg("TMUX_TMPDIR=/data")
+            .arg(&pkg.path),
         "/linux/workbench/libexec/bash" => cmd
             .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
             .arg("TERMINFO=/linux/workbench/share")
@@ -699,6 +723,7 @@ fn action(args: &[&str]) -> R<String> {
         }
         ["history"] => return Ok(db.history.join("\n")),
         ["libs", n] => return db.linked(n),
+        ["why", n] => return db.consumers(n),
         ["info", n] => return describe(&db, n),
         ["verify"] | ["verify", _] => {
             db.validate()?;
@@ -823,7 +848,7 @@ fn action(args: &[&str]) -> R<String> {
         }
         _ => {
             return Err(
-                "usage: ypkg search|list|info|libs|install|remove|update|upgrade|rollback|verify|permit|scope|history|run|center",
+                "usage: ypkg search|list|info|libs|why|install|remove|update|upgrade|rollback|verify|permit|scope|history|run|center",
             );
         }
     }
@@ -853,7 +878,7 @@ fn main() -> i32 {
     let mut argv = process::args();
     let invoked = argv.next().unwrap_or_default().rsplit('/').next();
     let mut args = Vec::new();
-    if let Some(tool @ ("git" | "mc" | "dn" | "bash")) = invoked {
+    if let Some(tool @ ("git" | "mc" | "dn" | "bash" | "vim" | "htop" | "tmux" | "screen")) = invoked {
         args.extend(["run", tool]);
     }
     args.extend(argv);

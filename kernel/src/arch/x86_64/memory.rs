@@ -198,7 +198,7 @@ const IMAGE_PAGE: u64 = 1 << 10;
 /// Software-only leaf bit. The cloned VMO mapping retains ownership across fork.
 pub const SHARED: u64 = 1 << 52;
 // Software PTE bit. A private, logically writable mapping of immutable storage.
-const COPY_ON_WRITE: u64 = 1 << 11;
+pub(super) const COPY_ON_WRITE: u64 = 1 << 11;
 #[repr(align(4096))]
 struct ZeroPage([u8; 4096]);
 static ZERO: ZeroPage = ZeroPage([0; 4096]);
@@ -502,6 +502,17 @@ impl Root {
         let needed = IMAGE_PAGE | COPY_ON_WRITE | USER | NX;
         if old & needed != needed { return false; }
         self.change_private(va, USER | WRITE | NX, true)
+    }
+
+    pub fn discard_zero(&self, va: usize) -> bool {
+        let Some(leaf) = self.private_leaf(va) else { return false };
+        // SAFETY: the caller verified a tracked lazy mapping on the serialized boot CPU.
+        let old = unsafe { *leaf };
+        let mut flags = old & (USER | NX | WRITE | NO_ACCESS);
+        if old & COPY_ON_WRITE != 0 { flags |= WRITE; }
+        self.release_private(va);
+        self.map_zero(va, flags);
+        true
     }
 
     pub fn protect_private(&self, va: usize, flags: u64) -> bool {

@@ -8,6 +8,34 @@ use super::*;
 use alloc::{rc::Rc, vec};
 use core::cell::Cell;
 use yarixos_abi::{self as abi, err, info, obj, rights, signals, sys};
+// Keep ordinary VMOs contiguous in metadata. File aliases alone need
+// independent per-page ownership across different mapping extents.
+pub(super) enum Frames {
+    Owned(Vec<memory::FramePage>),
+    Display(Rc<Vec<memory::FramePage>>),
+    Shared(Vec<Rc<memory::FramePage>>),
+}
+impl Frames {
+    fn len(&self) -> usize {
+        match self {
+            Self::Owned(v) => v.len(),
+            Self::Display(v) => v.len(),
+            Self::Shared(v) => v.len(),
+        }
+    }
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn get(&self, i: usize) -> Option<&memory::FramePage> {
+        match self {
+            Self::Owned(v) => v.get(i),
+            Self::Display(v) => v.get(i),
+            Self::Shared(v) => v.get(i).map(Rc::as_ref),
+        }
+    }
+}
+impl core::ops::Index<usize> for Frames {
+    type Output = memory::FramePage;
+    fn index(&self, i: usize) -> &Self::Output { self.get(i).unwrap() }
+}
 const HEAP: usize = 0x20_0000_0000;
 const MAX_HEAP: usize = 64 << 20;
 
@@ -36,7 +64,7 @@ pub(super) enum Object {
     Console,
     File(crate::image::Node, Rc<core::cell::Cell<usize>>),
     Channel(Endpoint),
-    Memory(Rc<Vec<memory::FramePage>>, u32),
+    Memory(Rc<Frames>, u32),
     Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>, Rc<Cell<u64>>, Rc<Cell<u32>>),
 }
 pub(super) struct ProcessState {
@@ -63,7 +91,7 @@ pub(super) struct ProcessState {
     dso_slots: u16,
     terminal: bool,
     handles: Vec<Option<Object>>,
-    pub(super) mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize, bool)>,
+    pub(super) mappings: Vec<(usize, Rc<Frames>, usize, usize, bool)>,
     main: Option<alloc::sync::Weak<Thread>>,
     workers: Vec<alloc::sync::Weak<Thread>>,
     exit: Rc<Cell<Option<i64>>>,
@@ -180,6 +208,7 @@ fn worker_thread(current: &Thread, id: usize, frame: Frame) -> Arc<Thread> {
                 id,
                 waiting: Default::default(),
                 deadline: Cell::new(u64::MAX),
+                lock_wait: Cell::new(None),
                 futex: Cell::new(None),
                 terminated: Default::default(),
                 fp: UnsafeCell::new(FpState::initial()),
@@ -218,7 +247,7 @@ pub(super) fn deliver(task: &Thread, f: &mut Frame, fp: &FpState) {
 }
 
 fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
+    if !matches!(sig, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
         return Err(err::INVALID);
     }
     let id = pid.checked_add(5).ok_or(err::INVALID)?;
@@ -242,7 +271,7 @@ fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64
             return Err(err::ACCESS);
         }
         if matches!(sig, 17 | 28) && state.signal_entry == 0 { return Ok(()); }
-        if sig == 19 || (sig == 20 && state.signal_entry == 0) {
+        if sig == 19 || (matches!(sig, 20..=22) && state.signal_entry == 0) {
             if !state.stopped.replace(true) {
                 state.event.set(signals::STOPPED);
                 let tasks: Vec<_> = s.queue.iter().filter(|v| v.pid == id).cloned().collect();
@@ -360,7 +389,11 @@ pub(super) fn wake(s: &mut Scheduler) {
         if p.stopped.get() { continue; }
         let interrupted = p.pending.get() != 0 && p.interrupted.is_none()
             && s.parked[i].id == s.parked[i].pid;
-        if interrupted || p.lx.wait_ready() || s.parked[i]
+        let lock_ready = s.parked[i].lock_wait.get().is_some_and(|(ino, exclusive)| {
+            !s.file_locks.iter().any(|(key, owner, ex)| *key == ino && (*ex || exclusive)
+                && owner.strong_count() != 0)
+        });
+        if interrupted || lock_ready || p.lx.wait_ready() || s.parked[i]
             .waiting
             .borrow()
             .iter()
@@ -369,10 +402,11 @@ pub(super) fn wake(s: &mut Scheduler) {
             || s.parked[i].deadline.get() <= s.ticks * 10_000_000
         {
             let task = s.parked.swap_remove(i);
+            task.lock_wait.set(None);
             if interrupted {
                 // SAFETY: this task is off both queues and its saved trap frame is private.
                 let frame = unsafe { &mut *task.context.get() };
-                if frame.vector == 128 && frame.rax == sys::OBJECT_WAIT_MANY {
+                if frame.vector == 128 && matches!(frame.rax, sys::OBJECT_WAIT_MANY | sys::FILE_LOCK) {
                     // The scheduler rewound the blocked int 0x80. Complete it with EINTR.
                     frame.rip += 2;
                     frame.rax = (-err::CANCELED) as u64;
@@ -383,6 +417,30 @@ pub(super) fn wake(s: &mut Scheduler) {
         }
     }
 }
+pub(super) struct Activity {
+    sender: Endpoint,
+    observer: usize,
+    dropped: u64,
+}
+
+fn note(s: &mut Scheduler, op: &str, path: &str, n: Option<usize>, to: Option<&str>) {
+    use core::fmt::Write;
+    let Some(session) = s.activity.as_mut() else { return };
+    if session.sender.signals() & signals::PEER_CLOSED != 0 {
+        s.activity = None;
+        return;
+    }
+    if session.observer == s.current.pid { return; }
+    let name = core::str::from_utf8(&s.current.name).unwrap_or("?").trim_end_matches('\0');
+    let mut line = alloc::format!("{}\t{}\t{}\t{op}\t", session.dropped, s.ticks * 10, s.current.pid - 5);
+    if let Some(count) = n { let _ = write!(line, "{count}"); } else { line.push('-'); }
+    let _ = write!(line, "\t{}\t/data{}", name.escape_debug(), path.escape_debug());
+    if let Some(dst) = to { let _ = write!(line, " -> /data{}", dst.escape_debug()); }
+    session.dropped = if session.sender.send(line.into_bytes(), Vec::new()).is_ok() {
+        0
+    } else { session.dropped.saturating_add(1) };
+}
+
 pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result<Option<i64>, i64> {
     let current = s.current.clone();
     let root = &current.root;
@@ -986,7 +1044,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 }
                 pages.push(frame);
             }
-            p.add(Object::Memory(Rc::new(pages), rights::EXECUTE))?
+            p.add(Object::Memory(Rc::new(Frames::Owned(pages)), rights::EXECUTE))?
         }
         sys::DISPLAY_BRIGHTNESS | sys::DISPLAY_INFO | sys::DISPLAY_FRAMEBUFFER | sys::DISPLAY_PRESENT | sys::DISPLAY_SET_MODE => {
             let Object::Display(frames, seq) = p.get(a)?.clone() else {
@@ -1019,7 +1077,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     if b != 0 {
                         return Err(err::UNSUPPORTED);
                     }
-                    p.add(Object::Memory(frames.borrow().clone(), rights::WRITE))?
+                    p.add(Object::Memory(Rc::new(Frames::Display(frames.borrow().clone())), rights::WRITE))?
                 }
                 _ => {
                     if c > abi::display::RECTS_MAX {
@@ -1126,6 +1184,27 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     let (_, child) = peers().find(|(pid, _)| *pid + 5 == *id).ok_or(err::NOT_FOUND)?;
                     if !child.linux || child.parent != (current.pid - 5) as u64 { return Err(err::ACCESS); }
                     child.lx.foreground.get() as i64
+                }
+                PTY_PUBLISH => {
+                    let (Object::Channel(master), Object::Channel(slave)) = (p.get(b)?, p.get(c)?) else {
+                        return Err(err::WRONG_TYPE);
+                    };
+                    s.ptys.retain(channel::Published::live);
+                    if s.ptys.len() >= 128 || s.ptys.iter().any(|e| e.matches(&master) || e.matches(&slave)) { return Err(err::BUSY); }
+                    let entry = channel::Published::new(&master, &slave, p.uid).ok_or(err::INVALID)?;
+                    let number = entry.number;
+                    s.ptys.push(entry);
+                    number as i64
+                }
+                PTY_UNLOCK => {
+                    let Object::Channel(master) = p.get(b)? else { return Err(err::WRONG_TYPE); };
+                    s.ptys.iter_mut().find(|e| e.matches(&master)).ok_or(err::NOT_FOUND)?.unlocked = true;
+                    0
+                }
+                PTY_OPEN => {
+                    let entry = s.ptys.iter().find(|e| e.number as usize == b && e.live()).ok_or(err::NOT_FOUND)?;
+                    if !entry.unlocked || (p.uid != 0 && p.uid != entry.uid) { return Err(err::ACCESS); }
+                    p.add(Object::Channel(entry.open().ok_or(err::NOT_FOUND)?))?
                 }
                 TTY_SIZE..=TTY_SESSION => {
                     let Object::Channel(ch) = p.get(b)? else { return Err(err::WRONG_TYPE); };
@@ -1239,6 +1318,14 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 }
                 MASK if b as u64 == KEEP => p.mask as i64,
                 MASK if b <= 0o777 => core::mem::replace(&mut p.mask, b as u16) as i64,
+                FCHOWN => {
+                    let Object::Disk(file, _, _) = p.get(b)? else { return Err(err::READ_ONLY) };
+                    let (uid, gid) = (c as u32, (c >> 32) as u32);
+                    crate::disk::chown_inode(file.ino, (uid != u32::MAX).then_some(uid),
+                        (gid != u32::MAX).then_some(gid))?;
+                        note(s, "Chown", &file.path, None, None);
+                    0
+                }
                 CHOWN => {
                     let path = disk_path(&bytes(b, c, 4096)?)?.ok_or(err::READ_ONLY)?;
                     crate::disk::chown(
@@ -1246,6 +1333,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                         (d as u64 != KEEP).then_some(d as u32),
                         (f.r8 != KEEP).then_some(f.r8 as u32),
                     )?;
+                    note(s, "Chown", &path, None, None);
                     0
                 }
                 GET | REPLACE | SWITCH => {
@@ -1295,6 +1383,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if b > 0o3777 { return Err(err::INVALID); }
             let Object::Disk(file, _, _) = p.get(a)? else { return Err(err::READ_ONLY) };
             crate::disk::chmod(file.ino, b as u16)?;
+            note(s, "Chmod", &file.path, None, None);
             0
         }
         sys::FILE_LOCK => {
@@ -1303,23 +1392,44 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             let owner = Rc::downgrade(&file);
             let mode = b & !4;
             s.file_locks.retain(|(_, weak, _)| weak.strong_count() != 0 && !weak.ptr_eq(&owner));
+            if mode == 8 { note(s, "Unlock", &file.path, None, None); }
             if mode != 8 {
                 if s.file_locks.iter().any(|(ino, _, ex)| *ino == file.ino && (*ex || mode == 2)) {
-                    return Err(if b & 4 != 0 { err::SHOULD_WAIT } else { err::UNSUPPORTED });
+                    if b & 4 != 0 { return Err(err::SHOULD_WAIT); }
+                    current.lock_wait.set(Some((file.ino, mode == 2)));
+                    current.waiting.borrow_mut().clear();
+                    current.deadline.set(abi::DEADLINE_INFINITE);
+                    s.parked.push(current.clone());
+                    return Ok(None);
                 }
                 s.file_locks.push((file.ino, owner, mode == 2));
+                note(s, if mode == 2 { "Lock exclusive" } else { "Lock shared" }, &file.path, None, None);
             }
             0
+        }
+        sys::FS_ACTIVITY => {
+            let Object::Resource(mask) = p.get(a)? else { return Err(err::WRONG_TYPE); };
+            if mask & rights::FILE_INSPECT == 0 { return Err(err::ACCESS); }
+            if s.activity.as_ref().is_some_and(|v| v.sender.signals() & signals::PEER_CLOSED == 0) {
+                return Err(err::BUSY);
+            }
+            let (sender, mut receiver) = Endpoint::pair();
+            receiver.rights = rights::READ | rights::WAIT;
+            let handle = p.add(Object::Channel(receiver))?;
+            s.activity = Some(Activity { sender, observer: current.pid, dropped: 0 });
+            handle
         }
         sys::FS_CHMOD => {
             if c > 0o3777 { return Err(err::INVALID); }
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
             crate::disk::chmod(crate::disk::lookup(&path)?, c as u16)?;
+            note(s, "Chmod", &path, None, None);
             0
         }
         sys::FS_UNLINK | sys::FS_RMDIR => {
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
             crate::disk::remove(&path, f.rax == sys::FS_RMDIR)?;
+            note(s, if f.rax == sys::FS_RMDIR { "Rmdir" } else { "Unlink" }, &path, None, None);
             0
         }
         sys::FS_RENAME => {
@@ -1328,6 +1438,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if from.is_some() != to.is_some() { return Err(err::CROSS_DEVICE); }
             let (Some(from), Some(to)) = (from, to) else { return Err(err::READ_ONLY) };
             crate::disk::rename(&from, &to)?;
+            note(s, "Rename", &from, None, Some(&to));
             0
         }
         sys::DEBUG_WRITE => {
@@ -1341,7 +1452,10 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
         sys::HANDLE_CLOSE => {
             let writable = matches!(p.get(a)?, Object::Disk(_, flags, _) if flags & abi::fs::WRITE != 0);
             let result = if writable { crate::disk::sync() } else { Ok(()) };
+            let last_file_view = matches!(p.get(a)?, Object::Memory(frames, _)
+                if Rc::strong_count(frames) == 1 && matches!(frames.as_ref(), Frames::Shared(_)));
             p.handles[a - 1] = None;
+            if last_file_view { s.file_pages.retain(|_, page| page.strong_count() != 0); }
             result?;
             0
         }
@@ -1519,45 +1633,45 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame.0 as *mut u8, chunk.len()); }
                 frames.push(frame);
             }
-            let frames=Rc::new(frames);
+            let frames=Rc::new(Frames::Owned(frames));
             if s.libraries.len()<64 {s.libraries.push((id,Rc::downgrade(&frames)));}
             p.add(Object::Memory(frames, rights::EXECUTE))?
         }
         sys::VMO_CREATE if b == abi::vm::FILE_SHARED as usize => {
             let Object::Disk(ino, flags, _) = p.get(c)? else { return Err(err::UNSUPPORTED); };
-            let need = abi::fs::READ | abi::fs::WRITE;
-            if flags & need != need { return Err(err::ACCESS); }
+            if flags & abi::fs::READ == 0 { return Err(err::ACCESS); }
+            let extra = if flags & abi::fs::WRITE != 0 { rights::WRITE } else { 0 };
             if a == 0 || a > MAX_HEAP || !d.is_multiple_of(4096) || d.checked_add(a).is_none() {
                 return Err(err::INVALID);
             }
             let ino = ino.ino;
             let stat = crate::disk::stat(ino)?;
             if stat.kind != abi::fs::KIND_FILE { return Err(err::INVALID); }
-            let key = [stat.fs_id, stat.ino, d as u64, a as u64];
-            s.file_pages.retain(|(_, v)| v.strong_count() != 0);
-            let frames = if let Some(v) = s.file_pages.iter().find(|e| e.0 == key).and_then(|e| e.1.upgrade()) {
-                v
-            } else {
-                let count = a.div_ceil(4096);
-                if s.file_pages.len() >= 256 || memory::available() < count + 1024 { return Err(err::NO_MEMORY); }
-                let mut pages = Vec::with_capacity(count);
-                for off in (0..a).step_by(4096) {
-                    let frame = memory::FramePage(memory::pages(0));
-                    // SAFETY: freshly allocated, identity-mapped frame, private until publication.
-                    let buf = unsafe { core::slice::from_raw_parts_mut(frame.0 as *mut u8, (a-off).min(4096)) };
-                    let mut done = 0;
-                    while done < buf.len() {
-                        let n = crate::disk::read(ino, (d+off+done) as _, &mut buf[done..])?;
-                        if n == 0 { break; }
-                        done += n;
-                    }
+            let count = a.div_ceil(4096);
+            let mut pages = Vec::new();
+            pages.try_reserve_exact(count).map_err(|_| err::NO_MEMORY)?;
+            s.file_pages.retain(|_, v| v.strong_count() != 0);
+            for off in (0..a).step_by(4096) {
+                let key = [stat.fs_id, stat.ino, (d + off) as u64];
+                if let Some(frame) = s.file_pages.get(&key).and_then(alloc::rc::Weak::upgrade) {
                     pages.push(frame);
+                    continue;
                 }
-                let v = Rc::new(pages);
-                s.file_pages.push((key, Rc::downgrade(&v)));
-                v
-            };
-            p.add(Object::Memory(frames, rights::WRITE))?
+                if memory::available() <= 1024 { return Err(err::NO_MEMORY); }
+                let frame = Rc::new(memory::FramePage(memory::pages(0)));
+                // SAFETY: fresh zeroed identity-mapped page, unpublished until the read finishes.
+                let buf = unsafe { core::slice::from_raw_parts_mut(frame.0 as *mut u8, 4096) };
+                let mut done = 0;
+                while done < buf.len() {
+                    let n = crate::disk::read(ino, (d + off + done) as _, &mut buf[done..])?;
+                    if n == 0 { break; }
+                    done += n;
+                }
+                s.file_pages.insert(key, Rc::downgrade(&frame));
+                pages.push(frame);
+            }
+            let frames = Rc::new(Frames::Shared(pages));
+            p.add(Object::Memory(frames, extra))?
         }
         sys::VMO_CREATE => {
             if b != 0 { return Err(err::INVALID); }
@@ -1569,19 +1683,28 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 return Err(err::NO_MEMORY);
             }
             p.add(Object::Memory(
-                Rc::new(
+                Rc::new(Frames::Owned(
                     (0..count)
                         .map(|_| memory::FramePage(memory::pages(0)))
                         .collect(),
-                ),
+                )),
                 rights::WRITE,
             ))?
         }
         sys::VM_MAP => {
-            let lazy = a == 0 && d == abi::vm::LAZY as usize;
+            let lazy = d == abi::vm::LAZY as usize;
+            let image = if lazy && a != 0 {
+                let Object::File(node, _) = p.get(a)? else { return Err(err::UNSUPPORTED); };
+                let end = b.checked_add(c).ok_or(err::INVALID)?;
+                let bytes = node.data.and_then(|data| data.get(b..end)).ok_or(err::UNSUPPORTED)?;
+                if !c.is_multiple_of(4096) || !(bytes.as_ptr() as usize).is_multiple_of(4096) {
+                    return Err(err::UNSUPPORTED);
+                }
+                Some(bytes)
+            } else { None };
             let (frames, extra) = if lazy {
-                if b != 0 || p.sandbox.bits() != 0 { return Err(err::ACCESS); }
-                (Rc::new(Vec::new()), rights::WRITE)
+                if (image.is_none() && b != 0) || p.sandbox.bits() != 0 { return Err(err::ACCESS); }
+                (Rc::new(Frames::Owned(Vec::new())), rights::WRITE)
             } else if let Object::Memory(frames, extra) = p.get(a)?.clone() {
                 (frames, extra)
             } else { return Err(err::WRONG_TYPE); };
@@ -1620,7 +1743,11 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if lazy && memory::available() < len.div_ceil(2 << 20) + 1024 { return Err(err::NO_MEMORY); }
             for off in (0..len).step_by(4096) {
                 if lazy {
-                    root.map_zero(start + off, USER | WRITE | NX);
+                    if let Some(bytes) = image {
+                        root.map_image(start + off, &bytes[off..off+4096], USER | memory::COPY_ON_WRITE | NX);
+                    } else {
+                        root.map_zero(start + off, USER | WRITE | NX);
+                    }
                     continue;
                 }
                 root.map_borrowed(
@@ -1640,6 +1767,20 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             p.mappings.push((start, frames, b, len, extra == rights::WRITE));
             start as i64
         }
+        sys::VM_PROTECT if (abi::vm::CHECK_RANGE as usize..=abi::vm::DISCARD_PRIVATE as usize).contains(&c) => {
+            let end = a.checked_add(b).ok_or(err::INVALID)?;
+            if b == 0 || !a.is_multiple_of(4096) || !end.is_multiple_of(4096) { return Err(err::INVALID); }
+            let (_, frames, _, _, _) = p.mappings.iter().find(|(start, _, _, len, _)|
+                *start <= a && end <= start + len).ok_or(err::NO_MEMORY)?;
+            if c == abi::vm::DISCARD_PRIVATE as usize {
+                if !frames.is_empty() { return Err(err::UNSUPPORTED); }
+                for va in (a..end).step_by(4096) {
+                    if !root.discard_zero(va) { return Err(err::NO_MEMORY); }
+                }
+            }
+            // Every present page, including the shared zero page, is nonpageable.
+            0
+        }
         sys::VM_PROTECT => {
             // Native data VMOs only. Never turn executable library pages into writable data.
             if !a.is_multiple_of(4096) || b == 0 || c > 3 {
@@ -1647,8 +1788,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             }
             let size = b.checked_next_multiple_of(4096).ok_or(err::INVALID)?;
             let end = a.checked_add(size).ok_or(err::INVALID)?;
-            if !p.mappings.iter().any(|(start, _, _, len, writable)| {
-                *writable && *start <= a && end <= start + len
+            if !p.mappings.iter().any(|(start, frames, _, len, writable)| {
+                (*writable || (c <= 1 && matches!(frames.as_ref(), Frames::Shared(_))))
+                    && *start <= a && end <= start + len
             }) {
                 return Err(err::ACCESS);
             }
@@ -1688,6 +1830,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if end < base + len {
                 p.mappings
                     .push((end, frames, offset + end - base, base + len - end, writable));
+            } else if Rc::strong_count(&frames) == 1 && matches!(frames.as_ref(), Frames::Shared(_)) {
+                drop(frames);
+                s.file_pages.retain(|_, page| page.strong_count() != 0);
             }
             0
         }
@@ -1723,7 +1868,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     let mode = if flags & abi::fs::PRIVATE_CREATE != 0 { 0o600 } else { abi::fs::creation_mode(d as u64, 0o666) };
                     let flags = flags & !abi::fs::PRIVATE_CREATE;
                     let ino = crate::disk::open_mode(&path, flags, mode & !p.mask)?;
-                    p.add(Object::Disk(Rc::new(ino), flags, Rc::default()))?
+                    let handle = p.add(Object::Disk(Rc::new(ino), flags, Rc::default()))?;
+                    note(s, "Open", &path, None, None);
+                    handle
                 }
                 sys::FS_STAT => {
                     if d < 64 {
@@ -1734,6 +1881,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 }
                 _ => {
                     crate::disk::mkdir_mode(&path, abi::fs::creation_mode(c as u64, 0o777) & !p.mask)?;
+                    note(s, "Mkdir", &path, None, None);
                     0
                 }
             }
@@ -1765,6 +1913,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                         return Err(err::OUT_OF_RANGE);
                     }
                     crate::disk::truncate(ino.ino, b as u64)?;
+                    note(s, "Truncate", &ino.path, Some(b), None);
                     0
                 }
                 sys::FILE_SYNC => {
@@ -1779,6 +1928,13 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     0
                 }
                 sys::FILE_SEEK => {
+                    if matches!(c as u32, abi::fs::SEEK_DATA | abi::fs::SEEK_HOLE) {
+                        if b > i64::MAX as usize { return Err(err::INVALID); }
+                        let pos = crate::disk::seek_extent(ino.ino, b as u64, c as u32 == abi::fs::SEEK_DATA)?
+                            .ok_or(err::NOT_FOUND)?;
+                        cursor.set(pos as usize);
+                        return Ok(Some(pos as i64));
+                    }
                     let base = match c as u32 {
                         abi::fs::SEEK_SET => 0,
                         abi::fs::SEEK_CUR => cursor.get(),
@@ -1828,6 +1984,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     if f.rax == sys::FILE_READ {
                         cursor.set(off + n);
                     }
+                    note(s, "Read", &ino.path, Some(n), None);
                     n as i64
                 }
                 _ => {
@@ -1843,9 +2000,25 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     };
                     let data = bytes(b, c.min(4096), 4096)?;
                     let n = crate::disk::write(ino.ino, off as _, &data)?;
+                    let mut done = 0;
+                    while done < n && !s.file_pages.is_empty() {
+                        let pos = off + done;
+                        let within = pos % 4096;
+                        let count = (4096 - within).min(n - done);
+                        // The native writable volume has filesystem ID 2.
+                        let key = [2, ino.ino, (pos - within) as u64];
+                        if let Some(frame) = s.file_pages.get(&key).and_then(alloc::rc::Weak::upgrade) {
+                            // SAFETY: the live frame is identity-mapped. Both ranges are bounded
+                            // and the syscall staging buffer is separate from the mapped file.
+                            unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(),
+                                (frame.0 + within) as *mut u8, count); }
+                        }
+                        done += count;
+                    }
                     if f.rax == sys::FILE_WRITE {
                         cursor.set(off + n);
                     }
+                    note(s, "Write", &ino.path, Some(n), None);
                     n as i64
                 }
             }

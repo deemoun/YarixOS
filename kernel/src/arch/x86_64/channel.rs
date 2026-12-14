@@ -27,7 +27,7 @@ impl Drop for Message {
 use yarixos_abi::{limits, signals};
 
 type Queue = RefCell<VecDeque<Message>>;
-pub(super) enum Local { New(Endpoint), Bound(Vec<u8>), Connected(u64) }
+pub(super) enum Local { Pty(Option<Endpoint>, bool), New(Endpoint), Bound(Vec<u8>), Connected(u64) }
 #[derive(Clone)]
 pub(super) struct Endpoint {
     pub local: Rc<RefCell<Option<Local>>>,
@@ -156,5 +156,39 @@ impl Endpoint {
         let r = f(&data[*consumed..], handles)?;
         q.pop_front();
         Ok(r)
+    }
+}
+
+/// A namespace entry never keeps either terminal endpoint alive.
+pub(super) struct Published {
+    pub number: u32,
+    pub uid: u32,
+    pub unlocked: bool,
+    initial: Weak<RefCell<Option<Local>>>,
+    master: Weak<Queue>,
+    slave: Weak<Queue>,
+    tty: Weak<yarixos_abi::PtyState>,
+}
+impl Published {
+    pub fn new(master: &Endpoint, slave: &Endpoint, uid: u32) -> Option<Self> {
+        let tty = master.tty.as_ref()?;
+        let access = yarixos_abi::rights::BASIC | yarixos_abi::rights::READ | yarixos_abi::rights::WRITE;
+        if !Rc::ptr_eq(tty, slave.tty.as_ref()?) || !master.peer.ptr_eq(&Rc::downgrade(&slave.inbox))
+            || master.rights & slave.rights & access != access { return None; }
+        static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+        *master.local.borrow_mut() = Some(Local::Pty(Some(slave.clone()), false));
+        Some(Self { initial: Rc::downgrade(&master.local), number: NEXT.fetch_add(1, Ordering::Relaxed), uid, unlocked: false,
+            master: Rc::downgrade(&master.inbox), slave: Rc::downgrade(&slave.inbox), tty: Rc::downgrade(tty) })
+    }
+    pub fn live(&self) -> bool { self.master.strong_count() != 0 && self.slave.strong_count() != 0 }
+    pub fn matches(&self, ch: &Endpoint) -> bool { self.master.ptr_eq(&Rc::downgrade(&ch.inbox)) }
+    pub fn open(&self) -> Option<Endpoint> {
+        use yarixos_abi::rights;
+        let inbox = self.slave.upgrade()?;
+        if let Some(initial) = self.initial.upgrade()
+            && let Some(Local::Pty(slave, _)) = initial.borrow_mut().as_mut() { slave.take(); }
+        Some(Endpoint { local: Default::default(), inbox, peer: self.master.clone(),
+            rights: rights::BASIC | rights::READ | rights::WRITE, terminal: true,
+            tty: Some(self.tty.upgrade()?), nonblocking: Default::default() })
     }
 }
