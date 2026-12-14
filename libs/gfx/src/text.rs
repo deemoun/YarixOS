@@ -422,6 +422,15 @@ impl GlyphCache {
         self.luts = build_luts(c);
     }
 
+    /// Select one-bit coverage for pixel-style text without changing font metrics.
+    pub fn set_monochrome(&mut self, enabled: bool) {
+        self.luts = if enabled {
+            [core::array::from_fn(|i| if i >= 98 { 255 } else { 0 }); LUT_BUCKETS]
+        } else {
+            build_luts(self.contrast)
+        };
+    }
+
     /// Coverage LUT for text of color `c`.
     fn lut_for(&self, c: Color) -> &[u8; 256] {
         let [r, g, b, _] = c.to_rgba();

@@ -207,7 +207,7 @@ mod automation;
 
 pub use conn::{Connection, Window, WindowOptions};
 pub use context::{Context, MAX_WATCHES, SourceId};
-pub use run::{EXIT_DISCONNECTED, run};
+pub use run::{EXIT_DISCONNECTED, WindowSession, run};
 pub use yarixos_proto::{Event, Request, Resolution, Setting, Settings, WindowKind, WindowStates};
 
 use yarixos_rt::sync::Once;

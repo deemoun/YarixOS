@@ -1,0 +1,528 @@
+//! The local arena occupies the NE-declared heap, below the initial stack.
+//! Global blocks have distinct selectors and are never host addresses.
+use super::*;
+#[derive(Default)]
+pub(super) struct Heap {
+    blocks: Vec<Block>,
+    dll_arenas: Vec<(u16, core::ops::Range<usize>, Vec<Block>)>,
+    pub(super) globals: Vec<Block>,
+    refs: [u16; 5],
+    cmdline: u16,
+    pub(super) delta: Option<u16>,
+}
+pub(super) struct Block {
+    addr: u16,
+    handle: u16,
+    size: usize,
+    locks: u16,
+    movable: bool,
+}
+impl Block {
+    fn new(addr: u16, size: usize, flags: u16) -> Self {
+        Self {
+            addr,
+            handle: addr,
+            size,
+            locks: 0,
+            movable: flags & 2 != 0,
+        }
+    }
+    fn lock(&mut self) -> u16 {
+        if self.movable {
+            self.locks = self.locks.saturating_add(1)
+        }
+        self.addr
+    }
+    fn unlock(&mut self) -> u16 {
+        self.locks = self.locks.saturating_sub(1);
+        (self.locks != 0) as u16
+    }
+}
+const MODULES: [&[u8]; 5] = [b"KERNEL", b"USER", b"GDI", b"COMMDLG", b"CARDS"];
+impl Cpu {
+    pub(super) fn local_addr(&self, h: u16) -> Result<u16> {
+        self.heap
+            .blocks
+            .iter()
+            .find(|b| h != 0 && b.handle == h)
+            .map(|b| b.addr)
+            .ok_or(Error::Address)
+    }
+    fn alloc_local(&mut self, n: usize, flags: u16) -> Result<u16> {
+        if self.heap.blocks.len() >= 1024 {
+            return Ok(0);
+        }
+        let mut addr = self.image.local.start.max(2).next_multiple_of(2);
+        let mut slot = 0;
+        for b in &self.heap.blocks {
+            if addr + n <= b.addr as usize {
+                break;
+            }
+            addr = b.addr as usize + b.size;
+            slot += 1;
+        }
+        if !self.grow_local(addr + n) {
+            return Ok(0);
+        }
+        self.buffer((self.image.instance, addr as u16), n)?.fill(0);
+        self.heap
+            .blocks
+            .insert(slot, Block::new(addr as u16, n, flags));
+        Ok(addr as u16)
+    }
+    fn grow_local(&mut self, end: usize) -> bool {
+        if end <= self.image.local.end {
+            return true;
+        }
+        let ds = (self.image.instance >> 3) as usize - 1;
+        if end > 65536
+            || self.image.local.end != self.image.segments[ds].bytes.len()
+            || self
+                .image
+                .segments
+                .iter()
+                .map(|s| s.bytes.len())
+                .sum::<usize>()
+                + end
+                - self.image.local.end
+                > 4 * 1024 * 1024
+        {
+            return false;
+        }
+        self.image.segments[ds].bytes.resize(end, 0);
+        self.image.local.end = end;
+        true
+    }
+    pub(super) fn lookup_proc(&mut self, host: &mut impl Host) -> Result<u16> {
+        let p = self.ptr()?;
+        let h = self.pop()?;
+        self.reg[2] = 0;
+        let sym = if p.0 == 0 {
+            None
+        } else {
+            Some(self.string(p)?.as_bytes())
+        };
+        let ordinal = if sym.is_none() { p.1 } else { 0 };
+        if let Some(lib) = self.image.libraries.get(h.wrapping_sub(128) as usize) {
+            let ordinal = sym.and_then(|s| lib.ordinal(s)).unwrap_or(ordinal);
+            if let Some((seg, off)) = lib.find(p.1, sym) {
+                host.trace(self.last, &lib.name, b"EXPORT", ordinal);
+                self.reg[2] = seg;
+                return Ok(off);
+            }
+            host.trace(self.last, &lib.name, b"MISSING_EXPORT", ordinal);
+        } else if let Some(module) = MODULES.get(h.wrapping_sub(64) as usize) {
+            if let Some(id) = resolve(module, p.1, sym) {
+                host.trace(self.last, module, b"RESOLVED", API[id].1);
+                self.reg[2] = GATE;
+                return Ok(id as u16);
+            }
+            host.trace(self.last, module, b"MISSING_PROC", ordinal);
+        } else {
+            host.trace(self.last, b"UNKNOWN", b"MISSING_MODULE", ordinal)
+        }
+        Ok(0)
+    }
+    pub(super) fn kernel_call(&mut self, op: Api) -> Result<u16> {
+        use Api::*;
+        // Each auto-data selector owns a distinct local arena. Global blocks
+        // and module handles stay shared across the task.
+        if matches!(
+            op,
+            LocalAlloc
+                | LocalInit
+                | LocalSize
+                | LocalFree
+                | LocalFlags
+                | LocalCompact
+                | LocalLock
+                | LocalUnlock
+                | LocalReAlloc
+        ) && self.image.ds != 0
+            && self.image.ds != self.image.instance
+            && let Some(lib) = self
+                .image
+                .libraries
+                .iter()
+                .find(|l| l.data == self.image.ds)
+        {
+            let ds = lib.data;
+            let end = self.seg(ds)?.bytes.len();
+            let mut arena = if let Some(i) = self.heap.dll_arenas.iter().position(|v| v.0 == ds) {
+                self.heap.dll_arenas.swap_remove(i)
+            } else {
+                (ds, end - lib.heap as usize..end, Vec::new())
+            };
+            let instance = core::mem::replace(&mut self.image.instance, ds);
+            core::mem::swap(&mut arena.1, &mut self.image.local);
+            core::mem::swap(&mut arena.2, &mut self.heap.blocks);
+            let result = self.kernel_call(op);
+            core::mem::swap(&mut arena.1, &mut self.image.local);
+            core::mem::swap(&mut arena.2, &mut self.heap.blocks);
+            self.heap.dll_arenas.push(arena);
+            self.image.instance = instance;
+            return result;
+        }
+        match op {
+            Lstrcmp | Lstrcmpi => {
+                let b = self.ptr()?;
+                let a = self.ptr()?;
+                let (a, b) = (self.string(a)?, self.string(b)?);
+                let order = if matches!(op, Lstrcmpi) {
+                    a.bytes()
+                        .map(|c| c.to_ascii_lowercase())
+                        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+                } else {
+                    a.cmp(b)
+                };
+                Ok(order as i16 as u16)
+            }
+            GetModuleUsage => {
+                let h = self.pop()?;
+                Ok(if h == self.image.instance {
+                    1
+                } else {
+                    self.heap
+                        .refs
+                        .get(h.wrapping_sub(64) as usize)
+                        .copied()
+                        .unwrap_or(0)
+                })
+            }
+            GlobalHandle => {
+                let sel = self.pop()?;
+                let h = if self.heap.globals.iter().any(|b| b.addr == sel) {
+                    sel
+                } else {
+                    0
+                };
+                self.reg[2] = h;
+                Ok(h)
+            }
+            LocalFlags | GlobalFlags => {
+                let h = self.pop()?;
+                let pool = if matches!(op, LocalFlags) {
+                    &self.heap.blocks
+                } else {
+                    &self.heap.globals
+                };
+                Ok(pool
+                    .iter()
+                    .find(|b| h != 0 && b.handle == h)
+                    .map_or(0x8000, |b| b.locks.min(255)))
+            }
+            InitTask => {
+                if self.heap.cmdline == 0 {
+                    let env = selector(self.image.segments.len());
+                    self.image.segments.push(Segment {
+                        bytes: b"PATH=C:\\SYSTEM\0\0\x01\0C:\\APP.EXE\0".to_vec(),
+                        data: true,
+                    });
+                    self.heap.cmdline = selector(self.image.segments.len());
+                    self.image.segments.push(Segment {
+                        bytes: {
+                            let mut psp = vec![0; 256];
+                            psp[44..46].copy_from_slice(&env.to_le_bytes());
+                            psp
+                        },
+                        data: true,
+                    });
+                }
+                self.es = self.heap.cmdline;
+                self.reg[3] = 0x81;
+                self.reg[1] = 0;
+                self.reg[2] = 1;
+                self.reg[6] = 0;
+                self.reg[7] = self.image.instance;
+                Ok(1)
+            }
+            GetCurrentTask => Ok(1),
+            MakeProcInstance => {
+                self.pop()?;
+                let (sel, off) = self.ptr()?;
+                self.reg[2] = sel;
+                Ok(off)
+            }
+            FreeProcInstance => {
+                self.ptr()?;
+                Ok(0)
+            }
+            Lstrcpy | Lstrcat | Lstrcpyn => {
+                let cap = if matches!(op, Lstrcpyn) {
+                    self.pop()? as usize
+                } else {
+                    65536
+                };
+                let src = self.ptr()?;
+                let dst = self.ptr()?;
+                let mut data = if matches!(op, Lstrcat) {
+                    self.string(dst)?.as_bytes().to_vec()
+                } else {
+                    Vec::new()
+                };
+                data.extend_from_slice(self.string(src)?.as_bytes());
+                if cap > 0 {
+                    data.truncate(cap - 1);
+                    data.push(0);
+                    self.buffer(dst, data.len())?.copy_from_slice(&data)
+                }
+                self.reg[2] = dst.0;
+                Ok(dst.1)
+            }
+            GetWinFlags => {
+                self.reg[2] = 0;
+                Ok(0x11)
+            }
+            WaitEvent | FreeLibrary => {
+                let h = self.pop()?;
+                if matches!(op, FreeLibrary)
+                    && let Some(r) = self.heap.refs.get_mut(h.wrapping_sub(64) as usize)
+                {
+                    *r = r.saturating_sub(1)
+                }
+                Ok(0)
+            }
+            GetModuleHandle | LoadLibrary => {
+                let p = self.ptr()?;
+                if p == (0, 0) {
+                    return Ok(self.image.instance);
+                }
+                let name = self.string(p)?.rsplit(['\\', '/']).next().unwrap_or("");
+                let name = name.split_once('.').map_or(name, |(n, _)| n);
+                if let Some(i) = self
+                    .image
+                    .libraries
+                    .iter()
+                    .position(|l| l.name.eq_ignore_ascii_case(name.as_bytes()))
+                {
+                    return Ok(128 + i as u16);
+                }
+                let Some(i) = MODULES
+                    .iter()
+                    .position(|m| m.eq_ignore_ascii_case(name.as_bytes()))
+                else {
+                    return Ok(0);
+                };
+                if matches!(op, LoadLibrary) {
+                    self.heap.refs[i] = self.heap.refs[i].saturating_add(1)
+                }
+                Ok(64 + i as u16)
+            }
+            LocalInit => {
+                let end = self.pop()? as usize;
+                let start = self.pop()? as usize;
+                let sel = self.pop()?;
+                if sel != 0 && sel != self.image.instance {
+                    return Ok(0);
+                }
+                if start == 0 {
+                    return Ok((end <= self.image.local.len()) as u16);
+                }
+                if start >= end
+                    || !self.heap.blocks.is_empty()
+                    || start < self.image.local.start
+                    || end > self.image.local.end
+                {
+                    return Ok(0);
+                }
+                self.image.local = start..end;
+                Ok(1)
+            }
+            LocalReAlloc | GlobalReAlloc => {
+                let flags = self.pop()?;
+                let global = matches!(op, GlobalReAlloc);
+                let n = if global {
+                    let (hi, lo) = self.ptr()?;
+                    ((hi as usize) << 16) | lo as usize
+                } else {
+                    (self.pop()? as usize).next_multiple_of(2)
+                };
+                let h = self.pop()?;
+                if global && h != 0 && h == self.user.clip.text {
+                    return Ok(0);
+                }
+                let pool = if global {
+                    &mut self.heap.globals
+                } else {
+                    &mut self.heap.blocks
+                };
+                let Some(i) = pool.iter().position(|b| h != 0 && b.handle == h) else {
+                    return Ok(0);
+                };
+                if flags & 0x80 != 0 {
+                    pool[i].movable = flags & 2 != 0;
+                    return Ok(h);
+                }
+                let addr = pool[i].addr;
+                if n == 0 && !global && pool[i].movable {
+                    pool[i].size = 2;
+                    self.buffer((self.image.instance, addr), 2)?.fill(0);
+                    return Ok(h);
+                }
+                if n == 0 || n > 65536 {
+                    return Ok(0);
+                }
+                if global {
+                    self.image.segments[(h >> 3) as usize - 1]
+                        .bytes
+                        .resize(n, 0);
+                    pool[i].size = n;
+                    return Ok(h);
+                }
+                let end = addr as usize + n;
+                let old = pool[i].size;
+                let next = pool.get(i + 1).map(|b| b.addr as usize);
+                let locked = pool[i].locks != 0;
+                let movable = pool[i].movable;
+                if next.is_none_or(|addr| end <= addr) && self.grow_local(end) {
+                    self.heap.blocks[i].size = n;
+                    if n > old {
+                        self.buffer((self.image.instance, addr), n)?[old..].fill(0);
+                    }
+                    return Ok(h);
+                }
+                if n > 65535 || locked || (!movable && flags & 2 == 0) {
+                    return Ok(0);
+                }
+                let new = self.alloc_local(n, flags)?;
+                if new == 0 {
+                    return Ok(0);
+                }
+                let ds = (self.image.instance >> 3) as usize - 1;
+                self.image.segments[ds]
+                    .bytes
+                    .copy_within(addr as usize..addr as usize + old.min(n), new as usize);
+                self.heap.blocks.retain(|b| b.addr != addr);
+                if addr != h {
+                    let block = self.heap.blocks.iter_mut().find(|b| b.addr == new).unwrap();
+                    block.handle = h;
+                    block.movable = true;
+                    self.buffer((self.image.instance, h), 2)?
+                        .copy_from_slice(&new.to_le_bytes());
+                    return Ok(h);
+                }
+                Ok(new)
+            }
+            LocalCompact => {
+                self.pop()?;
+                // Report the largest existing gap without moving locked payloads.
+                let mut cursor = self.image.local.start.max(2).next_multiple_of(2);
+                let mut largest = 0;
+                for block in &self.heap.blocks {
+                    largest = largest.max((block.addr as usize).saturating_sub(cursor));
+                    cursor = block.addr as usize + block.size;
+                }
+                Ok(largest
+                    .max(self.image.local.end.saturating_sub(cursor))
+                    .min(65534) as u16
+                    & !1)
+            }
+            LocalAlloc => {
+                let n = (self.pop()? as usize).max(1).next_multiple_of(2);
+                let flags = self.pop()?;
+                if flags & 2 == 0 {
+                    return self.alloc_local(n, flags);
+                }
+                // Win16 compilers dereference movable handles directly. Reserve a
+                // stable cell in DS, separate from the relocatable payload.
+                let h = self.alloc_local(4, 0)?;
+                if h == 0 {
+                    return Ok(0);
+                }
+                let addr = self.alloc_local(n, flags)?;
+                if addr == 0 {
+                    self.heap.blocks.retain(|b| b.addr != h);
+                    return Ok(0);
+                }
+                self.heap
+                    .blocks
+                    .iter_mut()
+                    .find(|b| b.addr == h)
+                    .unwrap()
+                    .handle = 0;
+                self.heap
+                    .blocks
+                    .iter_mut()
+                    .find(|b| b.addr == addr)
+                    .unwrap()
+                    .handle = h;
+                self.buffer((self.image.instance, h), 2)?
+                    .copy_from_slice(&addr.to_le_bytes());
+                Ok(h)
+            }
+            GlobalAlloc => {
+                let (hi, lo) = self.ptr()?;
+                let flags = self.pop()?;
+                let n = ((hi as usize) << 16 | lo as usize).max(1);
+                if n > 65536 || self.heap.globals.len() >= 64 {
+                    return Ok(0);
+                }
+                let segs = &mut self.image.segments;
+                let i = segs
+                    .iter()
+                    .position(|s| s.bytes.is_empty())
+                    .unwrap_or(segs.len());
+                let seg = Segment {
+                    data: true,
+                    bytes: vec![0; n],
+                };
+                if i == segs.len() {
+                    segs.push(seg)
+                } else {
+                    segs[i] = seg
+                }
+                let h = selector(i);
+                self.heap.globals.push(Block::new(h, n, flags));
+                Ok(h)
+            }
+            _ => {
+                let h = self.pop()?;
+                let global = matches!(op, GlobalFree | GlobalLock | GlobalUnlock | GlobalSize);
+                let blocks = if global {
+                    &mut self.heap.globals
+                } else {
+                    &mut self.heap.blocks
+                };
+                if matches!(op, GlobalLock | GlobalSize) {
+                    self.reg[2] = 0
+                }
+                let Some(i) = blocks.iter().position(|b| h != 0 && b.handle == h) else {
+                    return Ok(if matches!(op, LocalFree | GlobalFree) {
+                        h
+                    } else {
+                        0
+                    });
+                };
+                let b = &mut blocks[i];
+                Ok(match op {
+                    LocalSize | GlobalSize => {
+                        if global {
+                            self.reg[2] = (b.size >> 16) as u16
+                        }
+                        b.size as u16
+                    }
+                    LocalLock => b.lock(),
+                    GlobalLock => {
+                        self.reg[2] = b.lock();
+                        0
+                    }
+                    LocalUnlock | GlobalUnlock => b.unlock(),
+                    LocalFree | GlobalFree => {
+                        if b.locks != 0 || (global && h == self.user.clip.text) {
+                            return Ok(h);
+                        }
+                        if global {
+                            self.image.segments[(h >> 3) as usize - 1].bytes = Vec::new()
+                        }
+                        let old = blocks.remove(i);
+                        if !global && old.addr != h {
+                            blocks.retain(|b| b.addr != h)
+                        }
+                        0
+                    }
+                    _ => return Err(Error::UnsupportedSegment),
+                })
+            }
+        }
+    }
+}

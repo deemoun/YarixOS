@@ -30,6 +30,7 @@ libs/gfx/      yarixos-gfx      2D graphics: surfaces, blitting, shapes, TrueTyp
 libs/ui/       yarixos-ui       widget toolkit on top of yarixos-gfx (retained tree, typed messages, "Lagoon" theme)
 libs/proto/    yarixos-proto    client <-> compositor wire protocol (no deps)
 libs/wm/       yarixos-wm       compositor engine + desktop shell as a pure library (host-testable)
+libs/w16/      yarixos-w16     W16Run NE loader and bounded interpreter (pure library, Host supplies dialogs)
 libs/term/     yarixos-term     terminal emulator core: VT parser, screen model, renderer (host-testable)
 libs/fs/       yarix-fs       persistent copy-on-write filesystem (pure library, linked into the kernel and xtask)
 libs/fdt/      yarixos-fdt      device tree reader (the kernel's) + editable tree/writer (the loader's), host-tested
@@ -850,6 +851,9 @@ Desktop Help uses the Browser's local HTML viewer in manual mode (`/bin/browser 
 Keep the offline starting page and linked manuals in `assets/help`. Each installed /bin executable has a cmd-NAME.html reference linked from commands.html. Search reads the installed HTML titles and body text on a worker and ranks exact command names first. Keep shell and YarixScript examples runnable against the current shared userland.
 
 ## Linux CLI compatibility
+
+Use `w16run [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE` for the experimental NE subset. Keep W16Run in userspace.
+Run `cargo test -p yarixos-w16` and, after `cargo xtask build`, `python3 xtask/tests/w16_guest.py`.
 
 Use the opt-in guest launcher `linuxrun PATH [ARGS...]` for Linux ELF programs.
 The ARM64 image includes BusyBox and the dynamic runtime for the ARM64 Linux

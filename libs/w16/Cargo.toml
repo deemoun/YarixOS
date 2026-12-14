@@ -1,0 +1,9 @@
+[package]
+name = "yarixos-w16"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]

@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>w16run — Run a small 16-bit NE program</title>
+<h1>w16run — Run a small 16-bit NE program</h1>
+<h2>Syntax</h2><pre>w16run [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE</pre>
+<p>W16Run interprets a limited instruction and API subset. Use --inspect to load and link without executing code. Unsupported imports can prevent inspection. Run from the desktop to show dialogs.</p>
+<p>Use --imports to list mapped and missing import records without executing or linking. Mapped calls may have limited behavior.</p>
+<p>The edit sample accepts text and clipboard shortcuts. Alt+F4 returns text to the guest. The document sample reads or creates up to 383 bytes at the path supplied for NOTE.TXT. The --document option protects existing files. Use --replace PATH to allow staged replacement on close.</p>
+<p>Launch osFree Notepad from the menu or use the first command below. Alt+F opens the File menu. Ctrl+N creates a document, Ctrl+O opens one, Ctrl+S opens the Save picker with replacement confirmation and Alt+F4 closes the editor. This reduced port handles up to 30,000 bytes of text. Source and LGPL license are in /examples/w16/notepad-source.zip.</p>
+<p>Use --probe to run with deferred missing function checks. Execution stops if a missing API is called. Add --trace for a limited API log. The import percentage is static coverage only.</p>
+<p>Virtual C: directories and INI settings last for one session. C:\NOTE.TXT is the only native document alias.</p>
+<p>Classic mode is the default. Use --native to follow the desktop theme. The outer frame stays under desktop control. Use Alt and the first letter of a menu, then arrows and Enter. Esc dismisses a menu. In the original 3.11 Notepad, F5 inserts the UTC time and date. Ctrl+F opens the search bar and F3 repeats a search. Printing and legacy Help viewing are unavailable.</p>
+<p>For 3.11 Program Manager use <code>w16run --probe /shared/PROGMAN.EXE</code>. Double-click an icon and confirm Run or press Ctrl+R and enter NOTEPAD.EXE. The temporary Programs group lists nearby executables including unsupported ones. Paths, arguments and saved program groups are unavailable. Exit closes only Program Manager.</p>
+<p>Try <code>w16run --probe /shared/CALC.EXE</code> and type 2+3=. Keep CARDS.DLL alongside SOL.EXE and MSHEARTS.EXE. In TERMINAL.EXE press Escape at the serial port prompt. Serial communication and network sharing are unavailable. File Manager browses the folder containing WINFILE.EXE as drive C: in a read-only host pane (up to 2048 entries). Double-click a folder or press Enter to open it. Backspace goes up and F5 refreshes. Help content is unavailable.</p>
+<p>Run <code>w16run --probe /shared/WRITE.EXE</code> for basic editing. Use Shift+Home to select a line, Ctrl+C to copy and Ctrl+V to paste text between Write and Notepad. Native WRI saving is unverified.</p>
+<p>Cardfile and Object Packager draw parts of their workspaces. Paintbrush opens with PBRUSH.DLL alongside PBRUSH.EXE. Choose a color, drag to draw an ellipse, then use the bucket inside it. Bitmap copy and paste stay within the same application. Some tools are incomplete. Keep RECORDER.DLL beside RECORDER.EXE to open the macro recorder. W16Run loads linked multi-segment DLLs from the application directory.</p>
+<p>PCM playback uses the desktop mixer when an output device is available. Sound Recorder opens its controls. Audio recording and MIDI are unavailable. In Media Player use Open or Ctrl+O to choose a WAV file. Space pauses or resumes and Escape stops. To start playback directly use <code>w16run --probe --document /shared/tone.wav /shared/MPLAYER.EXE</code>. Without audio output it reports missing MCI drivers.</p>
+<h2>Try it</h2><pre>w16run /examples/w16/notepad.exe
+w16run --inspect /examples/w16/hello.exe
+w16run /examples/w16/hello.exe
+w16run --imports /examples/w16/edit.exe
+w16run /examples/w16/edit.exe
+w16run /examples/w16/draw.exe
+w16run /examples/w16/phase3.exe
+w16run /examples/w16/phase4.exe
+w16run /examples/w16/timer.exe
+w16run --document /data/new.txt /examples/w16/document.exe</pre>
+<p>The hello example displays a greeting. Select OK to return to the shell.</p>
+<p>Use Ctrl+F in the editor to search. The draw sample shows a rectangle, text and bitmap. The phase3 sample calls HELPER.DLL and returns 49. Only NOTE.TXT can map to a native document. Other files in the virtual C: root disappear on exit.</p>
+<p>The phase4 dialog starts at 42. Enter another number and press Enter, then run echo $? to check the result. The timer example returns 61 when closed after its first tick.</p>
+<h2>See also</h2><p><a href="cmd-sh.html">sh</a></p>
+<p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

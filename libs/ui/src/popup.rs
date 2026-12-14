@@ -97,7 +97,7 @@ impl Popup {
     /// at least as wide) or a point-sized rect (context menu: opens at the point).
     pub fn new(t: &Theme, owner: u32, entries: Vec<MenuEntry>, checked: Option<usize>, anchor: Rect, win: Size) -> Popup {
         let row_h = t.row_height;
-        let (pad, sep_h) = (t.px(PAD), t.px(SEP_H));
+        let (pad, sep_h) = if t.classic_3x { (t.line(), t.px(5)) } else { (t.px(PAD), t.px(SEP_H)) };
         let px = |v: i32| t.px(v);
         let has_icons = entries.iter().any(|e| e.icon.is_some()) || checked.is_some();
         let lead = if has_icons { px(12) + t.icon_size + px(9) } else { px(14) };
@@ -176,11 +176,17 @@ impl Popup {
         let c = t.colors;
         let r = self.rect;
         let px = |v: i32| t.px(v);
-        let rad = t.radius_large - t.pxf(2.0);
-        let shadow = p.shadows.get(rad, px(SHADOW_BLUR));
-        p.c.draw_shadow(shadow, r.translate(0, px(6)), c.shadow);
-        let border = if t.dark { c.border_strong.fade(160) } else { c.border };
-        p.panel(r, rad, c.surface, border);
+        if t.classic_3x {
+            p.c.fill_rect(r.translate(px(3), px(3)), c.text);
+            p.c.fill_rect(r, c.text);
+            p.c.fill_rect(r.inset(t.line(), t.line()), c.input);
+        } else {
+            let rad = t.radius_large - t.pxf(2.0);
+            let shadow = p.shadows.get(rad, px(SHADOW_BLUR));
+            p.c.draw_shadow(shadow, r.translate(0, px(6)), c.shadow);
+            let border = if t.dark { c.border_strong.fade(160) } else { c.border };
+            p.panel(r, rad, c.surface, border);
+        }
         let has_icons = self.entries.iter().any(|e| e.icon.is_some()) || self.checked.is_some();
         for (k, e) in self.entries.iter().enumerate() {
             let ir = self.item_rect(k);
@@ -190,10 +196,12 @@ impl Popup {
                 continue;
             }
             let hov = self.hovered == Some(k);
-            if hov {
+            if hov && t.classic_3x {
+                p.c.fill_rect(ir, c.accent);
+            } else if hov {
                 p.c.fill_rounded_rect(ir, t.radius - t.pxf(1.0), if e.danger { c.danger.fade(36) } else { c.accent_soft });
             }
-            let col = if !e.enabled {
+            let col = if hov && t.classic_3x { c.input } else if !e.enabled {
                 c.text_disabled
             } else if e.danger {
                 c.danger
@@ -214,7 +222,7 @@ impl Popup {
             if let Some(s) = &e.shortcut {
                 let w = ceil(TextRole::Small.measure(t, s)) as i32;
                 let b = TextRole::Small.baseline_in(t, ir.y, ir.h);
-                p.text(TextRole::Small, ir.right() - px(10) - w, b, s, c.text_dim);
+                p.text(TextRole::Small, ir.right() - px(10) - w, b, s, if t.classic_3x { col } else { c.text_dim });
             }
         }
     }

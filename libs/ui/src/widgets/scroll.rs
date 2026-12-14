@@ -13,6 +13,8 @@ pub(crate) const BAR_W: i32 = 12;
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ScrollBar {
     pub offset: i32,
+    pub arrow_room: i32,
+    pub corner: i32,
     pub content: i32,
     pub viewport: i32,
     grab: Option<i32>,
@@ -55,7 +57,8 @@ impl ScrollBar {
 
     pub fn track(&self, r: Rect) -> Rect {
         let (w, m) = (self.scale.px(BAR_W), self.scale.px(3));
-        Rect::new(r.right() - w, r.y + m, w, (r.h - 2 * m).max(0))
+        let m = m.max(self.arrow_room);
+        Rect::new(r.right() - w, r.y + m, w, (r.h - 2 * m - self.corner).max(0))
     }
 
     pub fn thumb(&self, r: Rect) -> Option<Rect> {

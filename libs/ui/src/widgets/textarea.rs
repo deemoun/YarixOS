@@ -154,6 +154,7 @@ struct Snap {
 /// Horizontal scroll state and its overlay scrollbar along the bottom edge.
 #[derive(Clone, Copy, Debug, Default)]
 struct HBar {
+    arrow_room: i32,
     offset: i32,
     content: i32,
     viewport: i32,
@@ -189,6 +190,7 @@ impl HBar {
     }
     fn track(&self, r: Rect, left: i32) -> Rect {
         let (w, m) = (self.scale.px(BAR_W), self.scale.px(3));
+        let m = m.max(self.arrow_room);
         Rect::new(left + m, r.bottom() - w, (r.right() - w - left - 2 * m).max(0), w)
     }
     fn thumb(&self, r: Rect, left: i32) -> Option<Rect> {
@@ -457,6 +459,9 @@ impl TextArea {
     pub fn arranged(&mut self, t: &Theme, r: Rect) {
         self.bar.scale = t.scale;
         self.hbar.scale = t.scale;
+        self.bar.arrow_room = if t.classic_3x { t.px(BAR_W) } else { 0 };
+        self.bar.corner = if self.opts.wrap { 0 } else { self.bar.arrow_room };
+        self.hbar.arrow_room = self.bar.arrow_room;
         let size_changed = r.size() != self.rect.size();
         self.rect = r;
         if !self.valid || self.rows.is_empty() {
@@ -621,6 +626,18 @@ impl TextArea {
         Rect::new(r.x + self.m.gutter, inner.y, (r.right() - self.m.gutter - r.x).max(0), inner.h).intersect(&inner)
     }
 
+    fn arrows(&self, r: Rect) -> [Rect; 4] {
+        let w = self.m.bar_w;
+        let x = r.right() - w;
+        let y = r.bottom() - w;
+        [
+            Rect::new(x, r.y, w, w),
+            Rect::new(x, y - self.bar.corner, w, w),
+            Rect::new(r.x + self.m.gutter, y, w, w),
+            Rect::new(x - w, y, w, w),
+        ]
+    }
+
     pub fn paint(&self, p: &mut Painter<'_, '_>, r: Rect, s: State) {
         let c = p.t.colors;
         let active = s.focused && s.active;
@@ -737,8 +754,36 @@ impl TextArea {
             p.c.fill_rect(Rect::new(tx + x, top + caret_row as i32 * lh, m.caret_w, lh), c.accent);
         }
         p.c.set_clip(clip);
-        self.bar.paint(p, r);
-        self.hbar.paint(p, r, gx);
+        if p.t.classic_3x {
+            let bar = m.bar_w;
+            let v = Rect::new(r.right()-bar, r.y, bar, r.h);
+            p.c.fill_rect(v, c.control);
+            p.c.fill_rect(Rect::new(v.x, v.y, l, v.h), c.text);
+            if let Some(th) = self.bar.thumb(r) {
+                p.c.fill_rect(th, c.input);
+                p.t.bevel(p.c, th, false);
+            }
+            if !self.opts.wrap {
+                let h = Rect::new(gx, r.bottom()-bar, (v.x-gx).max(0), bar);
+                p.c.fill_rect(h, c.control);
+                p.c.fill_rect(Rect::new(h.x, h.y, h.w, l), c.text);
+                if let Some(th) = self.hbar.thumb(r, gx) {
+                    p.c.fill_rect(th, c.input);
+                    p.t.bevel(p.c, th, false);
+                }
+            }
+            use crate::Icon::*;
+            let icons = [ChevronUp, ChevronDown, ChevronLeft, ChevronRight];
+            for (i, a) in self.arrows(r).into_iter().enumerate().take(if self.opts.wrap { 2 } else { 4 }) {
+                p.c.fill_rect(a, c.control);
+                p.t.bevel(p.c, a, false);
+                p.icon(icons[i], a, bar, c.text);
+            }
+            p.c.fill_rect(Rect::new(r.x, r.y, r.w, l), c.text);
+        } else {
+            self.bar.paint(p, r);
+            self.hbar.paint(p, r, gx);
+        }
         p.c.set_clip(saved);
     }
 
@@ -1041,6 +1086,19 @@ impl TextArea {
 
     fn event_inner(&mut self, e: &WEvent<'_>, cx: &mut WCx<'_>) -> bool {
         let gx = self.rect.x + self.m.gutter;
+        if cx.t.classic_3x && let WEvent::Down { pos, button: MouseButton::Left, .. } = *e {
+            let arrows = self.arrows(cx.rect);
+            if arrows[0].contains(pos) || arrows[1].contains(pos) {
+                let step = if arrows[0].contains(pos) { -self.m.lh } else { self.m.lh };
+                self.bar.set_offset(self.bar.offset + step);
+                return true;
+            }
+            if !self.opts.wrap && (arrows[2].contains(pos) || arrows[3].contains(pos)) {
+                let step = cx.t.px(if arrows[2].contains(pos) { -8 } else { 8 });
+                self.hbar.set_offset(self.hbar.offset + step);
+                return true;
+            }
+        }
         match *e {
             WEvent::Scroll { dx, dy } => {
                 let mut used = false;

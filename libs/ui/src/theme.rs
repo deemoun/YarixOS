@@ -184,6 +184,8 @@ pub struct Theme {
     pub dark: bool,
     /// Square controls with raised and recessed edges.
     pub classic: bool,
+    /// Compact, application-owned 3.x palette and controls.
+    pub classic_3x: bool,
     /// The UI scale the metrics below are computed for.
     pub scale: Scale,
     /// Colours.
@@ -226,6 +228,7 @@ impl Theme {
         Theme {
             dark,
             classic: false,
+            classic_3x: false,
             scale: Scale::ONE,
             colors,
             fonts,
@@ -249,6 +252,15 @@ impl Theme {
     pub fn scaled(self, scale: Scale) -> Theme {
         let mut t = Theme::metrics(self.dark, self.colors, self.fonts);
         t.classic = self.classic;
+        t.classic_3x = self.classic_3x;
+        if t.classic_3x {
+            t.control_height = 21;
+            t.row_height = 19;
+            t.control_padding = 7;
+            t.font_size = 13.;
+            t.small_size = 13.;
+            t.mono_size = 14.;
+        }
         if t.classic { t.radius = 0.; t.radius_large = 0.; }
         t.scale = scale;
         let (p, f) = (|v: i32| scale.px(v), |v: f32| scale.pxf(v));

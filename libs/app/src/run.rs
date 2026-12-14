@@ -51,7 +51,9 @@ where
     A: App,
     F: FnOnce(&mut Ui<A::Msg>, &Context<A::Msg>) -> A,
 {
-    match run_loop(&opts, build) {
+    match WindowSession::open(&opts, build)
+        .and_then(|mut session| session.pump(None, |_| false).map(|code| code.unwrap_or(1)))
+    {
         Ok(code) => code,
         Err(Error::PEER_CLOSED) => {
             println!("{}: the compositor went away", prog_name());
@@ -156,115 +158,146 @@ impl PaintPerf {
     }
 }
 
-fn run_loop<A, F>(opts: &WindowOptions, build: F) -> Result<i32>
-where
-    A: App,
-    F: FnOnce(&mut Ui<A::Msg>, &Context<A::Msg>) -> A,
-{
-    let start_ms = now_ms();
-    let fonts = crate::fonts()?;
-    let mut conn = Connection::connect(&opts.app_name, opts.icon)?;
-    // The UI scale must be known before the window is created (its size is logical).
-    let _ = conn.fetch_settings()?;
-    let k = conn.scale;
-    let win = conn.create_window(&physical(opts, k))?;
-    let automation = crate::automation::Server::open(opts);
-    let reserved = if automation.is_some() {
-        1 + crate::automation::MAX_CLIENTS
-    } else {
-        0
-    };
-    let cx = Context::new(
-        conn.dark,
-        conn.screen,
-        start_ms,
-        crate::MAX_WATCHES - reserved,
-    );
+/// A toolkit window that can yield control to an outer event loop without
+/// releasing the compositor connection, widget state or backing buffers.
+pub struct WindowSession<A: App> {
+    ui: Ui<A::Msg>,
+    app: A,
+    looper: Looper<A::Msg>,
+}
+impl<A: App> WindowSession<A> {
+    pub fn open<F>(opts: &WindowOptions, build: F) -> Result<Self>
+    where
+        A: App,
+        F: FnOnce(&mut Ui<A::Msg>, &Context<A::Msg>) -> A,
     {
-        let mut i = cx.inner.borrow_mut();
-        i.settings = conn.settings.clone();
-        i.scale = k;
-        i.window = win.id();
-    }
-    let mut ui = Ui::new(
-        (if conn.settings.as_ref().is_some_and(|s| s.classic) { yarixos_ui::Theme::classic(fonts) } else { crate::theme(fonts, conn.dark) }).for_app(opts.icon).scaled(k),
-        win.configured_size(),
-    );
-    let mut app = build(&mut ui, &cx);
-    let mut l = Looper {
-        app_icon: opts.icon,
-        conn,
-        win,
-        cx,
-        automation,
-        timer: Timer::create()?,
-        items: Vec::with_capacity(8),
-        msgs: Vec::new(),
-        shown: false,
-        start_ms,
-        perf: PaintPerf::new(),
-        input_at: None,
-    };
-    ui.dispatch(&mut app, UEvent::Tick, start_ms);
-    loop {
-        let now = now_ms();
-        l.cx.inner.borrow_mut().now = now;
-        l.events(&mut ui, &mut app, now)?;
-        if let Some(size) = l.win.apply_configure(&mut l.conn)? {
-            ui.dispatch(&mut app, UEvent::Resize(size), now);
-        }
-        // Timers: the toolkit's (animations, caret, `ui.after`) and the app's periodic ones.
-        if ui.next_deadline().is_some_and(|d| d <= now) {
-            ui.dispatch(&mut app, UEvent::Tick, now);
-        }
-        l.cx.due(now, &mut l.msgs);
-        l.deliver(&mut ui, &mut app);
-        // The app's per-frame drawing, only when a frame can actually be shown.
-        if l.win.visible()
-            && l.win.can_draw()
-            && let Some(m) = l.cx.take_frame()
+        let start_ms = now_ms();
+        let fonts = crate::fonts()?;
+        let mut conn = Connection::connect(&opts.app_name, opts.icon)?;
+        // The UI scale must be known before the window is created (its size is logical).
+        let _ = conn.fetch_settings()?;
+        let k = conn.scale;
+        let win = conn.create_window(&physical(opts, k))?;
+        let automation = crate::automation::Server::open(opts);
+        let reserved = if automation.is_some() {
+            1 + crate::automation::MAX_CLIENTS
+        } else {
+            0
+        };
+        let cx = Context::new(
+            conn.dark,
+            conn.screen,
+            start_ms,
+            crate::MAX_WATCHES - reserved,
+        );
         {
-            l.msgs.push(m);
-            l.deliver(&mut ui, &mut app);
+            let mut i = cx.inner.borrow_mut();
+            i.settings = conn.settings.clone();
+            i.scale = k;
+            i.window = win.id();
         }
-        if let Some(code) = l.requests(&mut ui, &mut app, now)? {
-            return Ok(code);
-        }
-        if l.win.visible()
-            && ui.needs_paint()
-            && l.win.can_draw()
-            && let Some(mut c) = l.win.canvas()
-        {
-            let t0 = if l.perf.on {
-                Instant::now().as_nanos()
+        let mut ui = Ui::new(
+            (if conn.settings.as_ref().is_some_and(|s| s.classic) {
+                yarixos_ui::Theme::classic(fonts)
             } else {
-                0
-            };
-            let damage = ui.paint(&mut c);
-            l.win.commit(&mut l.conn, &damage)?;
-            if l.perf.on {
-                if let Some(t) = l.input_at.take() {
-                    l.perf.latency(t.elapsed().as_micros() as u64);
-                }
-                let px = damage.iter().map(|r| (r.w * r.h) as u64).sum();
-                l.perf.record(Instant::now().as_nanos() - t0, px, now);
+                crate::theme(fonts, conn.dark)
+            })
+            .for_app(opts.icon)
+            .scaled(k),
+            win.configured_size(),
+        );
+        let mut app = build(&mut ui, &cx);
+        let l = Looper {
+            app_icon: opts.icon,
+            conn,
+            win,
+            cx,
+            automation,
+            timer: Timer::create()?,
+            items: Vec::with_capacity(8),
+            msgs: Vec::new(),
+            shown: false,
+            start_ms,
+            perf: PaintPerf::new(),
+            input_at: None,
+        };
+        ui.dispatch(&mut app, UEvent::Tick, start_ms);
+        Ok(Self { ui, app, looper: l })
+    }
+    pub fn parts(&mut self) -> (&mut Ui<A::Msg>, &mut A) {
+        (&mut self.ui, &mut self.app)
+    }
+    /// Process input until the predicate is true or an absolute monotonic
+    /// millisecond deadline expires. Some(code) means the window closed.
+    pub fn pump(
+        &mut self,
+        deadline: Option<u64>,
+        ready: impl Fn(&A) -> bool,
+    ) -> Result<Option<i32>> {
+        let Self { ui, app, looper: l } = self;
+        loop {
+            let now = now_ms();
+            l.cx.inner.borrow_mut().now = now;
+            l.events(ui, app, now)?;
+            if let Some(size) = l.win.apply_configure(&mut l.conn)? {
+                ui.dispatch(app, UEvent::Resize(size), now);
             }
-        }
-        if !ui.needs_paint() {
-            // That input changed nothing on screen: it has no latency to measure.
-            l.input_at = None;
-        }
-        if l.automation
-            .as_mut()
-            .is_some_and(|s| s.service(&mut ui, &mut app, now, l.cx.focused()))
-        {
-            continue; // Apply dispatched actions (including title and close) before waiting.
-        }
-        l.wait(&ui, now)?;
-        // Watched handles.
-        if l.items.len() > 2 {
-            l.cx.fired(&l.items[2..], &mut l.msgs);
-            l.deliver(&mut ui, &mut app);
+            // Timers: the toolkit's (animations, caret, `ui.after`) and the app's periodic ones.
+            if ui.next_deadline().is_some_and(|d| d <= now) {
+                ui.dispatch(app, UEvent::Tick, now);
+            }
+            l.cx.due(now, &mut l.msgs);
+            l.deliver(ui, app);
+            // The app's per-frame drawing, only when a frame can actually be shown.
+            if l.win.visible()
+                && l.win.can_draw()
+                && let Some(m) = l.cx.take_frame()
+            {
+                l.msgs.push(m);
+                l.deliver(ui, app);
+            }
+            if let Some(code) = l.requests(ui, app, now)? {
+                return Ok(Some(code));
+            }
+            if l.win.visible()
+                && ui.needs_paint()
+                && l.win.can_draw()
+                && let Some(mut c) = l.win.canvas()
+            {
+                let t0 = if l.perf.on {
+                    Instant::now().as_nanos()
+                } else {
+                    0
+                };
+                let damage = ui.paint(&mut c);
+                l.win.commit(&mut l.conn, &damage)?;
+                if l.perf.on {
+                    if let Some(t) = l.input_at.take() {
+                        l.perf.latency(t.elapsed().as_micros() as u64);
+                    }
+                    let px = damage.iter().map(|r| (r.w * r.h) as u64).sum();
+                    l.perf.record(Instant::now().as_nanos() - t0, px, now);
+                }
+            }
+            if !ui.needs_paint() {
+                // That input changed nothing on screen: it has no latency to measure.
+                l.input_at = None;
+            }
+            if l.automation
+                .as_mut()
+                .is_some_and(|s| s.service(ui, app, now, l.cx.focused()))
+            {
+                continue; // Apply dispatched actions (including title and close) before waiting.
+            }
+            if ready(app) || deadline.is_some_and(|d| now_ms() >= d) {
+                return Ok(None);
+            }
+            l.wait(ui, now, deadline)?;
+            // Watched handles.
+            if l.items.len() > 2 {
+                l.cx.fired(&l.items[2..], &mut l.msgs);
+                l.deliver(ui, app);
+            }
         }
     }
 }
@@ -311,7 +344,7 @@ impl<M: Clone + 'static> Looper<M> {
                 }
                 PEvent::ThemeChanged { dark } => {
                     self.cx.inner.borrow_mut().dark = dark;
-                    if let Ok(f) = crate::fonts() {
+                    if !ui.theme().classic_3x && let Ok(f) = crate::fonts() {
                         ui.set_theme(crate::theme(f, dark).for_app(self.app_icon).scaled(ui.scale()));
                     }
                     if let Some(m) = self.cx.theme_changed(dark) {
@@ -321,7 +354,7 @@ impl<M: Clone + 'static> Looper<M> {
                 PEvent::Settings { settings } | PEvent::FullSettings { settings } => {
                     // A new scale: re-theme now; the compositor's Configure with the window's
                     // new pixel size follows and resizes the buffer.
-                    if settings.classic != ui.theme().classic && let Ok(f) = crate::fonts() {
+                    if !ui.theme().classic_3x && settings.classic != ui.theme().classic && let Ok(f) = crate::fonts() {
                         let t = if settings.classic { yarixos_ui::Theme::classic(f) } else { crate::theme(f, settings.dark) };
                         ui.set_theme(t.for_app(self.app_icon).scaled(ui.scale()));
                     }
@@ -422,8 +455,8 @@ impl<M: Clone + 'static> Looper<M> {
     }
 
     /// Sleeps until the next compositor event, deadline or watched handle.
-    fn wait(&mut self, ui: &Ui<M>, now: u64) -> Result<()> {
-        let mut deadline = ui.next_deadline();
+    fn wait(&mut self, ui: &Ui<M>, now: u64, outer: Option<u64>) -> Result<()> {
+        let mut deadline = ui.next_deadline().into_iter().chain(outer).min();
         if let Some(t) = self.cx.next_deadline() {
             deadline = Some(deadline.map_or(t, |d| d.min(t)));
         }

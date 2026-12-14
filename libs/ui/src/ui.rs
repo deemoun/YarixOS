@@ -374,6 +374,9 @@ impl<M: Clone + 'static> Ui<M> {
                 }
             }
         }
+        if self.core.theme.classic_3x || theme.classic_3x {
+            self.core.glyphs.set_monochrome(theme.classic_3x);
+        }
         self.core.theme = theme;
         for i in 0..self.core.nodes.len() {
             let n = &mut self.core.nodes[i];

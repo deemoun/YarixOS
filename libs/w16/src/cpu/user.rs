@@ -1,0 +1,2811 @@
+//! A single registered frame and one multiline edit child per guest.
+//! The desktop yields on commands, frame input, timers and close requests.
+use super::*;
+type Ptr = (u16, u16);
+const FRAME: u16 = 1;
+const EDIT: u16 = 2;
+const SECOND_EDIT: u16 = 512;
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) mci: Option<audio::Mci>,
+    pub(super) wave: audio::Wave,
+    pub(super) wrap: bool,
+    alternate: bool,
+    replacing: bool,
+    pub(super) frame_controls: Option<Template>,
+    pub(super) dialog: Option<Template>,
+    pub(super) modeless: Vec<(Template, Ptr, bool)>,
+    pub(super) resource: Option<(usize, usize)>,
+    pub(super) fp: Vec<f64>,
+    pub(super) fpu_status: u16,
+    pub(super) fpu_control: u16,
+    brush_origin: Ptr,
+    global_notify: Ptr,
+    change_callback: Ptr,
+    pub(super) call_hook: Option<Ptr>,
+    ole_clients: Vec<Option<String>>,
+    ole_docs: Vec<Option<(String, Ptr)>>,
+    ole_blocked: bool,
+    ole_server: Option<(String, Ptr)>,
+    dde_error: u16,
+    dde: Option<Ptr>,
+    dde_strings: Vec<(String, u16)>,
+    services: Vec<u16>,
+    pub(super) children: Vec<Child>,
+    class_info: Vec<[u8; 26]>,
+    pub(super) classes: Vec<(String, Ptr, u16, u16)>,
+    pub(super) background: u16,
+    pub(super) class: String,
+    registered: Vec<String>,
+    pub(super) proc: Ptr,
+    pub(super) size: Option<(u16, u16)>,
+    pub(super) frame: bool,
+    pub(super) title: String,
+    pub(super) text: Option<String>,
+    pub(super) clip: clipboard::Clipboard,
+    pub(super) focus: u16,
+    pub(super) capture: u16,
+    pub(super) cursor_clip: Option<[i16; 4]>,
+    cursor: u16,
+    pub(super) pointer: [u16; 2],
+    scroll: [(i16, i16, i16); 3],
+    slots: Vec<((u16, u16, bool), (u16, u16))>,
+    cursor_count: i16,
+    modal_id: u16,
+    error_mode: u16,
+    active: u16,
+    formats: Vec<String>,
+    local_atoms: Vec<(String, u16)>,
+    atoms: Vec<(String, u16)>,
+    pub(super) mdi: bool,
+    mdi_visible: bool,
+    pub(super) drops: bool,
+    pub(super) visible: bool,
+    pub(super) quit: Option<u16>,
+}
+impl State {
+    pub(super) fn modeless_mut(&mut self, h: u16) -> Option<&mut (Template, Ptr, bool)> {
+        if h < 0x500 || h & 127 != 0 {
+            return None;
+        }
+        self.modeless.get_mut(((h - 0x500) / 128) as usize)
+    }
+
+    pub(super) fn is_edit(&self, id: u16) -> bool {
+        matches!(id, EDIT | SECOND_EDIT)
+            && self.text.is_some()
+            && (self.replacing || self.alternate == (id == SECOND_EDIT))
+    }
+}
+impl Cpu {
+    pub(super) fn client_size(&self) -> (u16, u16) {
+        self.user.size.unwrap_or(if self.user.text.is_some() {
+            (620, 410)
+        } else {
+            (640, 480)
+        })
+    }
+    pub(super) fn read_at(&self, (sel, off): Ptr, delta: usize) -> Result<u16> {
+        word(&self.seg(sel)?.bytes, off as usize + delta)
+    }
+    pub(super) fn buffer(&mut self, (sel, off): Ptr, n: usize) -> Result<&mut [u8]> {
+        if !self.seg(sel)?.data {
+            return Err(Error::Address);
+        }
+        let p = off as usize;
+        self.image.segments[(sel >> 3) as usize - 1]
+            .bytes
+            .get_mut(p..p + n)
+            .ok_or(Error::Address)
+    }
+    fn optional_text(&self, p: Ptr) -> Result<String> {
+        if p == (0, 0) {
+            Ok(String::new())
+        } else {
+            Ok(self.string(p)?.into())
+        }
+    }
+    pub(super) fn callback(
+        &mut self,
+        msg: u16,
+        wp: u16,
+        lp: Ptr,
+        host: &mut impl Host,
+    ) -> Result<u16> {
+        self.invoke(self.user.proc, FRAME, msg, wp, lp, host)
+    }
+    pub(super) fn invoke(
+        &mut self,
+        proc: Ptr,
+        hwnd: u16,
+        msg: u16,
+        wp: u16,
+        lp: Ptr,
+        host: &mut impl Host,
+    ) -> Result<u16> {
+        self.invoke_words(proc, &[hwnd, msg, wp, lp.0, lp.1], host)
+    }
+    pub(super) fn invoke_words(
+        &mut self,
+        proc: Ptr,
+        args: &[u16],
+        host: &mut impl Host,
+    ) -> Result<u16> {
+        if self.depth >= 4 {
+            return Err(Error::Callback);
+        }
+        let saved = (
+            self.image.cs,
+            self.image.ip,
+            self.image.ds,
+            self.reg,
+            self.flags,
+            self.es,
+        );
+        for v in args.iter().copied().chain([0, 0]) {
+            self.push(v)?;
+        }
+        (self.image.cs, self.image.ip) = proc;
+        self.depth += 1;
+        let result = self.execute(host)?;
+        self.depth -= 1;
+        if self.reg[4] != saved.3[4] {
+            return Err(Error::Callback);
+        }
+        let dx = self.reg[2];
+        (
+            self.image.cs,
+            self.image.ip,
+            self.image.ds,
+            self.reg,
+            self.flags,
+            self.es,
+        ) = saved;
+        self.reg[2] = dx;
+        Ok(result)
+    }
+    // USER.420 is cdecl. Leave arguments on the guest stack for the caller.
+    pub(super) fn wsprintf(&mut self) -> Result<u16> {
+        let sp = (self.image.ss, self.reg[4]);
+        let dest = (self.read_at(sp, 2)?, self.read_at(sp, 0)?);
+        let fmt = (self.read_at(sp, 6)?, self.read_at(sp, 4)?);
+        self.format_args(dest, fmt, sp, 8)
+    }
+    fn format_args(&mut self, dest: Ptr, format: Ptr, sp: Ptr, mut offset: usize) -> Result<u16> {
+        use core::fmt::Write;
+        let mut next = || {
+            let x = self.read_at(sp, offset)?;
+            offset += 2;
+            Ok::<_, Error>(x)
+        };
+        let fmt = self.string(format)?;
+        let mut buf = String::new();
+        let mut chars = fmt.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                buf.push(c)
+            } else {
+                let zero = chars.peek() == Some(&'0');
+                let mut width = 0usize;
+                while let Some(n) = chars.peek().and_then(|c| c.to_digit(10)) {
+                    width = width * 10 + n as usize;
+                    if width > 64 {
+                        return Err(Error::Limit);
+                    }
+                    chars.next();
+                }
+                // A long string argument in the 16-bit ABI is a far byte pointer.
+                if chars.peek() == Some(&'l') && matches!(chars.clone().nth(1), Some('s' | 'c')) {
+                    chars.next();
+                }
+                match chars.next() {
+                    Some('%') => buf.push('%'),
+                    Some('l') => {
+                        let v = next()? as u32 | ((next()? as u32) << 16);
+                        match chars.next() {
+                            Some('x') => write!(buf, "{v:0width$x}"),
+                            Some('X') => write!(buf, "{v:0width$X}"),
+                            Some('u') if !zero => write!(buf, "{v:width$}"),
+                            Some('u') => write!(buf, "{v:0width$}"),
+                            Some('d' | 'i') if !zero => write!(buf, "{:width$}", v as i32),
+                            Some('d' | 'i') => write!(buf, "{:0width$}", v as i32),
+                            _ => return Err(Error::Format),
+                        }
+                        .map_err(|_| Error::Format)?
+                    }
+                    Some('x') => write!(buf, "{:0width$x}", next()?).map_err(|_| Error::Format)?,
+                    Some('X') => write!(buf, "{:0width$X}", next()?).map_err(|_| Error::Format)?,
+                    Some('d' | 'i') if !zero => {
+                        write!(buf, "{:width$}", next()? as i16).map_err(|_| Error::Format)?
+                    }
+                    Some('u') if !zero => {
+                        write!(buf, "{:width$}", next()?).map_err(|_| Error::Format)?
+                    }
+                    Some('d' | 'i') => {
+                        write!(buf, "{:0width$}", next()? as i16).map_err(|_| Error::Format)?
+                    }
+                    Some('u') => write!(buf, "{:0width$}", next()?).map_err(|_| Error::Format)?,
+                    Some('c') => buf.push(next()? as u8 as char),
+                    Some('s') => {
+                        let p = next()?;
+                        buf.push_str(self.string((next()?, p))?);
+                    }
+                    _ => return Err(Error::Format),
+                }
+            }
+            if buf.len() >= 1024 {
+                return Err(Error::Limit);
+            }
+        }
+        let n = buf.len();
+        let b = self.buffer(dest, n + 1)?;
+        b[..n].copy_from_slice(buf.as_bytes());
+        b[n] = 0;
+        Ok(n as u16)
+    }
+    fn create_callback(
+        &mut self,
+        hwnd: u16,
+        wndproc: Ptr,
+        words: [u16; 15],
+        host: &mut impl Host,
+    ) -> Result<u16> {
+        let sp = self.reg[4];
+        for v in words {
+            self.push(v)?;
+        }
+        let create = self.reg[4];
+        if let Some(proc) = self.user.call_hook {
+            for word in [hwnd, 0x81, 0, self.image.ss, create] {
+                self.push(word)?
+            }
+            self.invoke_words(proc, &[0, 0, self.image.ss, self.reg[4]], host)?;
+            self.reg[4] = create;
+        }
+        let result = self.invoke(wndproc, hwnd, 1, 0, (self.image.ss, create), host)?;
+        self.reg[4] = sp;
+        Ok(result)
+    }
+    fn create(&mut self, extended: bool, host: &mut impl Host) -> Result<u16> {
+        let _param = self.ptr()?;
+        let _instance = self.pop()?;
+        let _menu = self.pop()?;
+        let parent = self.pop()?;
+        let height = self.pop()?;
+        let width = self.pop()?;
+        let y = self.pop()?;
+        let x = self.pop()?;
+        let (hi, lo) = self.ptr()?;
+        let title = self.ptr()?;
+        let class_ptr = self.ptr()?;
+        if extended {
+            self.ptr()?;
+        }
+        let title_ptr = title;
+        let words = [
+            class_ptr.0,
+            class_ptr.1,
+            title_ptr.0,
+            title_ptr.1,
+            hi,
+            lo,
+            x,
+            y,
+            width,
+            height,
+            parent,
+            _menu,
+            _instance,
+            _param.0,
+            _param.1,
+        ];
+        let title = self.optional_text(title)?;
+        let class = self.string(class_ptr)?;
+        if class.eq_ignore_ascii_case("CharGridWClass")
+            && let Some(d) = self.user.modeless_mut(parent)
+        {
+            d.0.character_grid = true;
+        }
+        let class = self.string(class_ptr)?;
+        // Invisible tiny helper windows must not claim the desktop frame.
+        if parent == 0
+            && hi == 0
+            && lo == 0
+            && width <= 1
+            && height <= 1
+            && self.user.children.len() < 64
+            && let Some((_, proc, _, _)) = self
+                .user
+                .classes
+                .iter()
+                .find(|c| c.0.eq_ignore_ascii_case(class))
+        {
+            return self.add_child(Child::new(
+                title,
+                *proc,
+                _menu,
+                parent,
+                class,
+                (hi, lo),
+                [x, y, width, height],
+            ));
+        }
+        if parent == FRAME && self.user.frame && class.eq_ignore_ascii_case("MDICLIENT") {
+            self.user.mdi = true;
+            return Ok(0x300);
+        }
+        if parent == 0
+            && !self.user.frame
+            && let Some((_, proc, menu, brush)) = self
+                .user
+                .classes
+                .iter()
+                .find(|e| e.0.eq_ignore_ascii_case(class))
+        {
+            let owned = String::from(class);
+            self.user.background = *brush;
+            let (proc, menu) = (*proc, *menu);
+            self.user.proc = proc;
+            self.user.class = owned;
+            if menu != 0 {
+                self.push(self.image.instance)?;
+                self.push(0)?;
+                self.push(menu)?;
+                self.visual(Api::LoadMenu, host)?;
+            }
+        }
+        let class = self.string(class_ptr)?;
+        if parent == 0
+            && self.user.proc.0 != GATE
+            && !self.user.frame
+            && class.eq_ignore_ascii_case(&self.user.class)
+            && !class.is_empty()
+        {
+            self.user.frame = true;
+            self.user.title = title;
+            self.user.visible = hi & 0x1000 != 0;
+            let result = self.create_callback(FRAME, self.user.proc, words, host)?;
+            if result == 0xffff {
+                self.user.frame = false;
+                return Ok(0);
+            }
+            Ok(FRAME)
+        } else if parent == FRAME
+            && self.user.frame
+            && !self.user.replacing
+            && class.eq_ignore_ascii_case("EDIT")
+            && lo & 4 != 0
+        {
+            // Word wrap is changed by replacing the control around the same local buffer.
+            if self.user.text.is_some() {
+                self.user.replacing = true;
+                self.user.alternate = !self.user.alternate;
+            } else {
+                self.user.text = Some(title);
+            }
+            self.user.wrap = hi & 0x20 == 0 && lo & 0x80 == 0;
+            self.user.focus = if self.user.alternate {
+                SECOND_EDIT
+            } else {
+                EDIT
+            };
+            Ok(self.user.focus)
+        } else if (parent == FRAME
+            || self
+                .user
+                .children
+                .get(parent.wrapping_sub(0x400) as usize)
+                .is_some())
+            && [
+                "EDIT",
+                "COMBOBOX",
+                "STATIC",
+                "BUTTON",
+                "LISTBOX",
+                "SCROLLBAR",
+            ]
+            .iter()
+            .any(|s| class.eq_ignore_ascii_case(s))
+            && self.user.children.len() < 64
+        {
+            self.add_child(Child::new(
+                title,
+                (0, 0),
+                _menu,
+                parent,
+                class,
+                (hi, lo),
+                [x, y, width, height],
+            ))
+        } else if (parent == FRAME || parent >= 0x400)
+            && let Some((_, proc, _, _)) = self
+                .user
+                .classes
+                .iter()
+                .find(|c| c.0.eq_ignore_ascii_case(class))
+        {
+            let proc = *proc;
+            let id = self.add_child(Child::new(
+                title,
+                proc,
+                _menu,
+                parent,
+                class,
+                (hi, lo),
+                [x, y, width, height],
+            ))?;
+            if self.create_callback(id, proc, words, host)? == 65535 {
+                self.user.children[id as usize - 0x400].destroyed = true;
+                return Ok(0);
+            }
+            Ok(id)
+        } else {
+            Err(Error::UnsupportedWindow)
+        }
+    }
+    fn text(&self, id: u16) -> Result<&str> {
+        match id {
+            0x100..=0x13f => self
+                .user
+                .frame_controls
+                .as_ref()
+                .and_then(|d| d.controls.get((id - 256) as usize))
+                .map(|c| c.text.as_str())
+                .ok_or(Error::UnsupportedWindow),
+            0x500..=0xcff => {
+                let d = &self
+                    .user
+                    .modeless
+                    .get(((id - 0x500) / 128) as usize)
+                    .ok_or(Error::UnsupportedWindow)?
+                    .0;
+                if id & 127 == 0 {
+                    Ok(&d.title)
+                } else {
+                    d.controls
+                        .get((id % 128 - 1) as usize)
+                        .map(|c| c.text.as_str())
+                        .ok_or(Error::UnsupportedWindow)
+                }
+            }
+            0x300 if self.user.mdi => Ok(""),
+            0x400..=0x43f => self
+                .user
+                .children
+                .get((id - 0x400) as usize)
+                .filter(|c| !c.destroyed)
+                .map(|c| c.title.as_str())
+                .ok_or(Error::UnsupportedWindow),
+            4..=67 if self.user.dialog.is_some() => self
+                .user
+                .dialog
+                .as_ref()
+                .and_then(|d| d.controls.get((id - 4) as usize))
+                .map(|c| c.text.as_str())
+                .ok_or(Error::UnsupportedWindow),
+            3 if self.user.dialog.is_some() => Ok(&self.user.dialog.as_ref().unwrap().title),
+            FRAME if self.user.frame => Ok(&self.user.title),
+            id if self.user.is_edit(id) => {
+                self.user.text.as_deref().ok_or(Error::UnsupportedWindow)
+            }
+            _ => Err(Error::UnsupportedWindow),
+        }
+    }
+    pub(super) fn user_call(&mut self, api: Api, host: &mut impl Host) -> Result<u16> {
+        match api {
+            Api::GetBrushOrg => {
+                self.reg[2] = self.user.brush_origin.0;
+                Ok(self.user.brush_origin.1)
+            }
+            Api::GetBitmapDimension | Api::SetBitmapDimension | Api::UpdateColors => {
+                self.raster(api)
+            }
+            Api::GetDIBits | Api::SetDIBits | Api::StretchDIBits => self.dib_transfer(api),
+            Api::CreateMetaFile | Api::CloseMetaFile => {
+                if matches!(api, Api::CreateMetaFile) {
+                    self.ptr()?;
+                    host.trace(self.last, b"GDI", b"UNAVAILABLE", 125);
+                    host.message("Clipboard", "Metafile recording is unavailable.")?;
+                } else {
+                    self.pop()?;
+                }
+                Ok(0)
+            }
+            Api::OleCreateLinkFromClip | Api::OleCreateFromClip => {
+                self.pop()?;
+                self.pop()?;
+                let out = self.ptr()?;
+                for _ in 0..4 {
+                    self.ptr()?;
+                }
+                if out != (0, 0) {
+                    self.buffer(out, 4)?.fill(0)
+                }
+                host.trace(
+                    self.last,
+                    b"OLECLI",
+                    b"UNAVAILABLE",
+                    if matches!(api, Api::OleCreateFromClip) {
+                        12
+                    } else {
+                        11
+                    },
+                );
+                Ok(11) // OLE_ERROR_CLIPBOARD
+            }
+            Api::FatalExit | Api::FatalAppExit => self.interaction(api, host),
+            Api::CreateCaret
+            | Api::DestroyCaret
+            | Api::SetCaretPos
+            | Api::HideCaret
+            | Api::ShowCaret
+            | Api::GetCaretPos
+            | Api::SetCaretBlinkTime => self.interaction(api, host),
+            Api::SelectPalette | Api::RealizePalette | Api::DrawFocusRect | Api::DrawIcon => {
+                self.raster(api)
+            }
+            Api::Ellipse
+            | Api::Polyline
+            | Api::ExtFloodFill
+            | Api::FloodFill
+            | Api::GetPaletteEntries
+            | Api::GetNearestPaletteIndex => self.raster(api),
+            Api::OpenClipboard
+            | Api::CloseClipboard
+            | Api::EmptyClipboard
+            | Api::GetClipboardOwner
+            | Api::IsClipboardFormatAvailable
+            | Api::SetClipboardData
+            | Api::GetClipboardData
+            | Api::EnumClipboardFormats
+            | Api::CountClipboardFormats => self.clipboard_call(api, host),
+            Api::ScrollDC | Api::ScrollWindow => self.visual(api, host),
+            Api::GetClassName
+            | Api::EnumChildWindows
+            | Api::InSendMessage
+            | Api::GetCapture
+            | Api::GetMessagePos
+            | Api::UnionRect
+            | Api::EqualRect => self.interaction(api, host),
+            Api::GetTextFace => self.interaction(api, host),
+            Api::OleQueryLinkFromClip | Api::OleQueryCreateFromClip => {
+                self.pop()?;
+                self.pop()?;
+                self.ptr()?;
+                Ok(1)
+            } // no embedded clipboard object
+            Api::RegEnumKey => {
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                self.reg[2] = 0;
+                Ok(259)
+            }
+
+            Api::EnumWindows => {
+                let (s, o) = self.ptr()?;
+                let proc = self.ptr()?;
+                if self.user.frame {
+                    self.invoke_words(proc, &[FRAME, s, o], host)
+                } else {
+                    Ok(1)
+                }
+            }
+            Api::SetTextJustification => {
+                let breaks = self.pop()?;
+                let extra = self.pop()?;
+                let dc = self.pop()?;
+                Ok((dc != 0 && (breaks == 0 || extra == 0)) as u16)
+            }
+            Api::OleGetData => {
+                self.ptr()?;
+                self.pop()?;
+                self.ptr()?;
+                Ok(16)
+            }
+
+            Api::ValidateRect => {
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                if p != (0, 0) {
+                    self.read_at(p, 6)?;
+                }
+                self.validate(id);
+                Ok((id != 0) as u16)
+            }
+            Api::OleGetLinkUpdateOptions => {
+                self.ptr()?;
+                self.ptr()?;
+                Ok(16)
+            } // OLE_ERROR_OBJECT: no linked objects
+
+            Api::GetUpdateRect => {
+                self.pop()?;
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                let dirty = self.needs_paint(id);
+                if p != (0, 0) {
+                    let (w, h) = if dirty { self.child_size(id) } else { (0, 0) };
+                    let out = self.buffer(p, 8)?;
+                    out.fill(0);
+                    out[4..6].copy_from_slice(&w.to_le_bytes());
+                    out[6..].copy_from_slice(&h.to_le_bytes())
+                }
+                Ok(dirty as u16)
+            }
+            Api::SetCursorPos => {
+                let y = self.pop()?;
+                let x = self.pop()?;
+                self.user.pointer = [x, y];
+                Ok(1)
+            }
+            Api::LocalHandleDelta => {
+                let n = self.pop()?;
+                let old = self.heap.delta.unwrap_or(32);
+                if n != 0 {
+                    self.heap.delta = Some(n)
+                }
+                Ok(old)
+            }
+            Api::GetCursorPos => {
+                let p = self.ptr()?;
+                let [x, y] = self.user.pointer;
+                let out = self.buffer(p, 4)?;
+                out[..2].copy_from_slice(&x.to_le_bytes());
+                out[2..].copy_from_slice(&y.to_le_bytes());
+                Ok(1)
+            }
+            Api::ChooseFont => self.choose_font(host),
+            Api::ChangeMenu => {
+                let flags = self.pop()?;
+                let id = self.pop()?;
+                let (s, o) = self.ptr()?;
+                let at = self.pop()?;
+                let op = if flags & 0x1000 != 0 {
+                    Api::RemoveMenu
+                } else if flags & 0x200 != 0 {
+                    Api::DeleteMenu
+                } else if flags & 0x100 != 0 {
+                    Api::AppendMenu
+                } else if flags & 0x80 != 0 {
+                    Api::ModifyMenu
+                } else {
+                    Api::InsertMenu
+                };
+                if matches!(op, Api::RemoveMenu | Api::DeleteMenu) {
+                    self.push(at)?;
+                    self.push(flags & 0x400)?
+                } else {
+                    if !matches!(op, Api::AppendMenu) {
+                        self.push(at)?
+                    }
+                    for v in [flags & !0x1380, id, s, o] {
+                        self.push(v)?
+                    }
+                }
+                self.visual(op, host)
+            }
+
+            // No swapping. A residency hint leaves the handle unchanged.
+            Api::GlobalLRUNewest | Api::GlobalLRUOldest => self.pop(),
+            Api::LPtoDP | Api::DPtoLP => {
+                let n = self.pop()? as usize;
+                let p = self.ptr()?;
+                let dc = self.pop()?;
+                if dc == 0 || n > 16384 {
+                    return Ok(0);
+                }
+                let g = &self.graphics;
+                let (mut src, mut dst) = (g.origins[0], g.origins[1]);
+                let (mut a, mut b) = (g.extents[0], g.extents[1]);
+                if matches!(api, Api::DPtoLP) {
+                    core::mem::swap(&mut src, &mut dst);
+                    core::mem::swap(&mut a, &mut b)
+                }
+                let scaled = g.map_mode >= 7;
+                for pt in self.buffer(p, 4 * n)?.chunks_exact_mut(4) {
+                    for (pair, (from, to, w, v)) in pt
+                        .chunks_exact_mut(2)
+                        .zip([(src.0, dst.0, a.0, b.0), (src.1, dst.1, a.1, b.1)])
+                    {
+                        let delta = i16::from_le_bytes([pair[0], pair[1]]) as i64 - from as i64;
+                        let val = to as i64
+                            + if scaled && w != 0 {
+                                delta * v as i64 / w as i64
+                            } else {
+                                delta
+                            };
+                        pair.copy_from_slice(&(val.clamp(-32768, 32767) as i16).to_le_bytes());
+                    }
+                }
+                Ok(1)
+            }
+            Api::ShowScrollBar => {
+                let show = self.pop()? != 0;
+                let bar = self.pop()?;
+                let id = self.pop()?;
+                let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) else {
+                    return Ok(0);
+                };
+                if bar == 2 {
+                    c.visible = show;
+                    return Ok(1);
+                }
+                let mask = match bar {
+                    0 => 1,
+                    1 => 2,
+                    3 => 3,
+                    _ => return Ok(0),
+                };
+                if show {
+                    c.scrollbars |= mask
+                } else {
+                    c.scrollbars &= !mask
+                }
+                Ok(1)
+            }
+            Api::GetTempDrive => {
+                self.pop()?;
+                self.reg[2] = 92;
+                Ok(u16::from_le_bytes(*b"C:"))
+            }
+            Api::SetMapMode => {
+                let m = self.pop()?;
+                self.pop()?;
+                if !(1..=8).contains(&m) {
+                    return Ok(0);
+                }
+                self.graphics.extents = [(1, 1); 2];
+                Ok(core::mem::replace(&mut self.graphics.map_mode, m).max(1))
+            }
+            Api::SetWindowExt | Api::SetViewportExt => {
+                let y = self.pop()? as i16;
+                let x = self.pop()? as i16;
+                self.pop()?;
+                let i = matches!(api, Api::SetViewportExt) as usize;
+                let (u, v) = self.graphics.extents[i];
+                if self.graphics.map_mode >= 7 && x != 0 && y != 0 {
+                    self.graphics.extents[i] = (x, y)
+                }
+                self.reg[2] = v as u16;
+                Ok(u as u16)
+            }
+            Api::SetStretchBltMode | Api::SetPolyFillMode => {
+                let mode = self.pop()?;
+                self.pop()?;
+                let i = matches!(api, Api::SetPolyFillMode) as usize;
+                if mode == 0 || mode > 3 - i as u16 {
+                    return Ok(0);
+                }
+                let old = core::mem::replace(&mut self.graphics.modes[i], mode);
+                Ok(if old == 0 { [3, 1][i] } else { old })
+            }
+            Api::SetWindowOrg | Api::SetViewportOrg => {
+                let y = self.pop()?;
+                let x = self.pop()?;
+                let dc = self.pop()?;
+                if matches!(api, Api::SetWindowOrg)
+                    && let Some(org) = self
+                        .graphics
+                        .memory_origin
+                        .get_mut(dc.wrapping_sub(2) as usize)
+                {
+                    let (u, v) = core::mem::replace(org, (x as i16, y as i16));
+                    self.reg[2] = v as u16;
+                    return Ok(u as u16);
+                }
+                let (u, v) = core::mem::replace(
+                    &mut self.graphics.origins[matches!(api, Api::SetViewportOrg) as usize],
+                    (x as i16, y as i16),
+                );
+                self.reg[2] = v as u16;
+                Ok(u as u16)
+            }
+            Api::MciSendCommand | Api::MciSendString | Api::MciGetErrorString => {
+                self.audio_call(api, host)
+            }
+            Api::OleBlockServer | Api::OleUnblockServer => {
+                let block = matches!(api, Api::OleBlockServer);
+                let out = if block { None } else { Some(self.ptr()?) };
+                if self.ptr()? != (0, 1)
+                    || self.user.ole_server.is_none()
+                    || self.user.ole_blocked == block
+                {
+                    return Ok(1);
+                }
+                if let Some(p) = out {
+                    self.buffer(p, 2)?.fill(0)
+                }
+                self.user.ole_blocked = block;
+                Ok(0)
+            }
+            Api::ClipCursor => {
+                let p = self.ptr()?;
+                self.user.cursor_clip = if p == (0, 0) {
+                    None
+                } else {
+                    let mut rect = [0; 4];
+                    for (i, v) in rect.iter_mut().enumerate() {
+                        *v = self.read_at(p, i * 2)? as i16
+                    }
+                    if rect[0] >= rect[2] || rect[1] >= rect[3] {
+                        return Ok(0);
+                    }
+                    Some(rect)
+                };
+                Ok(1)
+            }
+            Api::GetDoubleClickTime => Ok(500),
+            Api::EnumObjects => {
+                let lp = self.ptr()?;
+                let proc = self.ptr()?;
+                let kind = self.pop()?;
+                let dc = self.pop()?;
+                if dc == 0 || !matches!(kind, 1 | 2) || proc.0 == 0 {
+                    return Ok(0);
+                }
+                let mut result = 0;
+                for color in [
+                    0u32, 0xffffff, 0xff, 0xff00, 0xff0000, 0xffff, 0xff00ff, 0xffff00,
+                ] {
+                    let sp = self.reg[4];
+                    let mut obj = [0u8; 10];
+                    let index = if kind == 1 {
+                        obj[2] = 1;
+                        6
+                    } else {
+                        2
+                    };
+                    obj[index..index + 4].copy_from_slice(&color.to_le_bytes());
+                    for pair in obj.chunks_exact(2).rev() {
+                        self.push(u16::from_le_bytes([pair[0], pair[1]]))?;
+                    }
+                    result =
+                        self.invoke_words(proc, &[self.image.ss, self.reg[4], lp.0, lp.1], host)?;
+                    self.reg[4] = sp;
+                    if result == 0 {
+                        break;
+                    }
+                }
+                Ok(result)
+            }
+            Api::GlobalNotify => {
+                self.user.global_notify = self.ptr()?;
+                Ok(1)
+            }
+            Api::GlobalWire | Api::GlobalUnWire => {
+                let h = self.pop()?;
+                if h != 0 && self.image.libraries.iter().any(|l| l.data == h) {
+                    self.reg[2] = if matches!(api, Api::GlobalWire) { h } else { 0 };
+                    return Ok(0);
+                }
+                self.push(h)?;
+                self.kernel_call(if matches!(api, Api::GlobalWire) {
+                    Api::GlobalLock
+                } else {
+                    Api::GlobalUnlock
+                })
+            }
+            Api::GetTempFileName => {
+                let dst = self.ptr()?;
+                let unique = self.pop()?;
+                let prefix = self.ptr()?;
+                let drive = self.pop()?;
+                if drive & 0x80 != 0 && !matches!(drive & 0x7f, 0 | 67 | 99) {
+                    return Ok(0);
+                }
+                let prefix: String = self.optional_text(prefix)?.chars().take(3).collect();
+                if !prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                {
+                    return Ok(0);
+                }
+                if unique == 0 && self.drive.files.len() >= 16 {
+                    return Ok(0);
+                }
+                for n in 1..=17 {
+                    let id = if unique == 0 { n } else { unique };
+                    let path = alloc::format!(r"C:\TEMP\{prefix}{id:04X}.TMP");
+                    let Some(key) = self.drive.path(&path) else {
+                        return Ok(0);
+                    };
+                    if unique == 0
+                        && (self.drive.files.contains_key(&key) || self.drive.directory(&key))
+                    {
+                        continue;
+                    }
+                    let out = self.buffer(dst, path.len() + 1)?;
+                    out[..path.len()].copy_from_slice(path.as_bytes());
+                    out[path.len()] = 0;
+                    if unique == 0 {
+                        self.drive.files.insert(key, Vec::new());
+                    }
+                    return Ok(id);
+                }
+                Ok(0)
+            }
+            Api::WaveInOpen => {
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                let device = self.pop()?;
+                self.ptr()?;
+                self.reg[2] = 0;
+                Ok(if device == 0xffff { 6 } else { 2 }) // MMSYSERR_NODRIVER or BADDEVICEID
+            }
+            Api::OleRegisterClientDoc => {
+                let dst = self.ptr()?;
+                let reserved = self.ptr()?;
+                let name = self.ptr()?;
+                let class = self.ptr()?;
+                self.reg[2] = 0;
+                if reserved != (0, 0)
+                    || dst == (0, 0)
+                    || class == (0, 0)
+                    || self.user.ole_clients.len() >= 64
+                {
+                    return Ok(1);
+                }
+                let name = self.optional_text(name)?;
+                let id = 0x100 + self.user.ole_clients.len() as u32;
+                self.buffer(dst, 4)?.copy_from_slice(&id.to_le_bytes());
+                self.user.ole_clients.push(Some(name));
+                Ok(0)
+            }
+            Api::OleRevokeClientDoc
+            | Api::OleRenameClientDoc
+            | Api::OleRevertClientDoc
+            | Api::OleSavedClientDoc
+            | Api::OleEnumObjects => {
+                let p = if matches!(api, Api::OleRenameClientDoc | Api::OleEnumObjects) {
+                    self.ptr()?
+                } else {
+                    (0, 0)
+                };
+                let (hi, h) = self.ptr()?;
+                self.reg[2] = 0;
+                let i = h.wrapping_sub(0x100) as usize;
+                if hi != 0 || !matches!(self.user.ole_clients.get(i), Some(Some(_))) {
+                    return Ok(1);
+                }
+                match api {
+                    Api::OleRevokeClientDoc => self.user.ole_clients[i] = None,
+                    Api::OleRenameClientDoc => {
+                        self.user.ole_clients[i] = Some(self.optional_text(p)?)
+                    }
+                    Api::OleEnumObjects => self.buffer(p, 4)?.fill(0),
+                    _ => {}
+                }
+                Ok(0)
+            }
+            Api::OleRegisterServerDoc => {
+                let dst = self.ptr()?;
+                let doc = self.ptr()?;
+                let p = self.ptr()?;
+                let server = self.ptr()?;
+                if server != (0, 1)
+                    || self.user.ole_server.is_none()
+                    || doc == (0, 0)
+                    || dst == (0, 0)
+                    || self.user.ole_docs.len() >= 64
+                {
+                    return Ok(1);
+                }
+                let name = self.optional_text(p)?;
+                let id = 2 + self.user.ole_docs.len() as u32;
+                self.buffer(dst, 4)?.copy_from_slice(&id.to_le_bytes());
+                self.user.ole_docs.push(Some((name, doc)));
+                Ok(0)
+            }
+            Api::OleRevokeServerDoc
+            | Api::OleRenameServerDoc
+            | Api::OleRevertServerDoc
+            | Api::OleSavedServerDoc => {
+                let name = if matches!(api, Api::OleRenameServerDoc) {
+                    let p = self.ptr()?;
+                    Some(self.optional_text(p)?)
+                } else {
+                    None
+                };
+                let (hi, h) = self.ptr()?;
+                let Some(slot) = self.user.ole_docs.get_mut(h.wrapping_sub(2) as usize) else {
+                    return Ok(1);
+                };
+                let Some(doc) = slot else { return Ok(1) };
+                if hi != 0 {
+                    return Ok(1);
+                }
+                if let Some(name) = name {
+                    doc.0 = name
+                }
+                if matches!(api, Api::OleRevokeServerDoc) {
+                    *slot = None
+                }
+                Ok(0)
+            }
+            Api::DdeGetLastError => {
+                if self.ptr()? != (0, 1) || self.user.dde.is_none() {
+                    return Ok(0x4006);
+                }
+                Ok(core::mem::take(&mut self.user.dde_error))
+            }
+            // Local server lifetime only. No external callbacks or object activation.
+            Api::OleRegisterServer => {
+                let usage = self.pop()?;
+                self.pop()?;
+                let dst = self.ptr()?;
+                let server = self.ptr()?;
+                let class = self.ptr()?;
+                if usage > 1
+                    || server == (0, 0)
+                    || dst == (0, 0)
+                    || class == (0, 0)
+                    || self.user.ole_server.is_some()
+                {
+                    return Ok(1);
+                }
+                let name = self.optional_text(class)?;
+                if name.is_empty() || name.len() > 255 {
+                    return Ok(1);
+                }
+                self.buffer(dst, 4)?.copy_from_slice(&1u32.to_le_bytes());
+                self.user.ole_server = Some((name, server));
+                Ok(0)
+            }
+            Api::OleRevokeServer => {
+                if self.ptr()? != (0, 1) {
+                    return Ok(1);
+                }
+                let Some((_, server)) = self.user.ole_server.take() else {
+                    return Ok(1);
+                };
+                self.user.ole_blocked = false;
+                self.user.ole_docs.clear();
+                // Release is slot five in OLESERVERVTBL. The guest may destroy
+                // its frame here, so revoke handles before re-entering it.
+                let table = (self.read_at(server, 2)?, self.read_at(server, 0)?);
+                if table != (0, 0) {
+                    let release = (self.read_at(table, 22)?, self.read_at(table, 20)?);
+                    if release != (0, 0) {
+                        self.invoke_words(release, &[server.0, server.1], host)?;
+                    }
+                }
+                Ok(0)
+            }
+            Api::FileCDR => {
+                let proc = self.ptr()?;
+                let old = core::mem::replace(&mut self.user.change_callback, proc);
+                self.reg[2] = old.0;
+                Ok(old.1)
+            }
+            Api::GetEffectiveClientRect => {
+                self.ptr()?;
+                let p = self.ptr()?;
+                self.pop()?;
+                let (w, h) = self.client_size();
+                let r = self.buffer(p, 8)?;
+                r.fill(0);
+                r[4..6].copy_from_slice(&w.to_le_bytes());
+                r[6..8].copy_from_slice(&h.to_le_bytes());
+                Ok(1)
+            }
+            Api::OpenDriver => {
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                Ok(0)
+            }
+            Api::CloseDriver => {
+                self.ptr()?;
+                self.ptr()?;
+                self.pop()?;
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::GetMessageExtraInfo => {
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::AuxGetNumDevs
+            | Api::MidiOutGetNumDevs
+            | Api::MidiInGetNumDevs
+            | Api::WaveInGetNumDevs => {
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::WaveOutGetDevCaps
+            | Api::WaveOutClose
+            | Api::WaveOutPrepareHeader
+            | Api::WaveOutUnprepareHeader
+            | Api::WaveOutWrite
+            | Api::WaveOutReset
+            | Api::WaveOutGetPosition
+            | Api::TimeGetTime
+            | Api::SndPlaySound
+            | Api::WaveOutOpen
+            | Api::WaveOutGetNumDevs => self.audio_call(api, host),
+            Api::GetCaretBlinkTime => Ok(self.messages.blink()),
+            Api::DrawMenuBar => Ok((self.pop()? == 1) as u16),
+            Api::IsChild => {
+                let child = self.pop()?;
+                let parent = self.pop()?;
+                Ok((parent == 1 && child != 1 && self.text(child).is_ok()) as u16)
+            }
+            Api::GetClassInfo => {
+                let out = self.ptr()?;
+                let name = self.ptr()?;
+                self.pop()?;
+                if name.0 == 0 {
+                    return Ok(0);
+                }
+                let class = self.string(name)?;
+                let Some(i) = self
+                    .user
+                    .classes
+                    .iter()
+                    .position(|v| v.0.eq_ignore_ascii_case(class))
+                else {
+                    return Ok(0);
+                };
+                let data = self.user.class_info[i];
+                self.buffer(out, 26)?.copy_from_slice(&data);
+                Ok(1)
+            }
+            Api::WSecGetAllItems => {
+                self.ptr()?;
+                Ok(0xa48)
+            }
+            Api::EnumTaskWindows => {
+                let param = self.ptr()?;
+                let proc = self.ptr()?;
+                let task = self.pop()?;
+                if task == 1 && self.user.frame {
+                    self.invoke_words(proc, &[1, param.0, param.1], host)
+                } else {
+                    Ok(1)
+                }
+            }
+            Api::UnhookWindowsHook => {
+                let proc = self.ptr()?;
+                let kind = self.pop()?;
+                if kind == 4 && self.user.call_hook == Some(proc) {
+                    self.user.call_hook = None;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+            Api::DefHookProc => {
+                self.ptr()?;
+                self.ptr()?;
+                self.pop()?;
+                self.pop()?;
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::CallWindowProc => {
+                let lp = self.ptr()?;
+                let wp = self.pop()?;
+                let msg = self.pop()?;
+                let h = self.pop()?;
+                let proc = self.ptr()?;
+                self.invoke(proc, h, msg, wp, lp, host)
+            }
+
+            Api::CreateToolbar | Api::CreateStatusWindow => {
+                let (title, id, style, parent) = if matches!(api, Api::CreateToolbar) {
+                    self.pop()?;
+                    self.ptr()?;
+                    self.pop()?;
+                    self.pop()?;
+                    self.pop()?;
+                    let id = self.pop()?;
+                    let style = self.ptr()?;
+                    let parent = self.pop()?;
+                    (String::new(), id, style, parent)
+                } else {
+                    let id = self.pop()?;
+                    let parent = self.pop()?;
+                    let title = self.ptr()?;
+                    let style = self.ptr()?;
+                    (self.optional_text(title)?, id, style, parent)
+                };
+                if parent != 1 || self.user.children.len() >= 64 {
+                    return Ok(0);
+                }
+                let (w, h) = self.client_size();
+                let toolbar = matches!(api, Api::CreateToolbar);
+                self.add_child(Child::new(
+                    title,
+                    (0, 0),
+                    id,
+                    parent,
+                    if toolbar { "toolbar" } else { "status" },
+                    style,
+                    [0, if toolbar { 0 } else { h.saturating_sub(20) }, w, 20],
+                ))
+            }
+            Api::GetTopWindow => {
+                let h = self.pop()?;
+                Ok(match h {
+                    0 if self.user.frame => 1,
+                    1 if !self.user.children.is_empty() => 0x400,
+                    1 if self.user.mdi => 0x300,
+                    _ => 0,
+                })
+            }
+            Api::GetNextWindow => {
+                let dir = self.pop()?;
+                let hwnd = self.pop()?;
+                let next = match dir {
+                    2 => hwnd.wrapping_add(1),
+                    3 => hwnd.wrapping_sub(1),
+                    _ => return Ok(0),
+                };
+                Ok(
+                    if self
+                        .user
+                        .children
+                        .get(next.wrapping_sub(0x400) as usize)
+                        .is_some()
+                    {
+                        next
+                    } else {
+                        0
+                    },
+                )
+            }
+            Api::MapVirtualKey => {
+                let kind = self.pop()?;
+                let code = self.pop()?;
+                let keys = b"  1234567890-=  QWERTYUIOP[]  ASDFGHJKL;'`  ZXCVBNM,./   ";
+                Ok(match kind {
+                    0 if code == 32 => 57,
+                    0 if code < 128 => {
+                        keys.iter().position(|v| *v == code as u8).unwrap_or(0) as u16
+                    }
+                    1 if code == 57 => 32,
+                    1 => keys
+                        .get(code as usize)
+                        .copied()
+                        .filter(|v| *v != 32)
+                        .unwrap_or(0) as u16,
+                    2 if code < 128 => code,
+                    _ => 0,
+                })
+            }
+            Api::VkKeyScan => {
+                let ch = self.pop()? as u8;
+                Ok(match ch {
+                    b'a'..=b'z' => ch.to_ascii_uppercase() as u16,
+                    b'A'..=b'Z' => 0x100 | ch as u16,
+                    b'0'..=b'9' | 32 | 9 | 13 => ch as u16,
+                    _ => 65535,
+                })
+            }
+            Api::EnumFonts | Api::EnumFontFamilies => {
+                let param = self.ptr()?;
+                let proc = self.ptr()?;
+                let filter = self.ptr()?;
+                self.pop()?;
+                let filter = self.optional_text(filter)?;
+                let mut result = 1;
+                for (face, pitch) in [("System", 0x22), ("Courier", 0x31), ("MS Sans Serif", 0x22)]
+                {
+                    if !filter.is_empty() && !face.eq_ignore_ascii_case(&filter) {
+                        continue;
+                    }
+                    let sp = self.reg[4];
+                    let off = sp.checked_sub(192).ok_or(Error::Stack)?;
+                    let ss = self.image.ss;
+                    let buf = self.buffer((ss, off), 192)?;
+                    buf.fill(0);
+                    buf[0] = 16;
+                    buf[2] = 8;
+                    buf[8..10].copy_from_slice(&400u16.to_le_bytes());
+                    buf[17] = pitch;
+                    buf[18..18 + face.len()].copy_from_slice(face.as_bytes());
+                    let tm = &mut buf[128..];
+                    tm[0] = 16;
+                    tm[2] = 13;
+                    tm[4] = 3;
+                    tm[10] = 8;
+                    tm[12] = 8;
+                    tm[19..24].copy_from_slice(&[32, 255, 63, 32, pitch ^ 1]);
+                    self.reg[4] = off;
+                    result = self.invoke_words(
+                        proc,
+                        &[ss, off, ss, off + 128, 1, param.0, param.1],
+                        host,
+                    )?;
+                    self.reg[4] = sp;
+                    if result == 0 {
+                        break;
+                    }
+                }
+                Ok(result)
+            }
+            Api::GetScrollPos => {
+                let bar = self.pop()? as usize;
+                self.pop()?;
+                Ok(self.user.scroll.get(bar).map_or(0, |s| s.2 as u16))
+            }
+            Api::MapDialogRect => {
+                let p = self.ptr()?;
+                self.pop()?;
+                for v in self.buffer(p, 8)?.chunks_exact_mut(2) {
+                    let a = i16::from_le_bytes([v[0], v[1]]);
+                    v.copy_from_slice(&a.saturating_mul(2).to_le_bytes());
+                }
+                Ok(1)
+            }
+            Api::CheckRadioButton => {
+                let on = self.pop()?;
+                let last = self.pop()?;
+                let first = self.pop()?;
+                let hwnd = self.pop()?;
+                let d = match hwnd {
+                    1 => self.user.frame_controls.as_mut(),
+                    3 => self.user.dialog.as_mut(),
+                    _ => self.user.modeless_mut(hwnd).map(|d| &mut d.0),
+                };
+                let Some(d) = d else { return Ok(0) };
+                for c in &mut d.controls {
+                    if (first..=last).contains(&c.id) {
+                        c.checked = c.id == on;
+                    }
+                }
+                Ok(1)
+            }
+
+            Api::GlobalCompact => {
+                self.ptr()?;
+                self.reg[2] = 0;
+                Ok(if self.heap.globals.len() < 64 {
+                    65535
+                } else {
+                    0
+                })
+            }
+            Api::SetBrushOrg => {
+                let y = self.pop()?;
+                let x = self.pop()?;
+                self.pop()?;
+                let old = core::mem::replace(&mut self.user.brush_origin, (y, x));
+                self.reg[2] = old.0;
+                Ok(old.1)
+            }
+            Api::UnrealizeObject => Ok((self.pop()? != 0) as u16),
+            // DDE names are confined to the interpreted task. There are no remote subscribers.
+            Api::DdeUninitialize => {
+                if self.ptr()? != (0, 1) || self.user.dde.take().is_none() {
+                    return Ok(0);
+                }
+                self.user.dde_strings.clear();
+                self.user.services.clear();
+                Ok(1)
+            }
+            Api::DdeCreateStringHandle => {
+                self.pop()?;
+                let p = self.ptr()?;
+                let id = self.ptr()?;
+                self.reg[2] = 0;
+                if id != (0, 1) || self.user.dde.is_none() {
+                    return Ok(0);
+                }
+                let name = self.optional_text(p)?;
+                let names = &mut self.user.dde_strings;
+                if let Some((i, (_, refs))) = names
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, e)| e.0.eq_ignore_ascii_case(&name))
+                {
+                    *refs = refs.saturating_add(1);
+                    return Ok(i as u16 + 1);
+                }
+                if names.len() >= 256 || name.is_empty() || name.len() > 255 {
+                    self.user.dde_error = if names.len() >= 256 { 0x4008 } else { 0x4006 };
+                    return Ok(0);
+                }
+                names.push((name, 1));
+                Ok(names.len() as u16)
+            }
+            Api::DdeFreeStringHandle => {
+                let h = self.ptr()?;
+                let id = self.ptr()?;
+                if id != (0, 1) || self.user.dde.is_none() {
+                    return Ok(0);
+                }
+                if h.0 != 0 {
+                    self.user.dde_error = 0x4006;
+                    return Ok(0);
+                }
+                if let Some((_, n)) = self.user.dde_strings.get_mut(h.1.wrapping_sub(1) as usize)
+                    && *n > 0
+                {
+                    *n -= 1;
+                    Ok(1)
+                } else {
+                    self.user.dde_error = 0x4006;
+                    Ok(0)
+                }
+            }
+            Api::DdeCmpStringHandles => {
+                let b = self.ptr()?;
+                let a = self.ptr()?;
+                Ok(a.cmp(&b) as i16 as u16)
+            }
+            Api::DdePostAdvise => {
+                self.ptr()?;
+                self.ptr()?;
+                let id = self.ptr()?;
+                Ok((self.user.dde.is_some() && id == (0, 1)) as u16)
+            }
+            Api::DdeNameService => {
+                let flags = self.pop()?;
+                self.ptr()?;
+                let h = self.ptr()?;
+                let id = self.ptr()?;
+                self.reg[2] = 0;
+                if self.user.dde.is_none() || id != (0, 1) || h.0 != 0 {
+                    return Ok(0);
+                }
+                if flags & 2 != 0 {
+                    self.user.services.retain(|s| h.1 != 0 && *s != h.1)
+                }
+                if flags & 1 != 0 {
+                    if !self
+                        .user
+                        .dde_strings
+                        .get(h.1.wrapping_sub(1) as usize)
+                        .is_some_and(|n| n.1 > 0)
+                    {
+                        return Ok(0);
+                    }
+                    if !self.user.services.contains(&h.1) {
+                        self.user.services.push(h.1)
+                    }
+                }
+                Ok(1)
+            }
+            Api::FPmath => match self.reg[3] {
+                0 | 1 | 2 | 9 => {
+                    self.flags &= !1;
+                    self.user.fpu_control = 0x37f;
+                    Ok(0)
+                }
+                3 => Ok(self.reg[0]),
+                4 => {
+                    self.user.fpu_control = self.reg[0];
+                    Ok(self.reg[0])
+                }
+                5 => Ok(self.user.fpu_control),
+                11 => {
+                    self.reg[2] = 0;
+                    Ok(1)
+                }
+                _ => Err(Error::UnsupportedSegment),
+            },
+            Api::AdjustWindowRect => {
+                let menu = self.pop()? != 0;
+                let (style, _) = self.ptr()?;
+                let p = self.ptr()?;
+                let border = if style & 4 != 0 {
+                    4
+                } else if style & 0xc0 != 0 {
+                    1
+                } else {
+                    0
+                };
+                let top =
+                    border + if style & 0xc0 == 0xc0 { 20 } else { 0 } + if menu { 20 } else { 0 };
+                for (b, d) in self
+                    .buffer(p, 8)?
+                    .chunks_exact_mut(2)
+                    .zip([-border, -top, border, border])
+                {
+                    let v = i16::from_le_bytes([b[0], b[1]]).wrapping_add(d);
+                    b.copy_from_slice(&v.to_le_bytes())
+                }
+                Ok(1)
+            }
+            Api::IntersectRect => {
+                let b = self.ptr()?;
+                let a = self.ptr()?;
+                let dst = self.ptr()?;
+                let mut r = [0i16; 4];
+                for (i, value) in r.iter_mut().enumerate() {
+                    let x = self.read_at(a, i * 2)? as i16;
+                    let y = self.read_at(b, i * 2)? as i16;
+                    *value = if i < 2 { x.max(y) } else { x.min(y) };
+                }
+                let valid = r[2] > r[0] && r[3] > r[1];
+                if !valid {
+                    r.fill(0)
+                }
+                for (out, v) in self.buffer(dst, 8)?.chunks_exact_mut(2).zip(r) {
+                    out.copy_from_slice(&v.to_le_bytes())
+                }
+                Ok(valid as u16)
+            }
+            Api::Catch => {
+                let p = self.ptr()?;
+                let context = [
+                    self.reg[4],
+                    self.reg[5],
+                    self.reg[6],
+                    self.reg[7],
+                    self.image.ds,
+                    self.image.ss,
+                    self.image.ip,
+                    self.image.cs,
+                    self.reg[3],
+                ];
+                for (out, v) in self.buffer(p, 18)?.chunks_exact_mut(2).zip(context) {
+                    out.copy_from_slice(&v.to_le_bytes())
+                }
+                Ok(0)
+            }
+            Api::AccessResource => {
+                let i = self.pop()?.wrapping_sub(1) as usize;
+                self.pop()?;
+                if self.image.strings.get(i).is_none() || self.user.resource.is_some() {
+                    return Ok(65535);
+                }
+                self.user.resource = Some((i, 0));
+                Ok(6)
+            }
+
+            Api::WNetGetCaps => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::WNetGetConnection => {
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                // WN_NOT_CONNECTED: all session drives are local.
+                Ok(0x30)
+            }
+            Api::FreeResource => self.kernel_call(Api::GlobalFree),
+            Api::RegSetValue => {
+                for _ in 0..5 {
+                    self.ptr()?;
+                }
+                self.reg[2] = 0;
+                Ok(5)
+            }
+
+            Api::RegOpenKey | Api::RegQueryValue => {
+                if matches!(api, Api::RegQueryValue) {
+                    self.ptr()?;
+                }
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                // The session has no file associations. ERROR_BADKEY.
+                self.reg[2] = 0;
+                Ok(2)
+            }
+
+            Api::SetHandleCount => Ok(self.pop()?.clamp(20, 255)),
+            Api::RegisterClipboardFormat => {
+                let ptr = self.ptr()?;
+                let name = String::from(self.string(ptr)?);
+                if name.is_empty() || name.len() > 255 {
+                    return Ok(0);
+                }
+                let formats = &mut self.user.formats;
+                if let Some(i) = formats.iter().position(|s| s.eq_ignore_ascii_case(&name)) {
+                    return Ok(0xc000 + i as u16);
+                }
+                if formats.len() >= 256 {
+                    return Ok(0);
+                }
+                formats.push(name);
+                Ok(0xbfff + formats.len() as u16)
+            }
+            Api::DdeInitialize => {
+                let reserved = self.ptr()?;
+                self.ptr()?;
+                let callback = self.ptr()?;
+                let instance = self.ptr()?;
+                if instance == (0, 0) || callback == (0, 0) || reserved != (0, 0) {
+                    return Ok(0x4006);
+                }
+                if self.read_at(instance, 0)? != 0
+                    || self.read_at(instance, 2)? != 0
+                    || self.user.dde.is_some()
+                {
+                    return Ok(0x4006);
+                }
+                self.buffer(instance, 4)?
+                    .copy_from_slice(&1u32.to_le_bytes());
+                self.user.dde_error = 0;
+                self.user.dde = Some(callback);
+                Ok(0)
+            }
+            Api::CreateDC | Api::CreateIC => {
+                self.ptr()?;
+                self.ptr()?;
+                self.ptr()?;
+                let driver = self.ptr()?;
+                if !self.optional_text(driver)?.eq_ignore_ascii_case("DISPLAY") {
+                    return Ok(0);
+                }
+                let Some(i) = self.graphics.memory.iter().position(Option::is_none) else {
+                    return Ok(0);
+                };
+                self.graphics.memory_origin[i] = (0, 0);
+                self.graphics.memory[i] = Some(0);
+                Ok(2 + i as u16)
+            }
+
+            Api::ShellExecute => {
+                self.pop()?;
+                self.ptr()?;
+                let args = self.ptr()?;
+                let file = self.ptr()?;
+                let op = self.ptr()?;
+                self.pop()?;
+                let action = self.optional_text(op)?;
+                if !action.is_empty() && !action.eq_ignore_ascii_case("open") {
+                    return Ok(31);
+                }
+                Ok(host.launch(self.string(file)?, &self.optional_text(args)?))
+            }
+            Api::DoEnvironmentSubst => {
+                let cap = self.pop()?;
+                let p = self.ptr()?;
+                let n = self.string(p)?.len() + 1;
+                self.reg[2] = (n <= cap as usize) as u16;
+                Ok(n as u16)
+            }
+            Api::SetSysModalWindow => {
+                let id = self.pop()?;
+                Ok(core::mem::replace(&mut self.user.modal_id, id))
+            }
+            Api::GetWindowPlacement | Api::SetWindowPlacement => {
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                if id != FRAME || self.read_at(p, 0)? < 22 {
+                    return Ok(0);
+                }
+                if matches!(api, Api::GetWindowPlacement) {
+                    let (w, h) = self.client_size();
+                    let visible = self.user.visible;
+                    let b = self.buffer(p, 22)?;
+                    b.fill(0);
+                    b[0] = 22;
+                    b[4] = if visible { 1 } else { 0 };
+                    b[18..20].copy_from_slice(&w.to_le_bytes());
+                    b[20..].copy_from_slice(&h.to_le_bytes());
+                } else {
+                    let w = self.read_at(p, 18)?.wrapping_sub(self.read_at(p, 14)?);
+                    let h = self.read_at(p, 20)?.wrapping_sub(self.read_at(p, 16)?);
+                    if w > 0 && h > 0 {
+                        self.user.size = Some((w, h));
+                    }
+                }
+                Ok(1)
+            }
+            Api::RegisterShellHook => {
+                self.pop()?;
+                self.pop()?;
+                Ok(0)
+            }
+            Api::AnsiToOem | Api::OemToAnsi => {
+                let dst = self.ptr()?;
+                let src = self.ptr()?;
+                let s = String::from(self.string(src)?);
+                if !s.is_ascii() {
+                    return Ok(0);
+                }
+                let b = self.buffer(dst, s.len() + 1)?;
+                b[..s.len()].copy_from_slice(s.as_bytes());
+                b[s.len()] = 0;
+                Ok(1)
+            }
+            Api::ShowCursor => {
+                let show = self.pop()? != 0;
+                self.user.cursor_count =
+                    self.user
+                        .cursor_count
+                        .saturating_add(if show { 1 } else { -1 });
+                Ok(self.user.cursor_count as u16)
+            }
+            Api::SetRectEmpty => {
+                let p = self.ptr()?;
+                self.buffer(p, 8)?.fill(0);
+                Ok(1)
+            }
+            Api::CopyRect => {
+                let s = self.ptr()?;
+                let p = self.ptr()?;
+                let mut r = [0; 8];
+                r.copy_from_slice(self.buffer(s, 8)?);
+                self.buffer(p, 8)?.copy_from_slice(&r);
+                Ok(1)
+            }
+            Api::IsRectEmpty => {
+                let p = self.ptr()?;
+                Ok(((self.read_at(p, 0)? as i16) >= self.read_at(p, 4)? as i16
+                    || (self.read_at(p, 2)? as i16) >= self.read_at(p, 6)? as i16)
+                    as u16)
+            }
+            Api::GetWindowWord
+            | Api::GetClassWord
+            | Api::SetClassWord
+            | Api::SetWindowWord
+            | Api::GetWindowLong
+            | Api::SetWindowLong => {
+                let value = match api {
+                    Api::SetWindowLong => Some(self.ptr()?),
+                    Api::SetWindowWord | Api::SetClassWord => Some((0, self.pop()?)),
+                    _ => None,
+                };
+                let idx = self.pop()?;
+                let hwnd = self.pop()?;
+                if hwnd == FRAME
+                    && idx == 0xfffc
+                    && matches!(api, Api::GetWindowLong | Api::SetWindowLong)
+                {
+                    let old = self.user.proc;
+                    if let Some(proc) = value {
+                        self.user.proc = proc;
+                    }
+                    self.reg[2] = old.0;
+                    return Ok(old.1);
+                }
+                let key = (
+                    hwnd,
+                    idx,
+                    matches!(api, Api::GetClassWord | Api::SetClassWord),
+                );
+                let mut old = (0, 0);
+                if let Some((_, v)) = self.user.slots.iter_mut().find(|e| e.0 == key) {
+                    old = *v;
+                    if let Some(n) = value {
+                        *v = n
+                    }
+                } else if let Some(n) = value
+                    && self.user.slots.len() < 128
+                {
+                    self.user.slots.push((key, n));
+                }
+                self.reg[2] = old.0;
+                Ok(old.1)
+            }
+            Api::SetWindowsHook => {
+                let proc = self.ptr()?;
+                let kind = self.pop()?;
+                if kind == 4 && proc.0 != 0 && proc.0 != GATE {
+                    let old = self.user.call_hook.replace(proc).unwrap_or_default();
+                    self.reg[2] = old.0;
+                    return Ok(old.1);
+                }
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::ExitWindows => {
+                self.pop()?;
+                self.ptr()?;
+                self.user.quit = Some(0);
+                Ok(1)
+            }
+            Api::GetKeyState => Ok(host.key_state(self.pop()?)),
+            Api::GetWindow => {
+                let cmd = self.pop()?;
+                let id = self.pop()?;
+                Ok(if self.user.mdi && id == 1 && cmd == 5 {
+                    0x300
+                } else {
+                    0
+                })
+            }
+            Api::EnableWindow => {
+                self.pop()?;
+                self.pop()?;
+                Ok(0)
+            }
+            Api::IsWindowEnabled => {
+                let id = self.pop()?;
+                Ok(self.text(id).is_ok() as u16)
+            }
+            Api::GetNumTasks => Ok(1),
+            Api::IsRomModule => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::SetErrorMode => {
+                let m = self.pop()?;
+                Ok(core::mem::replace(&mut self.user.error_mode, m))
+            }
+            Api::GetFreeSpace => {
+                self.pop()?;
+                self.reg[2] = 64u16.saturating_sub(self.heap.globals.len() as u16);
+                Ok(0)
+            }
+            Api::AnsiUpperBuff => {
+                let n = self.pop()? as usize;
+                let p = self.ptr()?;
+                self.buffer(p, if n == 0 { 65536 } else { n })?
+                    .make_ascii_uppercase();
+                Ok(n as u16)
+            }
+            Api::IsCharAlpha | Api::IsCharAlphaNumeric => {
+                let c = self.pop()? as u8;
+                Ok((c.is_ascii_alphabetic()
+                    || matches!(api, Api::IsCharAlphaNumeric) && c.is_ascii_digit())
+                    as u16)
+            }
+            Api::AnsiLower => {
+                let p = self.ptr()?;
+                self.reg[2] = p.0;
+                if p.0 == 0 {
+                    return Ok((p.1 as u8).to_ascii_lowercase() as u16);
+                }
+                let n = self.string(p)?.len();
+                self.buffer(p, n)?.make_ascii_lowercase();
+                Ok(p.1)
+            }
+            Api::InitAtomTable => {
+                self.pop()?;
+                Ok(1)
+            }
+            Api::GetAtomName => {
+                let n = self.pop()?;
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                let name = if id > 0 && id < 0xc000 {
+                    alloc::format!("#{id}")
+                } else if let Some((s, r)) =
+                    self.user.local_atoms.get(id.wrapping_sub(0xc000) as usize)
+                    && *r != 0
+                {
+                    s.clone()
+                } else {
+                    return Ok(0);
+                };
+                self.copy_label(p, n, &name)
+            }
+            Api::AddAtom | Api::FindAtom | Api::GlobalAddAtom | Api::GlobalFindAtom => {
+                let p = self.ptr()?;
+                if p.0 == 0 {
+                    return Ok(p.1);
+                }
+                let name = String::from(self.string(p)?);
+                if name.is_empty() || name.len() > 255 {
+                    return Ok(0);
+                }
+                if let Some(id) = name.strip_prefix('#').and_then(|v| v.parse::<u16>().ok()) {
+                    return Ok(if id < 0xc000 { id } else { 0 });
+                }
+                let atoms = if matches!(api, Api::AddAtom | Api::FindAtom) {
+                    &mut self.user.local_atoms
+                } else {
+                    &mut self.user.atoms
+                };
+                let add = matches!(api, Api::GlobalAddAtom | Api::AddAtom);
+                if let Some((i, (_, refs))) = atoms
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, e)| e.1 > 0 && e.0.eq_ignore_ascii_case(&name))
+                {
+                    if add {
+                        *refs = refs.saturating_add(1)
+                    }
+                    return Ok(0xc000 + i as u16);
+                }
+                if !add {
+                    return Ok(0);
+                }
+                if let Some(i) = atoms.iter().position(|e| e.1 == 0) {
+                    atoms[i] = (name, 1);
+                    return Ok(0xc000 + i as u16);
+                }
+                if atoms.len() >= 256 {
+                    return Ok(0);
+                }
+                atoms.push((name, 1));
+                Ok(0xbfff + atoms.len() as u16)
+            }
+            Api::DeleteAtom | Api::GlobalDeleteAtom => {
+                let id = self.pop()?;
+                let atoms = if matches!(api, Api::DeleteAtom) {
+                    &mut self.user.local_atoms
+                } else {
+                    &mut self.user.atoms
+                };
+                if let Some((_, r)) = atoms.get_mut(id.wrapping_sub(0xc000) as usize) {
+                    *r = r.saturating_sub(1);
+                    return Ok(0);
+                }
+                Ok(id)
+            }
+            Api::GetActiveWindow => Ok(self.user.active),
+            Api::DestroyIcon => Ok((self.pop()? != 0) as u16),
+            Api::TranslateMDISysAccel => {
+                self.ptr()?;
+                self.pop()?;
+                Ok(0)
+            }
+            Api::SetMessageQueue => Ok((self.pop()? <= 256) as u16),
+            Api::GetModuleFileName => {
+                let size = self.pop()? as usize;
+                let p = self.ptr()?;
+                let h = self.pop()?;
+                if size == 0 || h != 0 && h != self.image.instance {
+                    return Ok(0);
+                }
+                let name = br"C:\APP.EXE";
+                let n = (size - 1).min(name.len());
+                let buf = self.buffer(p, n + 1)?;
+                buf[..n].copy_from_slice(&name[..n]);
+                buf[n] = 0;
+                Ok(n as u16)
+            }
+            Api::SetWindowPos => {
+                let flags = self.pop()?;
+                let h = self.pop()?;
+                let w = self.pop()?;
+                let y = self.pop()?;
+                let x = self.pop()?;
+                self.pop()?;
+                let id = self.pop()?;
+                if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) {
+                    if flags & 1 == 0 {
+                        c.rect[2] = w.min(4096) as i16;
+                        c.rect[3] = h.min(4096) as i16;
+                    }
+                    if flags & 2 == 0 {
+                        c.rect[0] = x as i16;
+                        c.rect[1] = y as i16;
+                    }
+                    if flags & 0xc0 != 0 {
+                        c.visible = flags & 0x40 != 0
+                    }
+                    if flags & 8 == 0 {
+                        self.paint_child(id);
+                    }
+                    return Ok(1);
+                }
+                if id != 1 {
+                    return Ok(0);
+                }
+                if flags & 1 == 0 {
+                    self.user.size = Some((w, h));
+                }
+                Ok(1)
+            }
+            Api::OffsetRect | Api::InflateRect => {
+                let y = self.pop()?;
+                let x = self.pop()?;
+                let p = self.ptr()?;
+                for (i, chunk) in self.buffer(p, 8)?.chunks_exact_mut(2).enumerate() {
+                    let d = if i % 2 == 0 { x } else { y };
+                    let n = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    chunk.copy_from_slice(
+                        &if i < 2 && matches!(api, Api::InflateRect) {
+                            n.wrapping_sub(d)
+                        } else {
+                            n.wrapping_add(d)
+                        }
+                        .to_le_bytes(),
+                    );
+                }
+                Ok(1)
+            }
+            Api::CreateCompatibleDC => {
+                self.pop()?;
+                let Some(i) = self.graphics.memory.iter().position(Option::is_none) else {
+                    return Ok(0);
+                };
+                self.graphics.memory_origin[i] = (0, 0);
+                self.graphics.memory[i] = Some(0);
+                Ok(2 + i as u16)
+            }
+            Api::DeleteDC => {
+                let i = self.pop()?.wrapping_sub(2) as usize;
+                Ok(self
+                    .graphics
+                    .memory
+                    .get_mut(i)
+                    .and_then(Option::take)
+                    .is_some() as u16)
+            }
+            Api::SetROP2 => {
+                let mode = self.pop()?;
+                self.pop()?;
+                let old = core::mem::replace(&mut self.graphics.rop, mode);
+                Ok(if old == 0 { 13 } else { old })
+            }
+            Api::GetNearestColor => {
+                let (hi, lo) = self.ptr()?;
+                self.pop()?;
+                self.reg[2] = hi;
+                Ok(lo)
+            }
+            Api::GetDialogBaseUnits => {
+                self.reg[2] = 16;
+                Ok(8)
+            }
+            Api::SetCapture => {
+                let id = self.pop()?;
+                Ok(core::mem::replace(&mut self.user.capture, id))
+            }
+            Api::ReleaseCapture => {
+                self.user.capture = 0;
+                Ok(1)
+            }
+            Api::PtInRect => {
+                let (y, x) = self.ptr()?;
+                let p = self.ptr()?;
+                let (x, y) = (x as i16, y as i16);
+                Ok((x >= self.read_at(p, 0)? as i16
+                    && y >= self.read_at(p, 2)? as i16
+                    && x < (self.read_at(p, 4)? as i16)
+                    && y < (self.read_at(p, 6)? as i16)) as u16)
+            }
+            Api::ScreenToClient | Api::ClientToScreen => {
+                let p = self.ptr()?;
+                let h = self.pop()?;
+                if h == 1 {
+                    return Ok(1);
+                }
+                let Some((origin, _)) = self.child_bounds(h.wrapping_sub(0x400) as usize) else {
+                    return Ok(0);
+                };
+                for (b, delta) in self.buffer(p, 4)?.chunks_exact_mut(2).zip(origin) {
+                    let v = i16::from_le_bytes([b[0], b[1]]);
+                    let v = if matches!(api, Api::ScreenToClient) {
+                        v.wrapping_sub(delta)
+                    } else {
+                        v.wrapping_add(delta)
+                    };
+                    b.copy_from_slice(&v.to_le_bytes())
+                }
+                Ok(1)
+            }
+            Api::BringWindowToTop => Ok((self.pop()? == 1) as u16),
+            Api::SetMenu => {
+                let menu = self.pop()?;
+                Ok((self.pop()? == 1 && menu == 100) as u16)
+            }
+            Api::IsZoomed | Api::GetAsyncKeyState => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::GetDesktopWindow => Ok(0x201),
+            Api::GetLastActivePopup => self.pop(),
+            Api::FindWindow => {
+                let title = self.ptr()?;
+                let class = self.ptr()?;
+                Ok((self.user.frame
+                    && (title == (0, 0) || self.string(title)? == self.user.title)
+                    && (class == (0, 0)
+                        || self.string(class)?.eq_ignore_ascii_case(&self.user.class)))
+                    as u16)
+            }
+            Api::GetSystemMenu => {
+                let reset = self.pop()?;
+                let id = self.pop()?;
+                Ok(if id == 1 && reset == 0 { 99 } else { 0 })
+            }
+            Api::DefDlgProc => {
+                self.ptr()?;
+                self.pop()?;
+                self.pop()?;
+                self.pop()?;
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::SystemParametersInfo => {
+                self.pop()?;
+                let ptr = self.ptr()?;
+                self.pop()?;
+                let what = self.pop()?;
+                match what {
+                    5 | 10 | 14 | 16 | 18 | 22 => {
+                        self.buffer(ptr, 2)?
+                            .copy_from_slice(&(if what == 5 { 1u16 } else { 0 }).to_le_bytes());
+                        Ok(1)
+                    }
+                    _ => Ok(0),
+                }
+            }
+            Api::SetRect => {
+                let b = self.pop()?;
+                let r = self.pop()?;
+                let t = self.pop()?;
+                let l = self.pop()?;
+                let p = self.ptr()?;
+                for (d, v) in self.buffer(p, 8)?.chunks_exact_mut(2).zip([l, t, r, b]) {
+                    d.copy_from_slice(&v.to_le_bytes())
+                }
+                Ok(1)
+            }
+            Api::FindResource => {
+                let ty = self.ptr()?;
+                let id = self.ptr()?;
+                self.pop()?;
+                let key = |p: Ptr, k: u16| -> Result<Option<u16>> {
+                    if p.0 == 0 {
+                        return Ok(Some(p.1));
+                    }
+                    let s = self.string(p)?;
+                    Ok(self
+                        .image
+                        .named
+                        .iter()
+                        .find(|(t, n, _)| *t == k && n.eq_ignore_ascii_case(s.as_bytes()))
+                        .map(|v| v.2))
+                };
+                let Some(mut kind) = key(ty, 0)? else {
+                    return Ok(0);
+                };
+                if ty.0 == 0 {
+                    kind |= 0x8000;
+                }
+                let Some(name) = key(id, kind)? else {
+                    return Ok(0);
+                };
+                Ok(self
+                    .image
+                    .strings
+                    .iter()
+                    .position(|(k, i, _)| *k == kind && *i == name)
+                    .map_or(0, |i| i as u16 + 1))
+            }
+            Api::LoadResource => {
+                let i = self.pop()?.wrapping_sub(1) as usize;
+                self.pop()?;
+                let Some((_, _, data)) = self.image.strings.get(i) else {
+                    return Ok(0);
+                };
+                let n = data.len();
+                if n > 65535 {
+                    return Ok(0);
+                }
+                self.push(0)?;
+                self.push(0)?;
+                self.push(n as u16)?;
+                let h = self.kernel_call(Api::GlobalAlloc)?;
+                if h != 0 {
+                    self.image.segments[(h >> 3) as usize - 1].bytes[..n]
+                        .copy_from_slice(&self.image.strings[i].2);
+                }
+                Ok(h)
+            }
+            Api::LockResource => self.kernel_call(Api::GlobalLock),
+            Api::SetScrollRange | Api::SetScrollPos => {
+                self.pop()?;
+                let max = if matches!(api, Api::SetScrollRange) {
+                    Some(self.pop()? as i16)
+                } else {
+                    None
+                };
+                let value = self.pop()? as i16;
+                let bar = self.pop()? as usize;
+                self.pop()?;
+                let Some((lo, hi, pos)) = self.user.scroll.get_mut(bar) else {
+                    return Ok(0);
+                };
+                if let Some(max) = max {
+                    *lo = value;
+                    *hi = max;
+                    Ok(1)
+                } else {
+                    Ok(core::mem::replace(pos, value.clamp(*lo, (*hi).max(*lo))) as u16)
+                }
+            }
+            Api::GetSysColor => {
+                // COLORREF packs red in the least significant byte.
+                let color: u32 = match self.pop()? {
+                    0 | 3 | 12 | 15 => 0xc0c0c0,
+                    1 => 0x808000,
+                    2 | 13 => 0x800000,
+                    4 | 5 | 9 | 14 | 20 => 0xffffff,
+                    16 | 17 => 0x808080,
+                    _ => 0,
+                };
+                self.reg[2] = (color >> 16) as u16;
+                Ok(color as u16)
+            }
+            Api::WsPrintf => self.wsprintf(),
+            Api::WvsPrintf => {
+                let args = self.ptr()?;
+                let fmt = self.ptr()?;
+                let dst = self.ptr()?;
+                self.format_args(dst, fmt, args, 0)
+            }
+            Api::CommDlgExtendedError => {
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            Api::PrintDlg => {
+                let p = self.ptr()?; // PD_RETURNDEFAULT must never show UI.
+                if self.read_at(p, 12)? & 0x400 == 0 {
+                    host.message(
+                        "Print",
+                        "Printing is unavailable. No printer is configured.",
+                    )?;
+                }
+                Ok(0)
+            }
+            Api::FindText => {
+                self.ptr()?;
+                host.find_text();
+                Ok(0)
+            }
+            Api::ShellAbout => {
+                self.pop()?;
+                let msg = self.ptr()?;
+                let name = self.ptr()?;
+                self.pop()?;
+                let name = self.optional_text(name)?;
+                let msg = self.optional_text(msg)?;
+                host.message(
+                    &alloc::format!("About {name}"),
+                    &alloc::format!("{name}\n{msg}"),
+                )
+            }
+            Api::SendDlgItemMessage => self.dialog_call(api, host),
+            Api::WinHelp => {
+                self.ptr()?;
+                let cmd = self.pop()?;
+                self.ptr()?;
+                self.pop()?;
+                if cmd != 2 {
+                    host.message("Help","A legacy Help viewer is unavailable. Use Alt and the first menu letter to browse commands.")?;
+                }
+                Ok(1)
+            }
+            Api::DragAcceptFiles => {
+                let enabled = self.pop()?;
+                if self.pop()? == FRAME {
+                    self.user.drops = enabled != 0;
+                }
+                Ok(0)
+            }
+            Api::MessageBeep | Api::IsIconic => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::SetCursor => {
+                let h = self.pop()?;
+                Ok(core::mem::replace(&mut self.user.cursor, h))
+            }
+            Api::SetActiveWindow => {
+                let h = self.pop()?;
+                Ok(core::mem::replace(&mut self.user.active, h))
+            }
+            Api::MoveWindow => {
+                self.pop()?;
+                let h = self.pop()?;
+                let w = self.pop()?;
+                let (x, y) = self.ptr()?;
+                let id = self.pop()?;
+                if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) {
+                    let old = c.rect;
+                    c.rect = [x as i16, y as i16, w.min(4096) as i16, h.min(4096) as i16];
+                    let proc = c.proc;
+                    if proc != (0, 0) && old[2..] != c.rect[2..] {
+                        self.invoke(proc, id, 5, 0, (h, w), host)?;
+                    }
+                    self.paint_child(id);
+                    return Ok(1);
+                }
+                if id == FRAME {
+                    self.user.size = Some((w, h));
+                }
+                Ok(self.text(id).is_ok() as u16)
+            }
+            Api::GetMenu => Ok(if self.pop()? == FRAME && !self.menu.commands.is_empty() {
+                100
+            } else {
+                0
+            }),
+            Api::AnsiUpper | Api::AnsiNext | Api::AnsiPrev => {
+                let (sel, off) = self.ptr()?;
+                self.reg[2] = sel;
+                if matches!(api, Api::AnsiPrev) {
+                    let start = self.ptr()?;
+                    return Ok(off.saturating_sub(1).max(start.1));
+                }
+                if sel == 0 {
+                    return Ok((off as u8).to_ascii_uppercase() as u16);
+                }
+                let n = self.string((sel, off))?.len();
+                if matches!(api, Api::AnsiNext) {
+                    return Ok(off.wrapping_add((n > 0) as u16));
+                }
+                self.buffer((sel, off), n)?.make_ascii_uppercase();
+                Ok(off)
+            }
+            Api::GetTickCount | Api::GetCurrentTime => {
+                let ms = host.millis();
+                self.reg[2] = (ms >> 16) as u16;
+                Ok(ms as u16)
+            }
+            Api::GetParent | Api::IsWindow | Api::IsWindowVisible => {
+                let id = self.pop()?;
+                let i = id.wrapping_sub(0x400) as usize;
+                if let Some(c) = self.user.children.get(i) {
+                    if c.destroyed {
+                        return Ok(0);
+                    }
+                    return Ok(match api {
+                        Api::GetParent => c.parent,
+                        Api::IsWindowVisible => {
+                            (self.user.visible && self.child_bounds(i).is_some()) as u16
+                        }
+                        _ => 1,
+                    });
+                }
+                let parent = self.user.dialog.as_ref().and_then(|d| d.parent(id));
+                if matches!(api, Api::GetParent) {
+                    return Ok(parent.unwrap_or(if self.user.is_edit(id) { FRAME } else { 0 }));
+                }
+                Ok((parent.is_some()
+                    || (self.text(id).is_ok()
+                        && (self.user.visible || matches!(api, Api::IsWindow))))
+                    as u16)
+            }
+            Api::InvalidateRect => {
+                self.pop()?;
+                let rect = self.ptr()?;
+                if rect != (0, 0) {
+                    self.read_at(rect, 6)?;
+                }
+                let id = self.pop()?;
+                if id >= 0x400 {
+                    return Ok(self.paint_child(id) as u16);
+                }
+                Ok((id == FRAME && self.user.frame && self.invalidate()) as u16)
+            }
+            Api::CreateDialog
+            | Api::CreateDialogParam
+            | Api::DialogBox
+            | Api::EndDialog
+            | Api::GetDlgItem
+            | Api::SetDlgItemText
+            | Api::GetDlgItemText
+            | Api::SetDlgItemInt
+            | Api::GetDlgItemInt
+            | Api::CheckDlgButton
+            | Api::IsDlgButtonChecked
+            | Api::DialogBoxParam => self.dialog_call(api, host),
+            Api::RegisterWindowMessage => {
+                let p = self.ptr()?;
+                let name = self.string(p)?;
+                if name.is_empty() || name.len() > 255 {
+                    return Ok(0);
+                }
+                if let Some(i) = self
+                    .user
+                    .registered
+                    .iter()
+                    .position(|s| s.eq_ignore_ascii_case(name))
+                {
+                    return Ok(0xc000 + i as u16);
+                }
+                if self.user.registered.len() >= 256 {
+                    return Ok(0);
+                }
+                self.user.registered.push(String::from(name));
+                Ok(0xbfff + self.user.registered.len() as u16)
+            }
+            Api::LoadCursor | Api::LoadIcon => {
+                let p = self.ptr()?;
+                self.pop()?;
+                // Both numeric IDs and nonempty names can identify a cursor or icon.
+                if p.0 != 0 {
+                    let kind = if matches!(api, Api::LoadCursor) {
+                        0x800c
+                    } else {
+                        0x800e
+                    };
+                    let name = self.string(p)?.as_bytes();
+                    return Ok(self
+                        .image
+                        .named
+                        .iter()
+                        .find(|(k, n, _)| *k == kind && n.eq_ignore_ascii_case(name))
+                        .map_or(0, |(_, _, id)| *id));
+                }
+                if p.1 == 0 {
+                    return Ok(0);
+                }
+                Ok(if matches!(api, Api::LoadCursor) {
+                    0x2001
+                } else {
+                    p.1
+                })
+            }
+            Api::GetWindowRect | Api::GetClientRect => {
+                let p = self.ptr()?;
+                let hwnd = self.pop()?;
+                if hwnd != 0x201 && self.text(hwnd).is_err() {
+                    return Ok(0);
+                }
+                let i = hwnd.wrapping_sub(0x400) as usize;
+                let (w, h) = self.child_size(hwnd);
+                let [x, y] = if matches!(api, Api::GetWindowRect) {
+                    self.child_bounds(i).map_or([0, 0], |v| v.0)
+                } else {
+                    [0, 0]
+                };
+                let r = self.buffer(p, 8)?;
+                r[..2].copy_from_slice(&x.to_le_bytes());
+                r[2..4].copy_from_slice(&y.to_le_bytes());
+                let (w, h) = (w.wrapping_add(x as u16), h.wrapping_add(y as u16));
+                r[4..6].copy_from_slice(&w.to_le_bytes());
+                r[6..].copy_from_slice(&h.to_le_bytes());
+                Ok(1)
+            }
+            Api::IsDialogMessage => {
+                // All current modal dialogs are owned by the host, so the guest
+                // has no modeless dialog that could consume this message.
+                self.ptr()?;
+                self.pop()?;
+                Ok(0)
+            }
+            Api::DestroyWindow => {
+                let id = self.pop()?;
+                if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) {
+                    if c.destroyed {
+                        return Ok(0);
+                    }
+                    c.destroyed = true;
+                    c.ops.clear();
+                    let proc = c.proc;
+                    if proc != (0, 0) {
+                        self.invoke(proc, id, 2, 0, (0, 0), host)?;
+                    }
+                    return Ok(1);
+                }
+                if let Some(d) = self.user.modeless_mut(id) {
+                    let proc = d.1;
+                    d.2 = false;
+                    self.invoke(proc, id, 2, 0, (0, 0), host)?;
+                    return Ok(1);
+                }
+                if self.user.is_edit(id) {
+                    if self.user.replacing && (id == SECOND_EDIT) != self.user.alternate {
+                        self.user.replacing = false;
+                        return Ok(1);
+                    }
+                    return Ok(self.user.text.take().is_some() as u16);
+                }
+                if id != FRAME || !self.user.frame {
+                    return Ok(0);
+                }
+                self.user.frame = false;
+                self.user.visible = false;
+                self.callback(2, 0, (0, 0), host)?;
+                self.user.text = None;
+                Ok(1)
+            }
+            Api::LoadString => {
+                let size = self.pop()? as i16;
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                self.pop()?;
+                if size <= 0 {
+                    return Ok(0);
+                }
+                let Some((_, _, bytes)) = self
+                    .image
+                    .strings
+                    .iter()
+                    .find(|(kind, key, _)| *kind == 0x8006 && *key == 1 + (id >> 4))
+                else {
+                    return Ok(0);
+                };
+                let mut pos = 0;
+                for _ in 0..(id & 15) {
+                    pos += 1 + name(bytes, pos)?.len();
+                }
+                let value = name(bytes, pos)?;
+                let len = value.len().min(size as usize - 1);
+                let copy = value[..len].to_vec();
+                let out = self.buffer(p, len + 1)?;
+                out[..len].copy_from_slice(&copy);
+                out[len] = 0;
+                Ok(len as u16)
+            }
+            Api::InitApp => {
+                self.pop()?;
+                Ok(1)
+            }
+            Api::RegisterClass => {
+                let p = self.ptr()?;
+                let proc = (self.read_at(p, 4)?, self.read_at(p, 2)?);
+                let class = (self.read_at(p, 24)?, self.read_at(p, 22)?);
+                if proc.0 != GATE {
+                    let code = self.seg(proc.0)?;
+                    if code.data || proc.1 as usize >= code.bytes.len() {
+                        return Err(Error::Callback);
+                    }
+                }
+                if self.user.classes.len() >= 64 {
+                    return Ok(0);
+                }
+                let start = p.1 as usize;
+                let data = self
+                    .seg(p.0)?
+                    .bytes
+                    .get(start..start + 26)
+                    .ok_or(Error::Address)?;
+                self.user
+                    .class_info
+                    .push(data.try_into().map_err(|_| Error::Format)?);
+                let menu = if self.read_at(p, 20)? == 0 {
+                    self.read_at(p, 18)?
+                } else {
+                    let name = self.string((self.read_at(p, 20)?, self.read_at(p, 18)?))?;
+                    self.image
+                        .named
+                        .iter()
+                        .find(|(k, n, _)| *k == 0x8004 && n.eq_ignore_ascii_case(name.as_bytes()))
+                        .map_or(0, |v| v.2)
+                };
+                self.user.classes.push((
+                    self.string(class)?.into(),
+                    proc,
+                    menu,
+                    self.read_at(p, 16)?,
+                ));
+                Ok(1)
+            }
+            Api::CreateWindow | Api::CreateWindowEx => {
+                self.create(matches!(api, Api::CreateWindowEx), host)
+            }
+            Api::ShowWindow => {
+                let show = self.pop()?;
+                let hwnd = self.pop()?;
+                if let Some(d) = self.user.modeless_mut(hwnd) {
+                    return Ok(core::mem::replace(&mut d.2, show != 0) as u16);
+                }
+                if let Some(c) = self
+                    .user
+                    .children
+                    .get_mut(hwnd.wrapping_sub(0x400) as usize)
+                {
+                    return Ok(core::mem::replace(&mut c.visible, show != 0) as u16);
+                }
+                if hwnd == 0x300 && self.user.mdi {
+                    return Ok(core::mem::replace(&mut self.user.mdi_visible, show != 0) as u16);
+                }
+                if hwnd != FRAME || !self.user.frame {
+                    if hwnd == 0 {
+                        return Ok(0);
+                    }
+                    if let Some(c) = self
+                        .user
+                        .frame_controls
+                        .as_mut()
+                        .and_then(|d| d.controls.get_mut(hwnd.wrapping_sub(256) as usize))
+                    {
+                        return Ok(core::mem::replace(&mut c.visible, show != 0) as u16);
+                    }
+                    if self.text(hwnd).is_ok() {
+                        return Ok(1);
+                    }
+                    return Err(Error::UnsupportedWindow);
+                }
+                let was = core::mem::replace(&mut self.user.visible, show != 0);
+                if show != 0 && self.user.text.is_none() && self.graphics.ops.is_empty() {
+                    let (w, h) = self.client_size();
+                    self.callback(5, 0, (h, w), host)?;
+                    // A fixed toolbox may force an extra row just below the default
+                    // client. Give it room before presenting the first canvas.
+                    if self.user.size.is_none()
+                        && let Some(bottom) = self
+                            .user
+                            .children
+                            .iter()
+                            .filter(|c| {
+                                c.parent == FRAME
+                                    && c.visible
+                                    && !c.destroyed
+                                    && c.rect[1] >= h as i16
+                                    && c.rect[1] <= h as i16 + 8
+                            })
+                            .map(|c| c.rect[1].saturating_add(c.rect[3]) as u16)
+                            .filter(|&b| b > h && b <= 640)
+                            .max()
+                    {
+                        self.user.size = Some((w, bottom + 2));
+                        self.callback(5, 0, (bottom + 2, w), host)?;
+                    }
+                    self.invalidate();
+                }
+                if show != 0
+                    && self.user.focus == 0
+                    && self
+                        .user
+                        .children
+                        .iter()
+                        .any(|c| c.visible && c.proc != (0, 0))
+                {
+                    self.user.active = FRAME;
+                    self.user.focus = FRAME;
+                    self.callback(0x1c, 1, (0, 0), host)?;
+                    self.callback(6, 1, (0, 0), host)?;
+                    self.callback(7, 0, (0, 0), host)?;
+                }
+                Ok(was as u16)
+            }
+            Api::UpdateWindow => {
+                let id = self.pop()?;
+                if id == 0 {
+                    return Ok(0);
+                }
+                self.text(id)?;
+                if id == FRAME
+                    && (self.take_paint()
+                        || (self.user.text.is_none() && self.graphics.ops.is_empty()))
+                {
+                    self.callback(15, 0, (0, 0), host)?;
+                }
+                Ok(1)
+            }
+            Api::SetFocus => {
+                let id = self.pop()?;
+                if id != 0 {
+                    self.text(id)?;
+                }
+                Ok(core::mem::replace(&mut self.user.focus, id))
+            }
+            Api::GetFocus => Ok(self.user.focus),
+            Api::GetWindowTextLength => {
+                let id = self.pop()?;
+                Ok(self.text(id)?.len() as u16)
+            }
+            Api::GetWindowText => {
+                let n = self.pop()? as i16;
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                if n <= 0 {
+                    return Ok(0);
+                }
+                let text = self.text(id)?.as_bytes();
+                let len = text.len().min(n as usize - 1);
+                let copy = text[..len].to_vec();
+                let out = self.buffer(p, len + 1)?;
+                out[..len].copy_from_slice(&copy);
+                out[len] = 0;
+                Ok(len as u16)
+            }
+            Api::SetWindowText => {
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                if self.text(id).is_err() {
+                    return Ok(0);
+                }
+                let s = self.optional_text(p)?;
+                if let Some(d) = self.user.dialog.as_mut()
+                    && id == 3
+                {
+                    d.title = s;
+                } else if let Some(c) = self
+                    .user
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.controls.get_mut(id.wrapping_sub(4) as usize))
+                {
+                    c.text = s;
+                } else if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize)
+                {
+                    c.title = s;
+                } else if id == FRAME {
+                    self.user.title = s
+                } else {
+                    self.messages.selection = (0, 0);
+                    self.user.text = Some(s)
+                }
+                Ok(1)
+            }
+            Api::SendMessage
+            | Api::PostMessage
+            | Api::PeekMessage
+            | Api::GetMessage
+            | Api::SetTimer
+            | Api::KillTimer
+            | Api::GetSystemMetrics => self.message_call(api, host),
+            Api::TranslateMessage => {
+                self.ptr()?;
+                Ok(0)
+            }
+            Api::DispatchMessage => {
+                let p = self.ptr()?;
+                if self.read_at(p, 0)? == FRAME && self.read_at(p, 2)? == 0x113 {
+                    let proc = (self.read_at(p, 8)?, self.read_at(p, 6)?);
+                    if proc != (0, 0) {
+                        let now = host.millis();
+                        self.invoke(
+                            proc,
+                            FRAME,
+                            0x113,
+                            self.read_at(p, 4)?,
+                            ((now >> 16) as u16, now as u16),
+                            host,
+                        )?;
+                        return Ok(0);
+                    }
+                }
+                if self.user.is_edit(self.read_at(p, 0)?) {
+                    return self.edit_message(
+                        host,
+                        self.read_at(p, 2)?,
+                        self.read_at(p, 4)?,
+                        (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                    );
+                }
+                let hwnd = self.read_at(p, 0)?;
+                if hwnd != FRAME {
+                    if let Some(d) = self.user.modeless_mut(hwnd) {
+                        let proc = d.1;
+                        return self.invoke(
+                            proc,
+                            hwnd,
+                            self.read_at(p, 2)?,
+                            self.read_at(p, 4)?,
+                            (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                            host,
+                        );
+                    }
+                    if hwnd == 0 {
+                        return Ok(0);
+                    }
+                    let Some(child) = self.user.children.get(hwnd.wrapping_sub(0x400) as usize)
+                    else {
+                        return Err(Error::UnsupportedWindow);
+                    };
+                    let proc = child.proc;
+                    if child.destroyed || proc == (0, 0) {
+                        return Ok(0);
+                    }
+                    return self.invoke(
+                        proc,
+                        hwnd,
+                        self.read_at(p, 2)?,
+                        self.read_at(p, 4)?,
+                        (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                        host,
+                    );
+                }
+                self.callback(
+                    self.read_at(p, 2)?,
+                    self.read_at(p, 4)?,
+                    (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                    host,
+                )
+            }
+            Api::PostQuitMessage => {
+                self.user.quit = Some(self.pop()?);
+                Ok(0)
+            }
+            Api::DefFrameProc | Api::DefWindowProc => {
+                self.ptr()?;
+                self.pop()?;
+                let msg = self.pop()?;
+                self.pop()?;
+                if matches!(api, Api::DefFrameProc) {
+                    self.pop()?;
+                }
+                if msg == 0x10 {
+                    self.user.quit = Some(0)
+                }
+                self.reg[2] = 0;
+                Ok(0)
+            }
+            _ => self.visual(api, host),
+        }
+    }
+}

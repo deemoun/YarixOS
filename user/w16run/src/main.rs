@@ -1,0 +1,1289 @@
+#![no_std]
+#![no_main]
+extern crate alloc;
+use core::fmt::Write;
+use yarixos_app::{Context, WindowOptions};
+use yarixos_rt::{cli::Io, env, fs::File, process};
+use yarixos_ui::*;
+use yarixos_w16::{Error, Host, Image};
+
+yarixos_rt::entry!(main);
+fn style<M: Clone + 'static>(ui: &mut Ui<M>, classic: bool, paper: bool) {
+    if !classic {
+        return;
+    }
+    let mut t = Theme::classic(ui.theme().fonts);
+    t.classic_3x = true;
+
+    let c = &mut t.colors;
+    c.control = yarixos_gfx::Color::hex(0xc0c0c0);
+    c.bg = if paper { c.input } else { c.control };
+    c.surface = c.bg;
+    c.border = c.text;
+    c.accent = yarixos_gfx::Color::hex(0x000080);
+    ui.set_theme(t.scaled(ui.scale()));
+}
+struct Question(Context<u16>, Rc<RefCell<u16>>);
+impl App for Question {
+    type Msg = u16;
+    fn update(&mut self, _: &mut Ui<u16>, msg: u16) {
+        self.1.replace(msg);
+        self.0.quit(0);
+    }
+}
+struct Dialog(Context<()>);
+impl App for Dialog {
+    type Msg = ();
+    fn update(&mut self, _: &mut Ui<()>, _: ()) {
+        self.0.quit(0)
+    }
+}
+use alloc::{rc::Rc, string::String};
+use core::cell::RefCell;
+mod audio;
+mod browser;
+mod group;
+mod transport;
+mod visual;
+use alloc::{collections::VecDeque, vec::Vec};
+use yarixos_app::WindowSession;
+use yarixos_w16::{Draw, Frame, Input};
+#[derive(Clone)]
+enum Action {
+    Listed(Option<Vec<yarixos_rt::fs::DirEntry>>),
+    Resize(yarixos_gfx::Size),
+    Menu(usize),
+    Mnemonic(char),
+    MoveMenu(bool),
+    Canvas(CanvasEvent),
+    Close,
+    Command(u16),
+    Shortcut(u16, String),
+    Find,
+    Next,
+    Hide,
+}
+struct Edit {
+    find: WidgetId,
+    bar: WidgetId,
+    next: usize,
+    repeat: Option<u16>,
+    last_command: Option<u16>,
+    prefill: Option<String>,
+    browser: Option<browser::Browser>,
+    launcher: bool,
+    group: Option<group::Group>,
+    area: WidgetId,
+    menu_index: usize,
+    mnemonics: Vec<Option<char>>,
+    menu_flags: Vec<(u16, u16)>,
+    menus: Vec<(WidgetId, Vec<(u16, String)>)>,
+    pending: VecDeque<[u16; 4]>,
+    drawing: Vec<Draw>,
+    viewport: visual::Viewport,
+    blocked: &'static [u16],
+    paste_wait: Option<u16>,
+    local_bitmap: bool,
+    paste_text: Option<(u16, String)>,
+    modifiers: Modifiers,
+    selection: (usize, usize),
+    title: String,
+    editor: bool,
+}
+impl App for Edit {
+    type Msg = Action;
+    fn update(&mut self, ui: &mut Ui<Action>, action: Action) {
+        if let Some(b) = &mut self.browser
+            && b.handle(ui, self.area, &action)
+        {
+            return;
+        }
+        if let Action::Canvas(CanvasEvent::KeyDown { mods, .. } | CanvasEvent::KeyUp { mods, .. }) =
+            &action
+        {
+            if self.modifiers.shift != mods.shift && self.pending.len() < 256 {
+                self.pending.push_back(if mods.shift {
+                    [0x100, 16, 1, 0]
+                } else {
+                    [0x101, 16, 1, 0xc000]
+                });
+            }
+            self.modifiers = *mods;
+        }
+        let logical = |v: i32| (v * 100 / i32::from(ui.scale().percent())) as u16;
+        let mut event = match action {
+            Action::Resize(_) if !self.editor => return,
+            Action::Command(id) if self.blocked.contains(&id) => return,
+            Action::Listed(_) => return,
+            Action::Resize(size) => [5, 0, logical(size.w), logical(size.h)],
+            Action::Close => [16, 0, 0, 0],
+            Action::Shortcut(id, name) => {
+                self.prefill = Some(name);
+                self.update(ui, Action::Command(id));
+                return;
+            }
+            Action::Command(id) => {
+                // A user-selected Paste grants plain text to a canvas guest.
+                // The guest cannot initiate an asynchronous desktop read itself.
+                if !self.editor
+                    && !self.local_bitmap
+                    && self.menus.iter().flat_map(|(_, m)| m).any(|(cmd, name)| {
+                        *cmd == id && name.split_whitespace().next() == Some("Paste")
+                    })
+                {
+                    if self.paste_wait.is_none() && self.paste_text.is_none() {
+                        self.paste_wait = Some(id);
+                        ui.focus(self.area);
+                        ui.request(Request::GetClipboard);
+                    }
+                    return;
+                }
+                self.last_command = Some(id);
+                [0x111, id, 0, 0]
+            }
+            Action::Mnemonic(key) => {
+                if let Some(i) = self.mnemonics.iter().position(|&v| v == Some(key)) {
+                    self.update(ui, Action::Menu(i));
+                }
+                return;
+            }
+            Action::MoveMenu(right) => {
+                if ui.popup_open() && !self.mnemonics.is_empty() {
+                    let n = self.mnemonics.len();
+                    self.update(
+                        ui,
+                        Action::Menu((self.menu_index + if right { 1 } else { n - 1 }) % n),
+                    );
+                }
+                return;
+            }
+            Action::Menu(i) => {
+                if i >= self.mnemonics.len() {
+                    return;
+                }
+                self.menu_index = i;
+                let (button, items) = &self.menus[i];
+                let r = ui.rect(*button);
+                ui.popup_menu(
+                    yarixos_gfx::Point::new(r.x, r.y + r.h),
+                    items
+                        .iter()
+                        .map(|(id, name)| {
+                            if *id == 0 {
+                                return MenuItem::separator();
+                            }
+                            let (label, shortcut) = name.split_once('\t').unwrap_or((name, ""));
+                            let flags = self
+                                .menu_flags
+                                .iter()
+                                .find(|e| e.0 == *id)
+                                .map_or(0, |e| e.1);
+                            // The host shortcut grid has no managed MDI group windows.
+                            let supported = if self.browser.is_some() {
+                                browser::supported(*id)
+                            } else {
+                                !self.launcher
+                                    || matches!(
+                                        label,
+                                        "Run..." | "Exit Windows..." | "About Program Manager..."
+                                    )
+                            };
+                            let label = if self.launcher && label == "Exit Windows..." {
+                                "Exit Program Manager..."
+                            } else {
+                                label
+                            };
+                            let mut item = MenuItem::new(label, Action::Command(*id)).enabled(
+                                !self.blocked.contains(id)
+                                    && supported
+                                    && (self.browser.is_some()
+                                        || flags & 3 == 0
+                                        || (!self.editor && label == "Paste")),
+                            );
+                            if flags & 8 != 0 {
+                                item = item.icon(Icon::Check);
+                            }
+                            if shortcut.is_empty() {
+                                item
+                            } else {
+                                item.shortcut(shortcut)
+                            }
+                        })
+                        .collect(),
+                    None,
+                );
+                return;
+            }
+            Action::Canvas(CanvasEvent::KeyDown {
+                key: Key::Char(ch),
+                mods,
+            }) if mods.alt && !mods.ctrl => {
+                self.update(ui, Action::Mnemonic(ch.to_ascii_lowercase()));
+                return;
+            }
+            Action::Canvas(CanvasEvent::KeyDown {
+                key: Key::Char(ch),
+                mods,
+            }) if mods.ctrl
+                && !mods.alt
+                && !mods.shift
+                && !self.editor
+                && self.group.is_none()
+                && let Some((id, _)) =
+                    self.menus.iter().flat_map(|(_, m)| m).find(|(_, name)| {
+                        name.split_once('\t')
+                            .and_then(|(_, key)| key.strip_prefix("Ctrl+"))
+                            .is_some_and(|key| {
+                                key.len() == 1
+                                    && key.as_bytes()[0] as char == ch.to_ascii_uppercase()
+                            })
+                    }) =>
+            {
+                self.update(ui, Action::Command(*id));
+                return;
+            }
+            Action::Canvas(e) if self.group.is_some() => {
+                if let Some(action) = self.group.as_mut().and_then(|g| g.event(ui, self.area, e)) {
+                    self.update(ui, action);
+                }
+                return;
+            }
+            Action::Canvas(e) => match e {
+                CanvasEvent::Paste(s) => {
+                    let Some(id) = self.paste_wait.take() else {
+                        return;
+                    };
+                    if s.is_empty() || s.len() > 32766 {
+                        return;
+                    }
+                    if self.pending.len() >= 256 {
+                        return;
+                    }
+                    self.paste_text = Some((id, s));
+                    [0x111, id, 0, 0]
+                }
+                CanvasEvent::KeyDown {
+                    key: Key::Backspace,
+                    ..
+                } => [0x100, 8, 1, 0],
+                CanvasEvent::KeyDown { key, .. } if !matches!(key, Key::Char(_) | Key::Enter) => {
+                    let vk = match key {
+                        Key::Left => 37,
+                        Key::Right => 39,
+                        Key::Up => 38,
+                        Key::Down => 40,
+                        Key::End => 35,
+                        Key::Home => 36,
+                        Key::PageUp => 33,
+                        Key::PageDown => 34,
+                        Key::Insert => 45,
+                        Key::Delete => 46,
+                        Key::Escape => 27,
+                        Key::Tab => 9,
+                        _ => return,
+                    };
+                    [0x100, vk, 1, 0]
+                }
+                CanvasEvent::Resized(_) => {
+                    self.viewport.draw(ui, self.area, &self.drawing);
+                    return;
+                }
+                CanvasEvent::KeyDown {
+                    key: Key::Enter, ..
+                } => [0x100, 13, 1, 0],
+                CanvasEvent::Text(c) if c as u32 <= 65535 => [0x102, c as u16, 1, 0],
+                CanvasEvent::KeyDown {
+                    key: Key::Char(c), ..
+                } => [0x100, c.to_ascii_uppercase() as u16, 1, 0],
+                CanvasEvent::KeyUp {
+                    key: Key::Char(c), ..
+                } => [0x101, c.to_ascii_uppercase() as u16, 1, 0xc000],
+                CanvasEvent::PointerDown {
+                    pos,
+                    button: MouseButton::Left,
+                    ..
+                } => [0x201, 1, pos.x as u16, pos.y as u16],
+                CanvasEvent::PointerUp {
+                    pos,
+                    button: MouseButton::Left,
+                    ..
+                } => [0x202, 0, pos.x as u16, pos.y as u16],
+                CanvasEvent::PointerDown {
+                    pos,
+                    button: MouseButton::Right,
+                    ..
+                } => [0x204, 2, pos.x as u16, pos.y as u16],
+                CanvasEvent::PointerUp {
+                    pos,
+                    button: MouseButton::Right,
+                    ..
+                } => [0x205, 0, pos.x as u16, pos.y as u16],
+                CanvasEvent::PointerMove { pos, dragging } => {
+                    [0x200, dragging as u16, pos.x as u16, pos.y as u16]
+                }
+                _ => return,
+            },
+            Action::Find => {
+                ui.set_visible(self.bar, true);
+                ui.focus(self.find);
+                self.next = 0;
+                return;
+            }
+            Action::Hide => {
+                ui.set_visible(self.bar, false);
+                ui.focus(self.area);
+                return;
+            }
+            Action::Next => {
+                let needle = ui.text(self.find);
+                if needle.is_empty() {
+                    self.update(ui, Action::Find);
+                    return;
+                }
+                let text = ui.text(self.area);
+                if !needle.is_empty()
+                    && let Some(at) = text
+                        .get(self.next..)
+                        .and_then(|s| s.find(needle))
+                        .map(|i| i + self.next)
+                        .or_else(|| text.find(needle))
+                {
+                    self.next = at + needle.len();
+                    ui.select_text(self.area, at..self.next);
+                    ui.focus(self.area);
+                }
+                return;
+            }
+        };
+        if matches!(event[0], 0x200..=0x205) {
+            let Some((x, y)) = self.viewport.pointer(
+                ui.rect(self.area),
+                event[2],
+                event[3],
+                matches!(event[0], 0x201 | 0x204),
+            ) else {
+                return;
+            };
+            event[2] = x;
+            event[3] = y;
+        }
+        if self.pending.len() < 256 {
+            self.pending.push_back(event);
+        }
+    }
+}
+struct Desktop<'a> {
+    transport: Option<WindowSession<transport::Transport>>,
+    audio: Option<audio::Player>,
+    dir: &'a str,
+    executable: &'a str,
+    siblings: Vec<String>,
+    approved: Option<String>,
+    classic: bool,
+    clock_reads: core::cell::Cell<u16>,
+    io: &'a mut Io,
+    trace_left: usize,
+    from_group: bool,
+
+    replace: bool,
+    window: Option<WindowSession<Edit>>,
+    document: Option<String>,
+    file: Option<File>,
+    pending: Option<(String, yarixos_rt::fs::Metadata)>,
+    failed: bool,
+}
+impl Drop for Desktop<'_> {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some((path, _)) = self.pending.take() {
+            let _ = yarixos_rt::fs::remove_file(&path);
+        }
+    }
+}
+impl Host for Desktop<'_> {
+    fn audio_available(&self) -> bool {
+        yarixos_rt::sys::audio_volume().is_ok()
+    }
+    fn audio_submit(&mut self, samples: alloc::vec::Vec<i16>, asynchronous: bool) -> bool {
+        if self.audio.is_none() {
+            self.audio = audio::Player::open()
+        }
+        self.audio
+            .as_ref()
+            .is_some_and(|p| p.submit(samples, asynchronous))
+    }
+    fn audio_stop(&mut self) {
+        if let Some(p) = &self.audio {
+            p.stop()
+        }
+    }
+
+    fn trace(&mut self, (cs, ip): (u16, u16), module: &[u8], name: &[u8], ordinal: u16) {
+        if self.trace_left == 0 {
+            return;
+        }
+        self.trace_left -= 1;
+        let _ = writeln!(
+            self.io.err(),
+            "{cs:04x}:{ip:04x} {:?}!{:?} #{ordinal}",
+            String::from_utf8_lossy(module),
+            String::from_utf8_lossy(name)
+        );
+        if self.trace_left == 0 {
+            let _ = writeln!(self.io.err(), "Trace capped at 1024 calls");
+        }
+    }
+    fn fault(
+        &mut self,
+        [ax, cx, dx, bx, sp, bp, si, di]: [u16; 8],
+        [cs, ds, ss, es]: [u16; 4],
+        flags: u16,
+        bytes: &[u8],
+    ) {
+        if self.from_group {
+            return;
+        }
+        let _ = writeln!(
+            self.io.err(),
+            "AX={ax:04x} BX={bx:04x} CX={cx:04x} DX={dx:04x} SP={sp:04x} BP={bp:04x} SI={si:04x} DI={di:04x}\nCS={cs:04x} DS={ds:04x} SS={ss:04x} ES={es:04x} FLAGS={flags:04x} bytes={bytes:02x?}"
+        );
+    }
+    fn modal(&mut self, t: &mut yarixos_w16::Template) -> Result<u16, Error> {
+        self.approved = None;
+        if self.executable.eq_ignore_ascii_case("MPLAYER.EXE")
+            && [23, 24, 25, 28]
+                .iter()
+                .all(|id| t.controls.iter().any(|c| c.id == *id))
+        {
+            let initial = self
+                .document
+                .as_ref()
+                .filter(|s| s.to_ascii_lowercase().ends_with(".wav"))
+                .cloned();
+            return transport::present(&mut self.transport, t, self.classic, initial);
+        }
+        let launcher = self.window.as_mut().is_some_and(|w| w.parts().1.launcher);
+        if launcher && t.title == "Exit Windows" {
+            t.title = "Exit Program Manager".into();
+            for c in &mut t.controls {
+                if c.text == "This will end your Windows session." {
+                    c.text = "Close Program Manager only?".into();
+                }
+            }
+        }
+        let run = launcher
+            && t.title.eq_ignore_ascii_case("Run")
+            && t.controls
+                .iter()
+                .any(|c| c.kind == yarixos_w16::ControlKind::Edit);
+        if run {
+            if let Some(name) = self
+                .window
+                .as_mut()
+                .and_then(|w| w.parts().1.prefill.take())
+                && let Some(field) = t
+                    .controls
+                    .iter_mut()
+                    .find(|c| c.kind == yarixos_w16::ControlKind::Edit)
+            {
+                field.text = name;
+            }
+            for c in &mut t.controls {
+                if matches!(
+                    c.text.replace('&', "").trim_end_matches('.'),
+                    "Run Minimized" | "Browse" | "Help"
+                ) {
+                    c.enabled = false;
+                }
+            }
+        }
+        let result = visual::modal(t, self.classic)?;
+        if run && result == 1 {
+            self.approved = t
+                .controls
+                .iter()
+                .find(|c| c.kind == yarixos_w16::ControlKind::Edit)
+                .map(|c| c.text.clone());
+        }
+        Ok(result)
+    }
+    fn card_library(&self) -> Option<Vec<u8>> {
+        let f = File::open(&alloc::format!(
+            "{}/CARDS.DLL",
+            self.dir.trim_end_matches('/')
+        ))
+        .ok()?;
+        let len = f.metadata().ok()?.len();
+        if len > 512 * 1024 {
+            return None;
+        }
+        let mut bytes = alloc::vec![0;len as usize];
+        f.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+    fn launch(&mut self, file: &str, args: &str) -> u16 {
+        // Only a user-confirmed sibling executable may be opened. No native
+        // command strings, inherited document grant or guest-supplied paths.
+        let Some(approved) = self.approved.take() else {
+            return 5;
+        };
+        let Some(name) = sibling(&self.siblings, approved.trim()) else {
+            return 2;
+        };
+        if !args.trim().is_empty() || sibling(&self.siblings, file) != Some(name) {
+            return 5;
+        }
+        let path = alloc::format!("{}/{}", self.dir.trim_end_matches('/'), name);
+        let mode = if self.classic {
+            "--classic"
+        } else {
+            "--native"
+        };
+        match process::Command::new("/bin/w16run")
+            .args([mode, "--probe", "--from-group", &path])
+            .spawn()
+        {
+            Ok(_) => {
+                yarixos_rt::println!("w16run: starting {}", name);
+                33
+            }
+            Err(_) => 2,
+        }
+    }
+    fn open_document(&mut self, name: &str, create: bool) -> bool {
+        if self.file.is_some()
+            || !(name.eq_ignore_ascii_case("NOTE.TXT") || name.eq_ignore_ascii_case(r"C:\NOTE.TXT"))
+        {
+            return false;
+        }
+        let Some(path) = &self.document else {
+            return false;
+        };
+        self.failed = false;
+        if create {
+            let existing = yarixos_rt::fs::metadata(path).ok();
+            if existing.is_some() && !self.replace {
+                return false;
+            }
+            if existing.is_some_and(|m| !m.is_file() || m.read_only()) {
+                return false;
+            }
+            if let Some(meta) = existing {
+                if !meta.access_bits().is_ok_and(|bits| bits & 2 != 0) {
+                    return false;
+                }
+                // Use an exclusive sibling. Never truncate an unrelated temporary file.
+                let temp = alloc::format!("{path}.w16-{}", process::pid());
+                let Ok(file) = File::create_new(&temp) else {
+                    return false;
+                };
+                if yarixos_rt::fs::chmod(&temp, meta.mode & 0o777).is_err() {
+                    drop(file);
+                    let _ = yarixos_rt::fs::remove_file(&temp);
+                    return false;
+                }
+                self.file = Some(file);
+                self.pending = Some((temp, meta));
+            } else {
+                self.file = File::create_new(path).ok();
+            }
+        } else {
+            self.file = File::open(path).ok();
+        }
+        self.file.is_some()
+    }
+    fn seek_document(&mut self, delta: i32, origin: u16) -> Option<u32> {
+        use yarixos_rt::fs::SeekFrom;
+        let file = self.file.as_ref()?;
+        let base = match origin {
+            0 => 0,
+            1 => file.seek(SeekFrom::Current(0)).ok()?,
+            2 => file.metadata().ok()?.len(),
+            _ => return None,
+        };
+        let pos = base.checked_add_signed(delta as i64)?;
+        if pos > 65535 {
+            return None;
+        }
+        file.seek(SeekFrom::Start(pos)).ok().map(|v| v as u32)
+    }
+    fn close_document(&mut self) -> bool {
+        let Some(file) = self.file.take() else {
+            return false;
+        };
+        let Some((temp, meta)) = self.pending.take() else {
+            return !self.failed;
+        };
+        let ok = !self.failed && file.sync_all().is_ok();
+        drop(file);
+        if ok
+            && self.document.as_ref().is_some_and(|path| {
+                yarixos_rt::fs::metadata(path) == Ok(meta)
+                    && yarixos_rt::fs::rename(&temp, path).is_ok()
+            })
+        {
+            return true;
+        }
+        let _ = yarixos_rt::fs::remove_file(&temp);
+        false
+    }
+    fn read_document(&mut self, out: &mut [u8]) -> Option<usize> {
+        self.file.as_ref()?.read(out).ok()
+    }
+    fn write_document(&mut self, data: &[u8]) -> Option<usize> {
+        use yarixos_rt::fs::SeekFrom;
+        let file = self.file.as_ref()?;
+        let written = (|| {
+            let offset = file.seek(SeekFrom::Current(0)).ok()?;
+            if offset + data.len() as u64 > 65535 {
+                return None;
+            }
+            if data.is_empty() {
+                file.set_len(offset).ok()?;
+            } else {
+                file.write_all(data).ok()?;
+            }
+            Some(data.len())
+        })();
+        self.failed |= written.is_none();
+        written
+    }
+
+    fn clock(&self) -> [u16; 5] {
+        // Some guests synchronize startup by repeatedly reading DOS time.
+        // Yield between bursts instead of burning the instruction budget.
+        let reads = self.clock_reads.get().wrapping_add(1);
+        self.clock_reads.set(reads);
+        if reads % 16 == 0 && reads <= 2048 {
+            yarixos_rt::time::sleep(yarixos_rt::time::Duration::from_millis(10));
+        }
+        let d = yarixos_rt::time::DateTime::now_utc()
+            .unwrap_or_else(|_| yarixos_rt::time::DateTime::from_unix_ns(0));
+        [
+            d.year as u16,
+            (d.month * 256 + d.day) as u16,
+            ((d.weekday + 1) % 7) as u16,
+            (d.hour * 256 + d.minute) as u16,
+            (d.second * 256 + d.nanosecond / 10_000_000) as u16,
+        ]
+    }
+    fn key_state(&mut self, vk: u16) -> u16 {
+        let Some(w) = self.window.as_mut() else {
+            return 0;
+        };
+        let m = w.parts().1.modifiers;
+        if match vk {
+            16 => m.shift,
+            17 => m.ctrl,
+            18 => m.alt,
+            _ => false,
+        } {
+            0x8000
+        } else {
+            0
+        }
+    }
+    fn take_paste(&mut self, command: u16) -> Option<String> {
+        let pending = &mut self.window.as_mut()?.parts().1.paste_text;
+        if pending.as_ref()?.0 == command {
+            pending.take().map(|v| v.1)
+        } else {
+            None
+        }
+    }
+    fn clipboard(&mut self, text: Option<&str>) {
+        if let Some(w) = self.window.as_mut() {
+            let (ui, app) = w.parts();
+            ui.focus(app.area);
+            ui.request(match text {
+                Some(s) => Request::SetClipboard(s.replace("\r\n", "\n")),
+                None => Request::GetClipboard,
+            });
+        }
+    }
+    fn find_text(&mut self) {
+        if let Some(w) = self.window.as_mut() {
+            let (ui, app) = w.parts();
+            if app.editor {
+                let repeat = app.repeat.is_some() && app.repeat == app.last_command;
+                app.update(ui, if repeat { Action::Next } else { Action::Find });
+            }
+        }
+    }
+    fn millis(&self) -> u64 {
+        yarixos_rt::time::Instant::now().as_nanos() / 1_000_000
+    }
+    fn wait_ms(&mut self, n: u64) -> Result<(), Error> {
+        yarixos_rt::time::sleep(yarixos_rt::time::Duration::from_millis(n));
+        Ok(())
+    }
+    fn choose(&mut self, save: bool) -> bool {
+        if self.file.is_some() {
+            return false;
+        }
+        if let Some(path) = visual::pick(save, self.classic) {
+            // The native save dialog confirms replacement of existing files.
+            self.replace = save && yarixos_rt::fs::metadata(&path).is_ok();
+            self.document = Some(path);
+            true
+        } else {
+            false
+        }
+    }
+    fn input(&mut self, frame: Frame<'_>, deadline: Option<u64>) -> Result<Input, Error> {
+        self.approved = None;
+        self.clock_reads.set(0);
+        let editor = frame.text.is_some();
+        let classic = self.classic;
+        let title = if classic {
+            frame.title.into()
+        } else {
+            alloc::format!("W16Run — {}", frame.title)
+        };
+        if self.window.is_none() {
+            let files = self.executable.eq_ignore_ascii_case("WINFILE.EXE");
+            let run = frame
+                .commands
+                .iter()
+                .find(|(_, n)| {
+                    frame.mdi
+                        && frame
+                            .commands
+                            .iter()
+                            .any(|(_, s)| s == "About Program Manager...")
+                        && n.trim_end_matches('.').eq_ignore_ascii_case("Run")
+                })
+                .map(|v| v.0);
+            if run.is_some()
+                && let Ok(entries) = yarixos_rt::fs::read_dir(self.dir)
+            {
+                self.siblings = entries
+                    .take(1024)
+                    .flatten()
+                    .filter(|e| {
+                        e.is_file()
+                            && e.size <= 4 * 1024 * 1024
+                            && e.name.len() > 4
+                            && e.name.len() <= 64
+                            && e.name.is_ascii()
+                            && e.name[e.name.len() - 4..].eq_ignore_ascii_case(".exe")
+                            && !e.name.eq_ignore_ascii_case(self.executable)
+                            && !e.name.contains(['/', char::from(92), ':'])
+                    })
+                    .map(|e| e.name)
+                    .take(128)
+                    .collect();
+                self.siblings
+                    .sort_by_cached_key(|s| match s.to_ascii_uppercase().as_str() {
+                        "NOTEPAD.EXE" => (0, s.clone()),
+                        "CLOCK.EXE" => (1, s.clone()),
+                        "WINMINE.EXE" => (2, s.clone()),
+                        _ => (3, s.clone()),
+                    });
+            }
+            let mut group = run.map(|id| group::Group::new(id, self.dir, &self.siblings));
+            let (w, h) = if editor {
+                (620, 410)
+            } else if let Some((w, h)) = frame.size {
+                (u32::from(w).clamp(160, 1000), u32::from(h).clamp(120, 700))
+            } else {
+                (640, 480)
+            };
+            self.window = Some(
+                WindowSession::open(&WindowOptions::new(&title, w, h), |ui, cx| {
+                    style(ui, classic, run.is_none());
+                    let mut menus = Vec::new();
+
+                    let mut area = WidgetId::NONE;
+                    let mut bar = WidgetId::NONE;
+                    let mut find = WidgetId::NONE;
+                    ui.build(|b| {
+                        b.column().fill().children(|b| {
+                            if !frame.commands.is_empty() {
+                                b.row().spacing(if classic { 0 } else { 4 }).children(|b| {
+                                    let mut add_menu = |name: &str, items: &[(u16, String)]| {
+                                        let mut button = WidgetId::NONE;
+                                        let b = b.button(name);
+                                        (if classic { b.flat() } else { b })
+                                            .on_click(Action::Menu(menus.len()))
+                                            .bind(&mut button);
+                                        let actions = items.to_vec();
+                                        menus.push((button, actions));
+                                    };
+                                    if frame.groups.is_empty() {
+                                        add_menu("File", frame.commands);
+                                    } else {
+                                        for (name, start, end) in frame.groups {
+                                            add_menu(name, &frame.commands[*start..*end]);
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(text) = frame.text {
+                                b.row().spacing(6).bind(&mut bar).children(|b| {
+                                    b.text_field("").fill().bind(&mut find);
+                                    b.button("Find next").on_click(Action::Next);
+                                    b.button("Close").on_click(Action::Hide);
+                                });
+                                b.text_area(&text.replace("\r\n", "\n"))
+                                    .mono()
+                                    .fill()
+                                    .bind(&mut area);
+                            } else {
+                                b.canvas(yarixos_gfx::Color::hex(0xffffff))
+                                    .fill()
+                                    .on_event(Action::Canvas)
+                                    .bind(&mut area);
+                            }
+                        });
+                    });
+                    ui.focus(area);
+                    if editor {
+                        ui.set_visible(bar, false);
+                    }
+                    let keys = frame.accels.to_vec();
+                    let repeat = keys
+                        .as_chunks::<5>()
+                        .0
+                        .iter()
+                        .find(|a| a[0] & 0x1d == 1 && a[1] == 0x72 && a[2] == 0)
+                        .map(|a| u16::from_le_bytes([a[3], a[4]]));
+                    ui.on_key(move |key, m, focus| {
+                        if let Some(id) = run
+                            && m.ctrl
+                            && key == Key::Char('r')
+                        {
+                            return Some(Action::Command(id));
+                        }
+                        if files && !m.alt && browser::navigation(key) {
+                            return Some(Action::Canvas(CanvasEvent::KeyDown { key, mods: m }));
+                        }
+                        if classic && editor && matches!(key, Key::Left | Key::Right) {
+                            return Some(Action::MoveMenu(key == Key::Right));
+                        }
+                        if editor && key == Key::Enter && focus == Some(find) {
+                            return Some(Action::Next);
+                        }
+                        if editor && key == Key::Escape {
+                            return Some(Action::Hide);
+                        }
+                        if let Key::F(n) = key {
+                            if editor && n == 3 && !m.ctrl && !m.alt && !m.shift {
+                                return Some(Action::Next);
+                            }
+                            let mods =
+                                (m.shift as u8) * 4 + (m.ctrl as u8) * 8 + (m.alt as u8) * 16;
+                            for item in keys.as_chunks::<5>().0 {
+                                if item[0] & 0x1d == mods | 1
+                                    && u16::from_le_bytes([item[1], item[2]]) == 0x6f + n as u16
+                                {
+                                    return Some(Action::Command(u16::from_le_bytes([
+                                        item[3], item[4],
+                                    ])));
+                                }
+                                if item[0] & 128 != 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Key::Char(c) = key {
+                            let mods =
+                                (m.shift as u8) * 4 + (m.ctrl as u8) * 8 + (m.alt as u8) * 16;
+                            for item in keys.as_chunks::<5>().0 {
+                                if item[0] & 0x1c == mods
+                                    && c.to_ascii_uppercase() as u32
+                                        == u16::from_le_bytes([item[1], item[2]]) as u32
+                                {
+                                    return Some(Action::Command(u16::from_le_bytes([
+                                        item[3], item[4],
+                                    ])));
+                                }
+                                if item[0] & 128 != 0 {
+                                    break;
+                                }
+                            }
+                            if m.alt && !m.ctrl {
+                                return Some(Action::Mnemonic(c.to_ascii_lowercase()));
+                            }
+                            if editor && m.ctrl && c == 'f' {
+                                return Some(Action::Find);
+                            }
+                        }
+                        None
+                    });
+                    ui.on_resize(Action::Resize);
+                    ui.on_close_requested(Action::Close);
+                    Edit {
+                        find,
+                        bar,
+                        next: 0,
+                        repeat,
+                        last_command: None,
+                        prefill: None,
+                        browser: files.then(|| browser::Browser::new(cx.clone(), self.dir.into())),
+                        launcher: run.is_some(),
+                        group: group.take(),
+                        area,
+                        menus,
+                        mnemonics: Vec::new(),
+                        menu_index: 0,
+                        menu_flags: Vec::new(),
+                        pending: VecDeque::new(),
+                        drawing: Vec::new(),
+                        viewport: visual::Viewport::new(frame.size),
+                        local_bitmap: false,
+                        paste_wait: None,
+                        paste_text: None,
+                        modifiers: Modifiers::default(),
+                        blocked: yarixos_w16::presentation::unavailable_commands(self.executable),
+                        selection: (0, 0),
+                        title: title.clone(),
+                        editor,
+                    }
+                })
+                .map_err(|_| Error::UnsupportedWindow)?,
+            );
+        }
+        let window = self.window.as_mut().ok_or(Error::UnsupportedWindow)?;
+        let (ui, app) = window.parts();
+        if let Some(g) = &mut app.group {
+            g.paint(ui, app.area);
+        }
+        // Refresh popup contents after guest menu mutations. Reuse existing
+        // header widgets so an edit control keeps its selection and focus.
+        app.mnemonics.clear();
+        for (i, (button, items)) in app.menus.iter_mut().enumerate() {
+            let (name, commands) = if let Some((name, start, end)) = frame.groups.get(i) {
+                (name.as_str(), &frame.commands[*start..*end])
+            } else if i == 0 && frame.groups.is_empty() && !frame.commands.is_empty() {
+                ("File", frame.commands)
+            } else {
+                ui.set_visible(*button, false);
+                items.clear();
+                continue;
+            };
+            ui.set_visible(*button, true);
+            ui.set_text(*button, name);
+            app.mnemonics
+                .push(name.chars().next().map(|c| c.to_ascii_lowercase()));
+            if items.as_slice() != commands {
+                items.clear();
+                items.extend_from_slice(commands);
+            }
+        }
+        app.local_bitmap = frame.local_bitmap;
+        if app.menu_flags != frame.menu_flags {
+            app.menu_flags = frame.menu_flags.to_vec();
+        }
+        if app.editor != editor {
+            return Err(Error::UnsupportedWindow);
+        }
+        if app.title != title {
+            ui.set_title(&title);
+            app.title = title;
+        }
+        if let Some(text) = frame.text {
+            let mut opts = ui.text_options(app.area);
+            opts.wrap = frame.wrap;
+            opts.plain = classic;
+            ui.set_text_options(app.area, opts);
+            let local = text.replace("\r\n", "\n");
+            let changed = ui.text(app.area) != local;
+            if changed {
+                ui.set_text(app.area, &local);
+            }
+            if changed || frame.selection != app.selection {
+                let index = |i| text.get(..i).map_or(0, |s| s.replace("\r\n", "\n").len());
+                ui.select_text(app.area, index(frame.selection.0)..index(frame.selection.1));
+            }
+        } else if !app.launcher
+            && app.browser.is_none()
+            && (app.viewport.resize(frame.size) || app.drawing != frame.drawing)
+        {
+            app.drawing = frame.drawing.to_vec();
+            app.viewport.draw(ui, app.area, &app.drawing);
+        }
+        if editor && deadline.is_none() {
+            yarixos_rt::println!("w16run: awaiting input");
+        }
+        if window
+            .pump(deadline, |app| !app.pending.is_empty())
+            .map_err(|_| Error::UnsupportedWindow)?
+            .is_some()
+        {
+            return Err(Error::UnsupportedWindow);
+        }
+        let (ui, app) = window.parts();
+        let edit = if editor {
+            let range = ui.text_selection(app.area);
+            let text = ui.text(app.area);
+            let index = |i| {
+                text.get(..i)
+                    .map_or(0, |s| i + s.bytes().filter(|&b| b == 10).count())
+            };
+            app.selection = (index(range.start), index(range.end));
+            Some((text.replace("\n", "\r\n"), app.selection.0, app.selection.1))
+        } else {
+            None
+        };
+        Ok(Input {
+            event: app.pending.pop_front(),
+            edit,
+        })
+    }
+    fn question(&mut self, title: &str, text: &str) -> Result<u16, Error> {
+        let result = Rc::new(RefCell::new(2));
+        let status = yarixos_app::run(WindowOptions::new("W16Run", 480, 200), |ui, cx| {
+            style(ui, self.classic, false);
+            ui.build(|b| {
+                b.column().fill().padding(18).spacing(12).children(|b| {
+                    b.title(title);
+                    b.label(text).wrap();
+                    b.spacer();
+                    b.row().spacing(8).children(|b| {
+                        b.spacer();
+                        b.button("Cancel").on_click(2);
+                        b.button("No").on_click(7);
+                        b.button("Yes").primary().default_button().on_click(6);
+                    });
+                });
+            });
+            ui.on_close_requested(2);
+            ui.on_key(|k, _, _| match k {
+                Key::Escape => Some(2),
+                Key::Char('n') => Some(7),
+                Key::Enter | Key::Char('y') => Some(6),
+                _ => None,
+            });
+            Question(cx.clone(), result.clone())
+        });
+        if status == 0 {
+            Ok(result.take())
+        } else {
+            Err(Error::UnsupportedDialog)
+        }
+    }
+    fn message(&mut self, title: &str, text: &str) -> Result<u16, Error> {
+        notice(self.classic, title, text)
+    }
+}
+fn notice(classic: bool, title: &str, text: &str) -> Result<u16, Error> {
+    let status = yarixos_app::run(WindowOptions::new("W16Run", 500, 240), |ui, cx| {
+        style(ui, classic, false);
+        ui.build(|b| {
+            b.column().fill().padding(18).spacing(12).children(|b| {
+                b.title(title);
+                b.label(text).wrap();
+                b.spacer();
+                b.row().children(|b| {
+                    b.spacer();
+                    b.button("OK").primary().default_button().on_click(());
+                });
+            });
+        });
+        ui.on_key(|k, _, _| matches!(k, Key::Escape | Key::Enter).then_some(()));
+        Dialog(cx.clone())
+    });
+    if status == 0 {
+        Ok(1)
+    } else {
+        Err(Error::UnsupportedDialog)
+    }
+}
+fn sibling<'a>(names: &'a [String], requested: &str) -> Option<&'a str> {
+    let name = requested.trim().trim_matches('"');
+    names.iter().map(String::as_str).find(|s| {
+        s.eq_ignore_ascii_case(name)
+            || s.get(..s.len().saturating_sub(4))
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+    })
+}
+fn main() -> i32 {
+    let mut io = Io::take();
+    let mut args = process::args().skip(1).peekable();
+    let (mut trace, mut probe, mut inspect, mut imports, mut replace) =
+        (false, false, false, false, false);
+    let mut child = false;
+    let mut classic = true;
+    let mut document = None;
+    while let Some(&opt) = args.peek() {
+        match opt {
+            "--from-group" => child = true,
+            "--classic" => classic = true,
+            "--native" => classic = false,
+            "--trace" => trace = true,
+            "--probe" => probe = true,
+            "--inspect" => inspect = true,
+            "--imports" => imports = true,
+            "--document" | "--replace" if document.is_none() => {
+                args.next();
+                replace = opt == "--replace";
+                document = args.next().map(|p| env::absolute(p).into_owned());
+                continue;
+            }
+            _ => break,
+        }
+        args.next();
+    }
+    let Some(path) = args.next().filter(|_| args.next().is_none()) else {
+        let _ = writeln!(
+            io.err(),
+            "usage: w16run [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE"
+        );
+        return 2;
+    };
+    let result = (|| {
+        let file = File::open(&env::absolute(path)).map_err(|_| "cannot open file")?;
+        let n = file.metadata().map_err(|_| "cannot stat file")?.len();
+        if n > 4 * 1024 * 1024 {
+            return Err("file exceeds 4 MiB");
+        }
+        let mut bytes = alloc::vec![0;n as usize];
+        file.read_exact(&mut bytes)
+            .map_err(|_| "cannot read file")?;
+        Ok(bytes)
+    })();
+    let bytes = match result {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(io.err(), "W16Run: {e}");
+            return 1;
+        }
+    };
+    if imports {
+        let mut total = 0;
+        let mut missing = 0;
+        let report = yarixos_w16::imports(&bytes, |module, ordinal, symbol, known| {
+            total += 1;
+            missing += usize::from(!known);
+            let state = if known { "mapped" } else { "missing" };
+            let module = String::from_utf8_lossy(module);
+            if let Some(s) = symbol {
+                let _ = writeln!(
+                    io.out,
+                    "{state} {module:?} {:?}",
+                    String::from_utf8_lossy(s)
+                );
+            } else {
+                let _ = writeln!(io.out, "{state} {module:?} #{ordinal}");
+            }
+        });
+        if let Err(e) = report {
+            let _ = writeln!(io.err(), "W16Run: {e:?}");
+            return 1;
+        }
+        let _ = writeln!(io.out, "{total} import records, {missing} missing");
+        if total > 0 {
+            let _ = writeln!(
+                io.out,
+                "Built-in import coverage {}% ({}/{} records). Runtime behavior untested.",
+                (total - missing) * 100 / total,
+                total - missing,
+                total
+            );
+        }
+        return 0;
+    }
+    let absolute = env::absolute(path);
+    let dir = absolute.rsplit_once('/').map_or("", |v| v.0);
+    let sibling_dll = |module: &str| {
+        let f = File::open(&alloc::format!("{dir}/{module}.DLL")).ok()?;
+        let len = f.metadata().ok()?.len();
+        if len > 512 * 1024 {
+            return None;
+        }
+        let mut buf = alloc::vec![0;len as usize];
+        f.read_exact(&mut buf).ok()?;
+        Some(buf)
+    };
+    let result = if probe {
+        Image::probe_with(&bytes, sibling_dll)
+    } else {
+        Image::load_with(&bytes, sibling_dll)
+    }
+    .and_then(|img| {
+        drop(bytes);
+        if inspect {
+            let (cs, ip) = img.entry();
+            let _ = writeln!(
+                io.out,
+                "W16Run NE: {} segments, {} fixups, entry {cs:04x}:{ip:04x}",
+                img.segment_count(),
+                img.patches()
+            );
+            for m in img.modules() {
+                let _ = writeln!(io.out, "  {:?}", core::str::from_utf8(m).unwrap_or("?"));
+            }
+            Ok(0)
+        } else {
+            let mut desktop = Desktop {
+                transport: None,
+                audio: None,
+                from_group: child,
+
+                classic,
+                clock_reads: Default::default(),
+                dir: if dir.is_empty() { "/" } else { dir },
+                executable: absolute.rsplit('/').next().unwrap_or(""),
+                siblings: Vec::new(),
+                approved: None,
+                io: &mut io,
+                trace_left: if trace { 1024 } else { 0 },
+                replace,
+                window: None,
+                document,
+                file: None,
+                pending: None,
+                failed: false,
+            };
+            let run = img.run_diagnostic(&mut desktop);
+            drop(desktop);
+            run.map_err(|(cs, ip, e)| {
+                let _ = writeln!(io.err(), "W16Run stopped at {cs:04x}:{ip:04x}");
+                e
+            })
+        }
+    });
+    if child && let Err(e) = &result {
+        let detail = match e {
+            Error::MissingCall {
+                module, ordinal, ..
+            } => alloc::format!(
+                "Unsupported call to {} #{}",
+                String::from_utf8_lossy(module),
+                ordinal
+            ),
+            Error::UnsupportedWindow => {
+                "This application requires an unsupported window type.".into()
+            }
+            Error::UnsupportedDialog => "This dialog requires unsupported controls.".into(),
+
+            _ => alloc::format!("W16Run stopped ({e:?})"),
+        };
+        let _ = notice(
+            classic,
+            &alloc::format!("Cannot run {}", path.rsplit('/').next().unwrap_or(path)),
+            &detail,
+        );
+    }
+    match result {
+        Ok(code) => code as i32,
+        Err(Error::MissingCall {
+            module,
+            name,
+            ordinal,
+        }) => {
+            let _ = writeln!(
+                io.err(),
+                "W16Run: missing {:?}!{:?} #{ordinal}",
+                String::from_utf8_lossy(&module),
+                String::from_utf8_lossy(&name)
+            );
+            1
+        }
+        Err(e) => {
+            let _ = writeln!(io.err(), "W16Run: {e:?}");
+            1
+        }
+    }
+}

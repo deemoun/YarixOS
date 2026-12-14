@@ -750,6 +750,11 @@ impl Core {
     fn key_down(&mut self, key: Key, mods: Modifiers) {
         self.hide_tooltip();
         if self.popup.is_some() {
+            if self.theme.classic_3x && self.want_keys && matches!(key, Key::Left | Key::Right)
+                && self.popup.as_ref().is_some_and(|p| p.owner == NIL) {
+                self.out.actions.push((WidgetId::NONE, Action::Key(key, mods)));
+                return;
+            }
             self.popup_key(key);
             return;
         }

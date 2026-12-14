@@ -19,6 +19,7 @@ mod child;
 mod t_agent;
 mod t_agent_direct;
 mod t_archive;
+mod t_w16;
 mod t_basic;
 mod t_chan;
 mod t_console;
@@ -244,6 +245,7 @@ static TESTS: &[&[Test]] = &[
     t_tls::TESTS,
     t_secrets::TESTS,
     t_archive::TESTS,
+    t_w16::TESTS,
     t_text::TESTS,
     t_web::TESTS,
     // Last: it leaves the console's ring full for the power off.

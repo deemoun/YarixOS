@@ -1295,6 +1295,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "w16run"
+version = "0.2.0"
+dependencies = [
+ "yarix-sdk",
+ "yarixos-app",
+ "yarixos-gfx",
+ "yarixos-rt",
+ "yarixos-ui",
+ "yarixos-w16",
+]
+
+[[package]]
 name = "wc"
 version = "0.2.0"
 dependencies = [
@@ -1586,6 +1598,10 @@ version = "0.2.0"
 dependencies = [
  "yarixos-gfx",
 ]
+
+[[package]]
+name = "yarixos-w16"
+version = "0.2.0"
 
 [[package]]
 name = "yarixos-webclient"
