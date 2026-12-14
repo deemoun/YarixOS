@@ -1,6 +1,64 @@
 //! Event-driven polling and the native terminal's byte-at-a-time modes.
 use super::*;
-use alloc::vec;
+use alloc::{vec, boxed::Box};
+use yarixos_abi::identity as id;
+
+pub(super) struct Pty {
+    pub master: bool,
+    input: Mutex<(Vec<u8>, bool)>,
+}
+impl Pty {
+    pub fn new(master: bool) -> Box<Self> {
+        Box::new(Self { master, input: Mutex::new((Vec::new(), false)) })
+    }
+}
+
+fn control(d: &Fd, op: u64, value: u64) -> Result<u64> {
+    if d.pty.is_none() { return Err(25); }
+    yarixos_rt::fs::raw::identity(op, d.raw as u64, value)
+        .map_err(|e| if e == Error::ACCESS { 1 } else { errno(e) })
+}
+
+fn tty_op(fd: i32, op: u64, value: u64) -> i32 {
+    finish((|| {
+        let n = control(&get(fd)?, op, value)?;
+        if n == 0 && matches!(op, id::TTY_SESSION | id::TTY_GROUP) { return Err(25); }
+        Ok(n as i64)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tcgetpgrp(fd: i32) -> i32 { tty_op(fd, id::TTY_GROUP, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn tcgetsid(fd: i32) -> i32 { tty_op(fd, id::TTY_SESSION, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn tcsetpgrp(fd: i32, pgid: i32) -> i32 {
+    if pgid <= 0 { return finish(Err(22)) as i32; }
+    tty_op(fd, id::TTY_FOREGROUND, pgid as u64)
+}
+#[unsafe(no_mangle)]
+extern "C" fn yarix_claim_tty(fd: i32) -> i32 { tty_op(fd, id::TTY_CLAIM, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn yarix_setsize(fd: i32, size: Option<&Size>) -> i32 {
+    let Some(size) = size else { return finish(Err(14)) as i32; };
+    tty_op(fd, id::TTY_RESIZE, size.encode() as u64)
+}
+
+pub(super) fn master_write(d: &Fd, input: &[u8]) -> Result<Option<usize>> {
+    if !d.pty.as_ref().is_some_and(|p| p.master) || !input.iter().any(|b| matches!(b, 3 | 26)) ||
+        control(d, id::TTY_MODES, 0)? & 1 == 0 { return Ok(None); }
+    let group = control(d, id::TTY_GROUP, 0)? as i32;
+    if group <= 0 { return Ok(None); }
+    let mut start = 0;
+    for (i, &key) in input.iter().enumerate() {
+        if !matches!(key, 3 | 26) { continue; }
+        if start < i { d.stream.lock().write(&input[start..i]).map_err(errno)?; }
+        if super::paths::killpg(group, if key == 3 { 2 } else { 19 }) != 0 { return Err(3); }
+        start = i + 1;
+    }
+    if start < input.len() { d.stream.lock().write(&input[start..]).map_err(errno)?; }
+    Ok(Some(input.len()))
+}
 use yarixos_abi::{WaitItem, signals};
 use yarixos_rt::{
     handle::{AsHandle, object_info, wait_many},
@@ -15,7 +73,7 @@ const ERR: i16 = 8;
 const HUP: i16 = 16;
 const NVAL: i16 = 32;
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Modes {
     input: u32,
     output: u32,
@@ -87,8 +145,9 @@ extern "C" fn tcgetattr(fd: i32, out: *mut Modes) -> i32 {
         if out.is_null() {
             return Err(14);
         }
+        let modes = if get(fd)?.pty.is_some() { Modes { local: control(&get(fd)?, id::TTY_MODES, 0)? as u32, ..RAW } } else { TTY.lock().modes };
         // SAFETY: C caller provides writable termios storage.
-        unsafe { out.write(TTY.lock().modes) };
+        unsafe { out.write(modes) };
         Ok(0)
     })()) as i32
 }
@@ -108,6 +167,11 @@ extern "C" fn tcsetattr(fd: i32, action: i32, m: *const Modes) -> i32 {
         }
         // SAFETY: caller provides an initialized termios.
         let m = unsafe { m.read() };
+        if get(fd)?.pty.is_some() {
+            if action != 0 || !valid_modes(&m) { return Err(95); }
+            control(&get(fd)?, id::TTY_SET_MODES, m.local as u64)?;
+            return Ok(0);
+        }
         if action != 0
             || m.input | m.output | m.control != 0
             || m.local & !1 != 0
@@ -129,11 +193,23 @@ extern "C" fn tcsetattr(fd: i32, action: i32, m: *const Modes) -> i32 {
     })()) as i32
 }
 #[repr(C)]
-struct Size {
+#[derive(Clone, Copy)]
+pub(super) struct Size {
     rows: u16,
     cols: u16,
     x: u16,
     y: u16,
+}
+impl Size {
+    pub(super) fn encode(self) -> usize {
+        self.rows as usize | ((self.cols as usize) << 16)
+            | ((self.x as usize) << 32) | ((self.y as usize) << 48)
+    }
+
+    pub(super) fn decode(bits: usize) -> Self {
+        Self { rows: bits as u16, cols: (bits >> 16) as u16,
+               x: (bits >> 32) as u16, y: (bits >> 48) as u16 }
+    }
 }
 #[unsafe(no_mangle)]
 extern "C" fn yarix_winsize(fd: i32, out: *mut Size) -> i32 {
@@ -141,6 +217,12 @@ extern "C" fn yarix_winsize(fd: i32, out: *mut Size) -> i32 {
         check(fd)?;
         if out.is_null() {
             return Err(14);
+        }
+        if get(fd)?.pty.is_some() {
+            let size = Size::decode(control(&get(fd)?, id::TTY_SIZE, 0)? as usize);
+            // SAFETY: C caller provides writable winsize storage.
+            unsafe { out.write(size) };
+            return Ok(0);
         }
         let mut t = TTY.lock();
         t.drain()?;
@@ -158,8 +240,43 @@ extern "C" fn yarix_winsize(fd: i32, out: *mut Size) -> i32 {
         Ok(0)
     })()) as i32
 }
+fn valid_modes(m: &Modes) -> bool {
+    m.input | m.output | m.control == 0 && m.local & !11 == 0 && m.cc == RAW.cc
+}
+
 pub(super) fn read(d: &Fd, out: &mut [u8]) -> Result<usize> {
-    if !marked(d)? {
+    if let Some(pty) = &d.pty && !pty.master {
+        let mode = control(d, id::TTY_MODES, 0)?;
+        if mode & 2 != 0 {
+            let mut line = pty.input.lock();
+            while !line.1 {
+                let mut byte = [0];
+                if raw_read(d, &mut byte)? == 0 { line.1 = true; break; }
+                match byte[0] {
+                    4 => { line.1 = true; break; }
+                    8 | 127 => { line.0.pop(); }
+                    b => {
+                        line.0.push(b);
+                        line.1 = b == 10 || line.0.len() == 4096;
+                    }
+                }
+                if mode & 8 != 0 { d.stream.lock().write(&byte).map_err(errno)?; }
+            }
+            let n = out.len().min(line.0.len());
+            out[..n].copy_from_slice(&line.0[..n]);
+            line.0.drain(..n);
+            line.1 = !line.0.is_empty();
+            return Ok(n);
+        }
+        let n = raw_read(d, out)?;
+        if mode & 8 != 0 && n > 0 { d.stream.lock().write(&out[..n]).map_err(errno)?; }
+        return Ok(n);
+    }
+    raw_read(d, out)
+}
+
+fn raw_read(d: &Fd, out: &mut [u8]) -> Result<usize> {
+    if d.pty.is_some() || !marked(d)? {
         if d.status.load(core::sync::atomic::Ordering::Relaxed) & 2048 != 0 {
             return sys::file_read(d.raw, out).map_err(errno);
         }
@@ -264,7 +381,7 @@ extern "C" fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32 {
                         }
                     }
                 } else {
-                    let tty = marked(d)?;
+                    let tty = d.pty.is_none() && marked(d)?;
                     let mut mask = signals::PEER_CLOSED;
                     if d.readable && e.events & IN != 0 {
                         mask |= signals::READABLE;
@@ -328,5 +445,47 @@ extern "C" fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32 {
                 Err(e) => return Err(errno(e)),
             }
         }
+    })()) as i32
+}
+
+/// Allocate both descriptors atomically. Anonymous raw pairs do not use the
+/// controlling terminal's resize, interrupt or input queues.
+#[unsafe(no_mangle)]
+extern "C" fn openpty(
+    master: *mut i32,
+    slave: *mut i32,
+    name: *mut c_char,
+    modes: Option<&Modes>,
+    size: Option<&Size>,
+) -> i32 {
+    finish((|| {
+        if master.is_null() || slave.is_null() || master == slave {
+            return Err(22);
+        }
+        if !name.is_null() || modes.is_some_and(|m| !valid_modes(m)) {
+            return Err(95);
+        }
+        let size = size.copied().unwrap_or(Size { rows: 24, cols: 80, x: 0, y: 0 });
+        let (a, b) = yarixos_rt::channel::Channel::terminal_pair().map_err(errno)?;
+        let endpoint = |ch: yarixos_rt::channel::Channel, master| -> Result<Slot> {
+            let mut fd = description(ch.into_handle(), true, true)?;
+            Arc::get_mut(&mut fd).ok_or(5)?.pty = Some(Pty::new(master));
+            Ok(Slot::new(fd))
+        };
+        let pair = (endpoint(a, true)?, endpoint(b, false)?);
+        control(&pair.0.file, id::TTY_RESIZE, size.encode() as u64)?;
+        control(&pair.0.file, id::TTY_SET_MODES, modes.unwrap_or(&RAW).local as u64)?;
+        let mut table = TABLE.lock();
+        let mut slots = table.iter().enumerate().filter(|(_, s)| s.is_none());
+        let i = slots.next().ok_or(24)?.0;
+        let j = slots.next().ok_or(24)?.0;
+        table[i] = Some(pair.0);
+        table[j] = Some(pair.1);
+        // SAFETY: openpty requires distinct writable int outputs, checked above.
+        unsafe {
+            master.write(i as i32);
+            slave.write(j as i32);
+        }
+        Ok(0)
     })()) as i32
 }

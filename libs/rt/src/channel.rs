@@ -28,6 +28,11 @@ impl Channel {
         Ok(Self(unsafe { Handle::from_raw(raw) }))
     }
 
+    /// Connected byte streams marked as terminals for descriptor queries.
+    pub fn terminal_pair() -> Result<(Channel, Channel)> {
+        Self::stream_pair(true)
+    }
+
     pub(crate) fn stream_pair(terminal: bool) -> Result<(Channel, Channel)> {
         let flags = if terminal {
             yarixos_abi::CHANNEL_TERMINAL

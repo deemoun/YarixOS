@@ -1,4 +1,6 @@
 #pragma once
+#define EPERM 1
+#define EILSEQ 84
 #define ENOENT 2
 #define EIO 5
 #define EBADF 9
@@ -39,3 +41,9 @@ int *__yarix_errno(void);
 #define ESRCH 3
 #define EDEADLK 35
 #define ETIMEDOUT 110
+
+#define EADDRINUSE 98
+#define ECONNREFUSED 111
+#define EWOULDBLOCK EAGAIN
+#define ENOSYS 38
+#define ELOOP 40

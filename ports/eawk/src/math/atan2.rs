@@ -123,4 +123,3 @@ fn sanity_check() {
     assert_eq!(atan2(2.0, -1.0), atan(2.0 / -1.0) + PI);
     assert_eq!(atan2(-2.0, -1.0), atan(-2.0 / -1.0) - PI);
 }
-

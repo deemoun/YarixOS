@@ -19,6 +19,7 @@ use yarixos_rt::{
     process::{self, Command},
 };
 mod center;
+mod library;
 #[path = "../../update/src/fetch.rs"]
 mod fetch;
 yarixos_rt::entry!(main);
@@ -83,6 +84,16 @@ struct Package {
     path: String,
 }
 impl Package {
+    fn tool(&self) -> Option<&'static str> {
+        if self.id != "base" { return None; }
+        match self.path.as_str() {
+            "/linux/workbench/libexec/bash" => Some("GNU Bash 5.2.15"),
+            "/linux/bin/dn" => Some("Directory Navigator 1.1.21"),
+            "/linux/workbench/libexec/git" => Some("Git 2.39.5"),
+            "/linux/workbench/libexec/mc" => Some("Midnight Commander 4.8.29"),
+            _ => None,
+        }
+    }
     fn manifest(&self) -> Manifest<'_> {
         Manifest::parse(&self.spec).expect("validated manifest")
     }
@@ -208,7 +219,22 @@ impl Db {
             let p = db.cached(id, spec)?;
             db.available.push(p);
         }
+        let mut seeded = false;
+        let mut bash_seeded = false;
+        let mut dn_seeded = false;
         for line in text(&format!("{}/state", db.root))?.lines() {
+            if line == "bash-v1" {
+                bash_seeded = true;
+                continue;
+            }
+            if line == "dn-v1" {
+                dn_seeded = true;
+                continue;
+            }
+            if line == "workbench-v1" {
+                seeded = true;
+                continue;
+            }
             if line == "saved" {
                 db.saved = true;
                 continue;
@@ -248,6 +274,22 @@ impl Db {
                 grant,
                 scope: scope.into(),
             });
+        }
+        // Seed fresh accounts and pre-workbench catalogs once. Explicit removals persist.
+        if !seeded || !dn_seeded || !bash_seeded {
+            for pkg in db.available.iter().filter(|p| {
+                p.tool().is_some() && !match p.manifest().name {
+                    "bash" => bash_seeded,
+                    "dn" => dn_seeded,
+                    _ => seeded,
+                }
+            }) {
+                for list in [&mut db.active, &mut db.previous] {
+                    if get(list, pkg.manifest().name).is_none() {
+                        list.push(Installed { pkg: pkg.clone(), grant: 0, scope: "-".into() });
+                    }
+                }
+            }
         }
         Ok(db)
     }
@@ -295,7 +337,7 @@ impl Db {
         Ok(format!("Verified {count} repository packages"))
     }
     fn store(&mut self, action: &str) -> R<String> {
-        let mut buf = String::from("saved\n");
+        let mut buf = String::from("saved\nworkbench-v1\ndn-v1\nbash-v1\n");
         for (tag, list) in [("active", &self.active), ("previous", &self.previous)] {
             for i in list {
                 writeln!(
@@ -378,7 +420,12 @@ impl Db {
         self.validate()?;
         let item = get(&self.active, n).ok_or("not installed")?;
         let m = item.pkg.manifest();
+        if m.library {return Err("libraries cannot be launched")}
         let hash = item.pkg.check()?;
+        if item.pkg.tool().is_some() {
+            if gui { return Err("Run this system tool in Terminal"); }
+            return workbench(&item.pkg, args);
+        }
         let linux = m.linux || item.pkg.path.starts_with("/linux/");
         let g = item.grant;
         if gui && g & GUI == 0 {
@@ -414,9 +461,11 @@ impl Db {
         if linux {
             cmd = cmd.linux();
         }
+        let mut streams=0;
         if !gui {
             for i in 0..2 {
                 if let Some(h) = process::take_startup_handle(i) {
+                    streams+=1;
                     cmd = cmd.handle(h)
                 }
             }
@@ -424,6 +473,7 @@ impl Db {
                 cmd = if linux { cmd.handle(h) } else { cmd.stderr(h) }
             }
         }
+        if !linux {cmd=self.bind(n,cmd,streams)?;}
         let child = cmd.spawn().map_err(|_| "confined launch failed")?;
         if gui {
             return Ok(0);
@@ -431,6 +481,103 @@ impl Db {
         child.wait().map(|v| v as i32).map_err(|_| "wait failed")
     }
 }
+// Only these immutable base-image programs run like ordinary shell commands.
+// Neither a cached manifest nor its package name can select this launch path.
+fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
+    let mut cmd = Command::new("/linux/bin/env").linux()
+        .arg("LD_LIBRARY_PATH=/linux/workbench/lib:/linux/lib")
+        .arg("PATH=/linux/workbench/libexec:/linux/bin");
+    cmd = match pkg.path.as_str() {
+        "/linux/workbench/libexec/bash" => cmd
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("TERMINFO=/linux/workbench/share")
+            .arg("SHELL=/linux/workbench/libexec/bash")
+            .arg("TMPDIR=/data")
+            .arg(&pkg.path),
+        "/linux/bin/dn" => Command::new(&pkg.path).linux(),
+        "/linux/workbench/libexec/git" => cmd
+            // libcurl uses select for its resolver thread. Reuse MC's poll adapter.
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("GIT_EXEC_PATH=/linux/workbench/libexec")
+            .arg("GIT_TEMPLATE_DIR=/linux/workbench/templates")
+            .arg("GIT_PAGER=cat").arg("GIT_ALLOW_PROTOCOL=file:https")
+            .arg(&pkg.path)
+            .args(["-c", "http.sslCAInfo=/linux/workbench/share/ca.pem",
+                   "-c", "pack.threads=1", "-c", "index.threads=1",
+                   "-c", "gc.auto=0", "-c", "maintenance.auto=false"]),
+        "/linux/workbench/libexec/mc" => cmd
+            .arg("LD_PRELOAD=/linux/workbench/lib/libterm.so")
+            .arg("TERMINFO=/linux/workbench/share")
+            .arg("MC_DATADIR=/linux/workbench/share")
+            .arg("MC_KEYMAP=/linux/workbench/share/mc.default.keymap")
+            .arg("TMPDIR=/data").arg(&pkg.path).args(["-u", "-a"]),
+        _ => return Err(BAD),
+    };
+    cmd = cmd.args(args.iter().copied());
+    let mut stderr = process::take_stderr();
+    let control = yarixos_rt::tty::Control::from_startup();
+    for index in 0..2 {
+        let Some(stream) = process::take_startup_handle(index) else { break };
+        if index == 1 && stderr.is_none() {
+            stderr = stream.duplicate(yarixos_rt::abi::rights::SAME).ok();
+        }
+        cmd = cmd.handle(stream);
+    }
+    if let Some(err) = stderr {
+        cmd = cmd.handle(err);
+        if let Some(tty) = control {
+            if pkg.path == "/linux/workbench/libexec/bash" && (args.is_empty() || args == ["-i"]) {
+                return interactive_bash(cmd, tty);
+            }
+            cmd = cmd.handle(tty.into_handle());
+        }
+    }
+    cmd.spawn().and_then(|child| child.wait()).map(|v| v as i32)
+        .map_err(|_| "system command failed")
+}
+// Keep the shell alive on Ctrl-C. Forward window changes to LinuxRun
+// and target only a foreground group separate from Bash and its launcher.
+fn interactive_bash(cmd: Command, mut tty: yarixos_rt::tty::Control) -> R<i32> {
+    use yarixos_rt::{
+        abi::signals,
+        handle::{AsHandle, wait_item, wait_many},
+        tty::{Control, Notice},
+    };
+    let (resize, endpoint) = Control::pair().map_err(|_| "terminal unavailable")?;
+    let child = cmd.handle(endpoint).spawn().map_err(|_| "cannot start bash")?;
+    let handle = child.as_handle().raw() as u64;
+    let _ = tty.send(Notice::CatchInterrupt(true));
+    loop {
+        let mut items = [wait_item(&child, signals::TERMINATED), wait_item(&tty, Control::SIGNALS)];
+        wait_many(&mut items, None).map_err(|_| "terminal wait failed")?;
+        if items[0].observed != 0 {
+            return child.wait().map(|code| code as i32).map_err(|_| "bash wait failed");
+        }
+        loop {
+            match tty.try_recv() {
+                Ok(Some(Notice::WinSize(size))) => { let _ = resize.send(Notice::WinSize(size)); }
+                Ok(Some(Notice::Interrupt)) => {
+                    if let Ok(group) = fs::raw::identity(identity::TTY_GROUP, handle, 0)
+                        && group != 0
+                        && let Ok(shell) = fs::raw::identity(identity::CHILD_PGID, handle, 0)
+                        && group != shell
+                        && let Ok(own) = fs::raw::identity(identity::GETPGID, 0, 0)
+                        && group != own
+                    {
+                        let _ = fs::raw::identity(identity::SIGNAL, (1 << 63) | group, 2);
+                    }
+                }
+                Ok(Some(_)) => (),
+                Ok(None) => break,
+                Err(_) => {
+                    let _ = child.kill();
+                    return Ok(129);
+                }
+            }
+        }
+    }
+}
+
 fn rights(bits: u8) -> String {
     let mut list = Vec::new();
     for (b, label) in [
@@ -456,6 +603,10 @@ fn describe(db: &Db, n: &str) -> R<String> {
         .or_else(|| candidate(&db.available, n))
         .ok_or("unknown package")?;
     let m = p.manifest();
+    if let Some(title) = p.tool() {
+        let state = if installed.is_some() { "installed" } else { "available" };
+        return Ok(format!("{title}   {state}\nSystem command: {n} (LinuxRun)\nRuns with your account permissions in the current directory, without a package sandbox."));
+    }
     let mut s = format!(
         "{} v{}   {}\nRequests {}   Dependencies {}\nAllocation and resident limit {} MiB   CPU {}%   {}",
         n,
@@ -537,14 +688,18 @@ fn action(args: &[&str]) -> R<String> {
             let mut out = String::new();
             for i in &db.active {
                 let m = i.pkg.manifest();
-                let _ = writeln!(out, "{} v{} sandbox {}", m.name, m.version, rights(i.grant));
+                if let Some(title) = i.pkg.tool() { let _=writeln!(out,"{} {title} system command",m.name); }
+                else if m.library {let _=writeln!(out,"{} v{} library",m.name,m.version);}
+                else {let _ = writeln!(out, "{} v{} sandbox {}", m.name, m.version, rights(i.grant));}
             }
             return Ok(out);
         }
         ["history"] => return Ok(db.history.join("\n")),
+        ["libs", n] => return db.linked(n),
         ["info", n] => return describe(&db, n),
         ["verify"] | ["verify", _] => {
             db.validate()?;
+            db.check_libraries(&[])?;
             if let Some(n) = args.get(1) {
                 get(&db.active, n).ok_or("not installed")?.pkg.check()?;
             } else {
@@ -665,11 +820,13 @@ fn action(args: &[&str]) -> R<String> {
         }
         _ => {
             return Err(
-                "usage: ypkg search|list|info|install|remove|update|upgrade|rollback|verify|permit|scope|history|run|center",
+                "usage: ypkg search|list|info|libs|install|remove|update|upgrade|rollback|verify|permit|scope|history|run|center",
             );
         }
     }
     db.validate()?;
+    db.check_libraries(if args==["rollback"]{&[]}else{&before})?;
+    for item in &db.active {db.libraries(item.pkg.manifest().name)?;}
     if before.len() == db.active.len()
         && before.iter().all(|i| {
             get(&db.active, i.pkg.manifest().name)
@@ -690,7 +847,13 @@ fn action(args: &[&str]) -> R<String> {
     db.store(&event)
 }
 fn main() -> i32 {
-    let args: Vec<_> = process::args().skip(1).collect();
+    let mut argv = process::args();
+    let invoked = argv.next().unwrap_or_default().rsplit('/').next();
+    let mut args = Vec::new();
+    if let Some(tool @ ("git" | "mc" | "dn" | "bash")) = invoked {
+        args.extend(["run", tool]);
+    }
+    args.extend(argv);
     if args.as_slice() == ["center"] {
         return center::open();
     }

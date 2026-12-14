@@ -9,6 +9,7 @@ test = false
 bench = false
 
 [features]
+port-math = []
 window = ["dep:yarixos-app", "dep:yarixos-gfx", "dep:yarixos-proto"]
 dosbox = ["dep:yarixos-app", "dep:yarixos-gfx", "dep:yarixos-proto", "dep:yarixos-ui"]
 

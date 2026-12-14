@@ -1,4 +1,4 @@
-//! Static ELF64 (native, `ET_EXEC`) loader.
+//! Native ELF64 loader with optional versioned fixed-address imports.
 //!
 //! Every `PT_LOAD` segment is validated (inside the file, inside the user image window, page
 //! congruent, no overlap, never writable *and* executable) before anything is mapped.
@@ -58,6 +58,38 @@ pub fn load(vm: &Vm, img: &Image) -> KResult<usize> {
 
 pub fn load_at(vm: &Vm, img: &Image, bias: usize) -> KResult<usize> {
     let parsed = header::parse_with_bias(img.data,img.size,crate::arch::ELF_MACHINE,MMAP_BASE,Error::BAD_ELF,bias)?;
+    if let Some(link) = &parsed.link {
+        if link.provider {
+            return Err(Error::BAD_ELF);
+        }
+        let file = crate::fs::OpenNode::new(&link.path)?;
+        if !file.zero_copy() {
+            return Err(Error::BAD_ELF);
+        }
+        file.check(4)?;
+        let read = |off: usize, buf: &mut [u8]| {
+            if file.read_at(off as u64, buf)? != buf.len() {
+                return Err(Error::BAD_ELF);
+            }
+            Ok(())
+        };
+        let library = Image {
+            data: &read,
+            size: file.size() as usize,
+            vmo: Some(file.vmo()?),
+        };
+        let provider = parse(library.data, library.size)?;
+        if !parsed.accepts(&provider) {
+            return Err(Error::BAD_ELF);
+        }
+        map_segments(vm, &library, &provider)?;
+        vm.set_provider();
+    }
+    map_segments(vm, img, &parsed)?;
+    Ok(parsed.entry)
+}
+
+fn map_segments(vm: &Vm, img: &Image, parsed: &Parsed) -> KResult<()> {
     let mut need_icache_sync = false;
     for s in &parsed.segments {
         let p = seg_prot(s.flags);
@@ -106,5 +138,5 @@ pub fn load_at(vm: &Vm, img: &Image, bias: usize) -> KResult<usize> {
     if need_icache_sync {
         crate::arch::cpu::icache_invalidate_all();
     }
-    Ok(parsed.entry)
+    Ok(())
 }

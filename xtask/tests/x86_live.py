@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
         flash = ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                  "-drive", f"if=pflash,format=raw,file={nvram}"]
     desktop_pointer = options.interactive and options.native and os.getenv("YARIX_GAME_MOUSE") != "1"
-    args = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64,-rdrand" if options.no_rdrand else "qemu64,+rdrand", "-m", "512", "-nic", "none",
+    args = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64,-rdrand" if options.no_rdrand else "qemu64,+rdrand", "-m", "768", "-nic", "none",
             *flash,
             "-device", "qemu-xhci", "-device", "usb-tablet" if desktop_pointer else "usb-mouse",
             "-drive", f"if=none,id=live,format=raw,readonly=on,file={media}",

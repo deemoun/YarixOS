@@ -23,8 +23,8 @@ Copy the matching binary to the guest with `cp /shared/hello /data/hello`,
 then `chmod 755 /data/hello` and run `/data/hello`. The Rust helper
 builds one no_std source file using the local runtime. For a full Cargo
 project use the application layout below. The C++ example uses a
-freestanding C++17 subset and a C entry point. A hosted standard library
-and exception runtime are outside this SDK. Standalone C builds strip
+freestanding C++17 subset and a C entry point. For STL and exceptions, use the
+[optional C++ driver](#native-c-and-shared-libraries). Standalone C builds strip
 debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
 
 ### Native POSIX subset
@@ -33,36 +33,142 @@ debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
   keys, stack size, normal mutexes, once initialization and condition
   variables. Timed condition waits use absolute CLOCK_REALTIME. Contended
   waits sleep on kernel futexes. Recursive and process-shared locks,
-  cancellation and custom signal handlers are unsupported.
+  cancellation and asynchronous external handlers are unsupported.
+- `semaphore.h` provides unnamed, process-local semaphores with blocking,
+  timed and nonblocking waits. `sem_init` rejects process sharing.
+- `openpty` in `pty.h` allocates a raw, anonymous, bidirectional pair.
+  Pass NULL for the name. The pair shares window size and terminal flags.
+  Use forkpty or login_tty to start a controlling session. The native SDK
+  supports getsid, setsid, tcgetsid, tcgetpgrp and tcsetpgrp. ICANON handles
+  newline, erase and EOF. ECHO runs during slave reads. ISIG sends interrupt
+  and stop events to the foreground group on Ctrl-C and Ctrl-Z.
+  See [terminal and mapping measurements](phase13-4-performance.md).
+- Use `setenv` and `unsetenv` before starting threads. They replace the
+  environment vector, so fetch pointers again after a change. `posix_spawnp`
+  searches the caller's PATH. Pass the updated `environ` to the child.
+  Single-threaded native C applications can use `fork`, `execve`, `execv`,
+  `execvp` and `_exit`. Use `posix_spawn` for direct launches from threaded
+  applications. `wait` and `waitpid` collect direct children once.
 - `time.h` exposes clocks, time and nanosleep. `signal.h` exposes
-  positive-PID kill and raise for signal 0, HUP, INT, KILL and TERM.
+  kill, killpg and raise for signal 0, HUP, INT, KILL, USR1, USR2, TERM, STOP and CONT.
+  Use kill(0, sig) for the current group. kill(-1, sig) is unsupported.
   Use WIFSIGNALED and WTERMSIG with waitpid. Native identity follows
   the guest user, with primary GID equal to UID.
+- `sched_yield()` yields the current thread to the native scheduler.
 - `pipe2` and `socketpair(AF_UNIX, SOCK_STREAM, 0, pair)` use kernel
   channels. Both support close-on-exec and nonblocking flags. These
   are local endpoints. Normal sandbox restrictions on channel creation
   still apply.
 
-### Optional native libraries
+### POSIX regression checks
 
-Build a self-contained position-independent C library for the target
-architecture. Add it to the immutable system image and rebuild that
-architecture. Keep the same architecture for the caller.
+See [native process benchmarks and regression coverage](phase13-processes.md) for ARM64 and x86_64.
+
+Build both release images, then run the native C, interactive shell and LinuxRun
+checks with a disposable guest disk. These are project regression tests.
+They do not measure overall POSIX conformance.
 
 ```sh
-mkdir -p assets/lib
-sdk/c/so sdk/c/examples/mathlib.c -o assets/lib/math.so
-sdk/c/cc sdk/c/examples/plugin.c -o Shared/plugin
+set -e
+for arch in aarch64 x86_64; do
+    sdk/install "$arch"
+    python3 xtask/tests/posix_suite.py "$arch"
+    python3 xtask/tests/sdk_compat.py "$arch"
+done
 ```
 
-Run the example with `/data/plugin /lib/math.so` after copying it and
-setting the executable bit. The native loader accepts the SDK's single
-read/execute segment format under /lib. It resolves exported functions
-with dlopen(RTLD_NOW), dlsym, dlerror and dlclose. Repeated opens in
-one process reuse a mapping. Close only after all callers have finished.
-No imports, writable data, relocations, constructors, TLS or automatic
-startup linking are supported. Linux ELF programs use LinuxRun's separate
-dynamic linker. Native sandboxes do not grant /lib access by default.
+See the [Open POSIX results](posix-results.md) for upstream interface tests,
+coverage gaps and reproduction commands.
+
+The LinuxRun process probe checks creation with SIGCHLD, parent identity,
+exec of the Linux shell, normal and signal exit status, WNOHANG, and thread
+signal masks. LinuxRun supports a subset of Linux clone and wait options.
+ARM64 already commits anonymous pages on fault. x86_64 LinuxRun now
+shares a read-only zero page across anonymous private mappings until a
+write by the application or kernel needs a private frame. File-backed
+paging and writable Linux MAP_SHARED remain incomplete.
+
+### Native startup linking
+
+The native loader can map a version-matched system library at process
+startup on ARM64 and x86_64. The first consumer is the shared Qt runtime
+for FeatherPad and FocusWriter. The client and provider are fixed-address
+ELF64 images built together. Each process keeps private writable segments,
+runs its own constructors and shares the provider's read-only code. See
+[the native link contract](../ports/qt/shared/README.md) and the
+[Phase 9 measurements](phase9-performance.md).
+
+### Native dynamic libraries (Phase 9.3 and 9.4)
+
+Use the same YARIX_ARCH (aarch64 or x86_64) for the library, client and
+guest. The following commands produce a versioned library and a client
+that uses an ordinary C function call.
+
+```sh
+export YARIX_ARCH=aarch64
+mkdir -p target/native-example
+cd target/native-example
+printf '%s\n' 'extern int square(int); int main(void) { return square(7) != 49; }' > check.c
+../../sdk/c/so ../../sdk/c/examples/mathlib.c -o libmath.so.1
+../../sdk/c/cc check.c -o check libmath.so.1
+cd ../..
+```
+
+The SDK uses the output basename as the SONAME. Pass additional library
+files after the output name of sdk/c/so for DT_NEEDED dependencies.
+For sdk/c/cc, pass either ordinary objects and archives or SDK libraries.
+In library mode the host needs Python 3 to generate tail-call stubs and a
+bounded ELF note. The SDK resolves imported C functions before main.
+Use dlopen, dlsym, dlerror and dlclose for optional features. RTLD_NOW
+and RTLD_LAZY both resolve imports at load time. Add RTLD_NOLOAD to
+acquire a reference only if the library is already loaded.
+Each open keeps the dependency graph live until the matching close.
+Stop all callers before releasing their pointers.
+
+The loader supports native ELF64 ET_DYN libraries with a read-only code
+segment, optional private writable tail, SysV symbol hash and RELA
+relative, absolute, global data and jump slot relocations. It rejects
+cycles and caps the graph at 12 libraries, 8 MiB per file and 8 MiB of
+private data per library. Symbols bind when a library opens. TLS,
+constructors, GNU symbol versions and arbitrary Linux DSOs fall outside
+this profile. LinuxRun keeps its own dynamic linker. Qt retains the
+fixed startup contract above.
+
+For system-wide use, stage the matching library under assets/lib and
+rebuild the image. An unrestricted client can open the basename or its
+absolute /lib path. Use ldd PATH to inspect startup imports or direct
+library dependencies without running code.
+
+For sandboxed deployment, sign the library and executable separately
+with the ypkg example using these two manifest lines in separate files.
+
+```text
+math 1 none 8 100 0 - library
+check 1 none 64 100 0 math@1
+```
+
+A library package named math must supply libmath.so.MAJOR with a positive
+major version. The package version after the name is an independent,
+monotonically increasing release number. Publish math.ypkg and check.ypkg
+in the same signed-package catalog. After ypkg update, ypkg install check
+resolves the dependency. Use ypkg libs check to inspect the set and
+ypkg run check to launch. Each launch transfers immutable snapshots of
+the declared libraries. This requires no package-cache access for the app.
+The loader maps them on demand, with private writable data per process.
+Identical live package snapshots can share frames. Weak cache entries
+retain no payload once unused.
+
+Upgrades preserve SONAME and exported names. A function signature change
+still needs a new ABI and coordinated migration. Removing a required
+library fails. Rollback restores the previous transaction for future
+launches. System Monitor and /proc/PID/status show fixed and dynamic
+library counts. No new daemon is required.
+
+Run xtask/tests/native_dso.py ARCH SEED only on disposable images with
+the corresponding public key in /etc/ypkg.pub. Keep the private seed
+outside all guest shares. Rebuild release images without the fixture. Verify the rebuilt images
+with python3 xtask/tests/release_keys.py /path/to/test-public-key.
+See the [Phase 9.3 and 9.4 measurements](phase9-4-performance.md).
 
 ### Managed Linux CLI packages
 
@@ -219,12 +325,37 @@ to inherit yours). File actions support ordered open, close and dup2.
 Descriptors survive launch unless closed by an action or marked close-on-exec
 with O_CLOEXEC or F_SETFD. Nonstandard fd numbers are restored in C SDK
 children. The startup ABI transfers up to 16 handles including standard
-streams. The spawn API supports default attributes; process groups, job
-control and forwarding terminal resize events to grandchildren are outside
-this subset.
+streams. The spawn API supports default attributes and POSIX_SPAWN_SETPGROUP.
+Interactive sh supports Ctrl-Z, jobs, bg and fg. The desktop and serial
+shells use a separate control channel. Native PTY clients query the current
+size with TIOCGWINSZ. Automatic SIGWINCH delivery remains unsupported.
 
-`waitpid` accepts a direct child's PID or -1 for any direct child, with blocking
-wait or WNOHANG. Use WEXITSTATUS for the exit code. See
+`fork()` returns zero in the child and the child's PID in the parent.
+The native kernel shares private writable pages until a write, preserving
+the calling thread's general registers, FP state, TLS and descriptor numbers.
+Confined callers and processes with multiple live threads cannot fork or
+replace their image. Forking inside an asynchronous handler is unsupported.
+Use `_exit` after a failed exec in a child to avoid flushing the parent's
+copied stdio buffers.
+
+`execve` stages a native image before changing the active address space.
+Successful replacement keeps the process ID, process group and parent wait
+handle. C SDK programs also pass non-CLOEXEC descriptors, direct child wait
+handles, ignored dispositions and the signal mask to the new image. These
+handles share the startup limit above. Caught dispositions reset. `execvp`
+uses PATH and does not interpret unrecognized executables as shell scripts.
+See [fork_exec.c](../sdk/c/tests/fork_exec.c) for a runnable example.
+
+Native children inherit their parent's process group. Use POSIX_SPAWN_SETPGROUP
+with posix_spawnattr_setpgroup to create a group (0) or join a live group
+owned by the same user before the child runs. getppid, getpgrp, getpgid and
+setpgid are available. A parent may change a forked child's group until
+the child executes another image. Spawned children have already crossed exec.
+waitpid accepts a child PID, -1 for any child, 0 for the caller's group or
+a value below -1 for a specific group, with blocking wait or WNOHANG.
+WUNTRACED and WCONTINUED request stop and resume notifications without
+reaping the child. Inspect WIFSTOPPED, WSTOPSIG and WIFCONTINUED before
+reading WEXITSTATUS. Remote signals check each target's permissions. See
 [sdk/c/tests/processes.c](../sdk/c/tests/processes.c) for a pipeline with
 separate output and error streams. Run `python3 sdk/c/tests/smoke.py` for
 the QEMU checks, including a terminal resized while the C program is waiting.
@@ -314,3 +445,214 @@ to see the textured cube, Space to pause or resume, Esc to close.
 The command game3d --bench reports frames submitted over about one second.
 This measures the guest window loop including scheduling and presentation
 backpressure. It is not a GPU throughput measurement.
+
+## Native C ports
+
+Phases 9.5 and 9.6 add a per-architecture static C SDK. Install the host
+Rust llvm-tools-preview component and the same target toolchain used by
+the OS. Clang, Python 3 and pkgconf run on the host. From the repository
+root, build an SDK and configure a CMake project as follows.
+
+```sh
+arch=aarch64  # or x86_64
+sdk/install "$arch"
+sdk="$PWD/target/sdk/$arch"
+"$sdk/bin/yarix-cc" -Os -s hello.c -o hello
+"$sdk/bin/yarix-pkg-config" --modversion yarix
+cmake -S path/to/project -B "target/project-$arch" -G Ninja \
+  --toolchain "$sdk/yarix.cmake" -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build "target/project-$arch"
+```
+
+Move the entire SDK directory together. Keep separate CMake build trees per
+target. The driver links native static ELF files with section garbage collection.
+The installed drivers also support [C++ and shared libraries](#native-c-and-shared-libraries). Configure
+checks compile static archives, so always link and run a client in the guest.
+The wrapper searches the SDK's lib/pkgconfig and any target-only directories
+in YARIX_PKG_CONFIG_PATH. Set YARIX_PKGCONF to select a host pkgconf binary.
+
+The [native CLI ports](../ports/native-cli/README.md) exercise string and
+token parsing, allocation overflow checks, in-place sorting, binary search,
+stream pushback and large integer formatting. The SDK also exposes getline,
+getdelim, pread, pwrite and private file and anonymous mappings. Handle short
+I/O. Private file mappings copy data and do not write through. For shared mappings see the next section. Collation is bytewise.
+This is a POSIX subset. See [measurements](phase9-6-performance.md).
+
+## Shared files and threading
+
+Phases 10.1 and 10.2 extend the native SDK on ARM64 and x86_64.
+Build the [optional SQLite, Lua and posixcheck programs](../ports/native10/README.md)
+to exercise these paths.
+
+- Private anonymous memory commits on first write. The x86_64 sandbox
+  keeps the charged allocation path. File data loads at mapping time.
+- Map a readable regular file with a page-aligned offset. Writable MAP_SHARED
+  requires a writable descriptor. The runtime retains the open file even
+  after close. The same process can map a page-aligned subrange of an
+  existing shared view of that inode, including a read-only descriptor
+  over a writable backing. Each view keeps its own write ceiling. A new
+  writable descriptor cannot upgrade a read-only backing. Other overlaps and
+  partial unmaps of shared file views return ENOTSUP. Private mappings copy.
+- Synchronize writers. MS_SYNC merges local edits with the file and requests
+  file sync. MS_ASYNC currently performs immediate writeback without the
+  durability request. Both refresh unmodified bytes. A subrange can flush
+  the whole view. A writable view stores a byte-for-byte baseline to detect
+  edits. Matching aliases reuse it. Read-only files need no baseline.
+- Fork preserves shared anonymous and file mappings. Independently opened
+  read-write descriptors share matching file ranges through a kernel cache
+  with up to 256 live entries. References expire with the last backing.
+  Different ranges and independent read-only opens need explicit msync
+  in the writer and reader. Concurrent unsynchronized edits can lose
+  changes. SDK read, write, pread, pwrite, fsync and unmap also synchronize.
+  Writes past EOF do not extend the file. Size the file before mapping.
+  Check MS_SYNC errors explicitly before exiting.
+- mprotect supports data protections including PROT_NONE, read-only and
+  read-write. Executable upgrades are rejected. On x86_64 a protection
+  request must fit a single native data mapping.
+- pthread barriers are reusable within one process. Workers inherit the
+  signal mask. The SDK supports signal, raise, pthread_sigmask, sigpending,
+  sigaction and sigprocmask for HUP, INT, USR1, USR2, CONT and TERM.
+  Handlers support sa_mask, SA_NODEFER and SA_RESETHAND. Blocked
+  signals coalesce until unblocked. SIGKILL cannot be caught or blocked.
+  External handlers run via a user trampoline with a kernel-owned return
+  frame. Repeated pending signals can coalesce. Use only async-signal-safe
+  operations in handlers. Delivery during blocked I/O, nested signals and
+  thread selection are limited. Real-time signal queues and interval timers
+  are outside the supported subset. See [async_signal.c](../sdk/c/tests/async_signal.c).
+- clock_nanosleep accepts relative and absolute monotonic or realtime
+  deadlines. Realtime deadlines are converted once to a relative interval.
+
+See the [Phase 10 measurements](phase10-performance.md).
+
+## Native C++ and shared libraries
+
+Phases 10.3 and 10.4 add an optional C++17 driver and a shared-library
+profile for the installed C and C++ drivers. The C-only install remains
+available. No C++ runtime library is added to a default guest image.
+
+Prepare the pinned musl 1.2.5 sources and LLVM source directories from
+ziglang 0.16.0 under target/qt-sources. The existing ports/qt/fetch-sources.sh
+fetches these and other desktop sources. Only musl, ziglang/lib/libcxx,
+ziglang/lib/libcxxabi and ziglang/lib/libunwind are needed to build this SDK.
+Use the native C prerequisites plus clang++, llvm-objcopy and make. The host
+build reuses the desktop port build scripts without building Qt. The generated
+runtime cache lives under target/sdk-runtime. Set YARIX_REBUILD_CXX=1 to
+rebuild after changing the runtime sources or configuration.
+
+```sh
+arch=aarch64 # or x86_64
+sdk/install "$arch" --cxx
+sdk="$PWD/target/sdk/$arch"
+"$sdk/bin/yarix-c++" -Os -s ports/native-cxx/check.cpp -o cxxcheck
+cmake -G Ninja -S path/to/project -B "target/project-$arch" \
+    --toolchain "$sdk/yarix.cmake" -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build "target/project-$arch"
+```
+
+Use the C++ driver for the final link of any program containing C++ objects.
+Normal main, static constructors, destruction, exception unwinding, RTTI,
+strings, containers, algorithms and input file streams are exercised by the
+[guest tests](../ports/native-cxx/README.md). This is a selected libc++
+runtime. Full std::filesystem and the entire hosted C++ library are unverified.
+The C++ runtime uses the musl pthread type layout. Do not exchange native
+C SDK pthread objects directly with C++ translation units.
+
+### Shared library profile
+
+Use CMake add_library with SHARED and an integer SOVERSION, or pass -shared
+and an output basename such as libscore.so.1 to the driver. Link a client
+with the provider's ELF path, or with -L and -l when the unversioned symlink
+exists. The driver prefers static archives within a search directory. It
+generates an import note and function stubs and binds them before C++
+initialization. The loader also exposes dlopen with RTLD_NOW, dlsym,
+dlerror and dlclose through dlfcn.h. Dependency resolution uses trusted
+/lib images or executable handles supplied by the signed package manager.
+
+Use exported C functions for the interface. Keep C++ objects and exception
+handling inside the executable. Providers must be self-contained PIC code
+or depend on other compatible providers. No ELF TLS, global constructors,
+cross-library exceptions or imported data are supported in these DSOs.
+This profile does not load arbitrary Linux libraries. The trusted host image
+builder accepts YARIX_SDK_LIB_DIR/<arch> and checks the ELF machine, library
+format and SONAME. Leave it unset for ordinary releases.
+
+See [benchmark results](phase10-4-performance.md).
+
+## Phases 10.5 and 10.6
+
+The C SDK supports guest-local abstract Unix stream sockets. Set sun_family
+to AF_UNIX and the first sun_path byte to zero. Pass the offset of sun_path
+plus one plus the binary name length to bind or connect. Names may contain
+embedded zeros. Use listen and accept or accept4 for servers and read and
+write for traffic. The channel queue sets the effective backlog. Pathname
+sockets and datagram sockets are unsupported.
+
+select uses the same event-driven waits as poll. FD_SETSIZE is 128 with at
+most 64 wait items per call, including terminal control when needed.
+Timeouts round up to milliseconds. posix_spawnp searches the caller's PATH
+and accepts the same file actions as posix_spawn.
+
+Install with `sdk/install aarch64 --cxx` or substitute `x86_64`.
+The installed toolchain includes a Meson cross file for Meson 1.3 or newer
+and a wrapper for generated Autoconf configure scripts. For example,
+
+```sh
+sdk="$PWD/target/sdk/aarch64"
+meson setup build-guest source --cross-file "$sdk/yarix.ini"
+ninja -C build-guest
+mkdir -p build-autotools
+(cd build-autotools && "$sdk/bin/yarix-configure" ../other-source/configure)
+```
+
+Use YARIX_PKG_CONFIG_PATH for target .pc directories and YARIX_PKGCONF
+for the host pkgconf executable. The wrapper sets the build and host
+triples, compiler and archive tools. Pass custom flags as YARIX_CFLAGS,
+YARIX_CPPFLAGS, YARIX_CXXFLAGS, YARIX_LDFLAGS and YARIX_LIBS.
+Cross builds still need project-specific checks for unavailable APIs.
+See the [Git and nano build](../ports/unix/README.md) and
+[measurements](phase10-6-performance.md).
+
+## Phases 11.1 and 11.2
+
+The installed SDK and C driver select the extended stat layout through
+`__YARIX_STAT_V2`. New entry points preserve the old stat prefix and avoid
+writing extra fields into a prebuilt caller's smaller buffer. Rebuild all
+objects that exchange a stat structure together.
+
+- stat, fstat and lstat report owner, group, link count, allocation in
+  512-byte units, a 4096-byte preferred block size, creation time and
+  nanosecond modification time. YarixFS currently has no separate access
+  or inode-change clock. atime mirrors mtime and ctime uses the later of
+  creation and modification. futimens writes mtime only and requires a
+  writable descriptor. It accepts UTIME_NOW and UTIME_OMIT.
+- open with O_CREAT and mkdir apply the requested low nine bits and
+  process umask during creation. chmod, fchmod and chown use filesystem
+  permission checks. Pass -1 to chown to preserve an owner or group.
+  access checks the primary group. Supplementary-group checks still
+  depend on the actual filesystem operation.
+- link, symlink, readlink and lstat use the volume-local storage interface
+  on /data. File symlinks may dangle. Directory symlinks, paths escaping
+  the volume, reserved paths and tab-delimited source names are unsupported.
+  Restricted processes may be denied the storage interface. readlink
+  returns the copied byte count without adding a terminator.
+- flock supports shared and exclusive whole-file locks on data files.
+  Duplicates share the open file description. The last close releases
+  ownership. Request LOCK_NB for EAGAIN on contention. A contended
+  blocking request returns ENOTSUP. Byte-range locks are not implemented.
+- rewinddir resets the kernel position and discards buffered directory
+  entries. mkstemps preserves the specified suffix.
+- The optional runtime built by `sdk/install aarch64 --cxx` includes musl
+  Unicode classification, case conversion, UTF-8 conversion and display
+  widths. Substitute x86_64 for Intel/AMD. Native C ports can use
+  `-idirafter "$sdk/cxx/musl-headers/include"` and link
+  `-lc -lqt_c -lpthread`. These are static archives. Only referenced
+  objects are linked. C.UTF-8 provides bytewise collation.
+
+See [native applications and test commands](../ports/unix/README.md)
+and [measurements](phase11-2-performance.md).
+
+## Bundled Git and Midnight Commander tools
+
+The [workbench guide](../ports/workbench/README.md) covers both architectures,
+local Git workflows, terminal controls and transport limits. This uses the
+LinuxRun ABI separately from the static SDK.

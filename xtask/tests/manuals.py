@@ -6,6 +6,8 @@ from x86_snapshots import command
 
 def run(arch, bios):
     with guest_session(arch, bios=bios, memory=768) as (guest, _, _):
+        command(guest, "man ldd", b"ldd PATH")
+        command(guest, "man ypkg", b"ypkg libs NAME")
         command(guest, "man storage", b"storage clone /data/SOURCE /data/NEW")
         command(guest, "man 1 /bin/snapshot", b"snapshot rollback NAME --confirm")
         command(guest, "man -k SNAPSHOT", b"snapshot(1)")

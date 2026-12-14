@@ -31,12 +31,15 @@ unsafe extern "C" fn yarix_pthread_create(
         builder = builder.stack_size(stack);
     }
     // A worker may detach itself immediately upon entry.
+    let mask = super::signals::mask();
     let mut workers = WORKERS.lock();
     match builder.spawn(move || {
         let local = super::__yarix_errno() as usize;
         IDENTITIES.lock().insert(local, id);
+        super::signals::inherit(mask);
         let value = entry(argument as *mut c_void) as usize;
         destroy_thread_values(id);
+        super::signals::cleanup();
         IDENTITIES.lock().remove(&local);
         value
     }) {

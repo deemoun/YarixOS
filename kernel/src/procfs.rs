@@ -101,7 +101,9 @@ impl Tree {
         }
         tree
     }
-    pub fn process(&mut self, p: &ProcInfo, me: bool, policy: &crate::sandbox::Policy) {
+    pub fn process(&mut self, p: &ProcInfo, me: bool, policy: &crate::sandbox::Policy, libraries: (bool,usize)) {
+        let (provider, count) = libraries;
+        let fixed = if provider { "1 fixed + " } else { "" };
         let (flags, charged, denied) = policy.usage();
         let scope = policy.scope();
         let percent = policy.percent();
@@ -114,7 +116,7 @@ impl Tree {
             d.file(
                 "status",
                 format!(
-                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\nSandbox:\t{flags:#x}\nSandboxBytes:\t{charged}\nSandboxDenied:\t{denied}\nSandboxScope:\t{scope}\nSandboxCPU:\t{percent}\n",
+                    "Name:\t{name}\nPid:\t{}\nPPid:\t{}\nState:\t{}\nThreads:\t{}\nVmRSS:\t{} kB\nCPU_ns:\t{}\nSandbox:\t{flags:#x}\nSandboxBytes:\t{charged}\nSandboxDenied:\t{denied}\nSandboxScope:\t{scope}\nSandboxCPU:\t{percent}\nLibraries:\t{fixed}{count} dynamic\n",
                     p.pid,
                     p.parent,
                     p.state,
@@ -193,7 +195,7 @@ impl super::FileSystem for Mount {
         if !self.0 {
             let me = crate::proc::current_thread().map(|t| t.process.pid());
             for p in crate::proc::all_processes() {
-                tree.process(&p.info(), me == Some(p.pid()), &p.sandbox)
+                tree.process(&p.info(), me == Some(p.pid()), &p.sandbox, p.vm.libraries())
             }
         }
         Arc::new(tree)

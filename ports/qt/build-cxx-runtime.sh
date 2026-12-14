@@ -5,10 +5,12 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$root"
 arch=${YARIX_ARCH:-aarch64}
-out="$root/target/qt-sdk/$arch"
+out=${YARIX_RUNTIME_DIR:-"$root/target/qt-sdk/$arch"}
 src="$root/target/qt-sources/ziglang/lib"
 build="$out/llvm-runtime"
-mkdir -p "$build"
+# libc++ and its consumers must agree on the musl pthread and calendar ABI.
+mkdir -p "$build/headers"
+cp "$out/musl-headers/include/pthread.h" "$out/musl-headers/include/time.h" "$build/headers/"
 case $arch in
     aarch64) cpu_flags=;;
     x86_64) cpu_flags="-mcmodel=large -mno-red-zone";;
@@ -20,7 +22,7 @@ compile() {
     clang++ --target="$arch-none-elf" $cpu_flags $cxx_flags -std=c++20 -fexceptions -nostdinc++ \
         -D__YARIXOS__ -D_POSIX_C_SOURCE=200809L -DLIBCXX_BUILDING_LIBCXXABI -D_LIBCPP_BUILDING_LIBRARY \
         -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -include "$site_header" \
-        -I ports/qt/runtime-include -I "$src/libcxx/src" -isystem "$src/libcxx/include" \
+        -I "$build/headers" -I ports/qt/runtime-include -I "$src/libcxx/src" -isystem "$src/libcxx/include" \
         -I "$src/libcxxabi/include" -I "$src/libunwind/include" -isystem sdk/c/include \
         -idirafter "$out/musl-headers/include" "$@"
 }
@@ -59,7 +61,7 @@ done
 for unit in libunwind.cpp UnwindLevel1.c UnwindLevel1-gcc-ext.c UnwindRegistersSave.S UnwindRegistersRestore.S; do
     clang --target="$arch-none-elf" $cpu_flags $cxx_flags -D__YARIXOS__ -DNDEBUG \
         -D_LIBUNWIND_IS_NATIVE_ONLY -D_LIBUNWIND_IS_BAREMETAL -D_POSIX_C_SOURCE=200809L \
-        -I "$src/libunwind/include" -isystem sdk/c/include -idirafter "$out/musl-headers/include" \
+        -I "$src/libunwind/include" -I "$build/headers" -isystem sdk/c/include -idirafter "$out/musl-headers/include" \
         -c "$src/libunwind/src/$unit" -o "$build/${unit%.*}.o"
 done
 (cd "$build" && "$out/llvm-ar" rcs "$out/libqt_unwind.a" libunwind.o UnwindLevel1.o \
@@ -67,5 +69,5 @@ done
 clang --target="$arch-none-elf" $cpu_flags -D__YARIXOS__ -ffreestanding -fno-stack-protector \
     -Isdk/c/include -c ports/qt/startup.c -o "$out/qt-startup.o"
 clang --target="$arch-none-elf" $cpu_flags -D__YARIXOS__ -ffreestanding -fno-stack-protector \
-    -Isdk/c/include -idirafter "$out/musl-headers/include" -c ports/qt/thread-local.c -o "$build/thread-local.o"
+    -I "$build/headers" -Isdk/c/include -idirafter "$out/musl-headers/include" -c ports/qt/thread-local.c -o "$build/thread-local.o"
 "$out/llvm-ar" rcs "$out/libqt_cxx.a" "$build/thread-local.o"

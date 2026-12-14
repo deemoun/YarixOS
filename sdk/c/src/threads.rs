@@ -70,3 +70,9 @@ extern "C" fn yarix_timed_wait_word(address: *const u32, expected: u32, clock: i
         Err(e) => super::errno(e),
     }
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn sched_yield() -> i32 {
+    thread::yield_now();
+    0
+}

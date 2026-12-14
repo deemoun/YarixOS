@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>git</title>
+<h1>git — Manage local and HTTPS Git repositories</h1>
+<h2>Syntax</h2><pre>git [OPTIONS] COMMAND [ARG ...]</pre>
+<p>Git 2.39.5 runs through LinuxRun with your account permissions. Use a writable directory under /data. File and HTTPS transports are enabled. SSH and plain HTTP are unavailable.</p>
+<h2>Try it</h2><pre>git --version
+cd /data
+git clone https://git.example.org/team/project.git
+cd project
+git pull --ff-only
+git push</pre>
+<p>Replace the example URL with your repository. Push requires write access on the server. Check ifconfig for an IPv4 address and DNS server. Git verifies HTTPS certificates using the bundled CA roots. For a private server, specify the trusted CA file for the command.</p>
+<pre>git -c http.sslCAInfo=/data/team-ca.pem ls-remote https://git.example.org/team/project.git</pre>
+<p>Use ypkg install git to restore the command after removal.</p>

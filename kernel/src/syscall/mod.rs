@@ -57,6 +57,20 @@ pub fn dispatch(tf: &mut TrapFrame) {
     let decision = process.sandbox.check(number,a[0]);
     drop(process);
     let r = match decision {
+        Ok(None) if number == sys::FS_IDENTITY && a[0] == yarixos_abi::identity::SIGNAL_RETURN => {
+            let thread = crate::proc::current_thread().unwrap();
+            if let Some(saved) = thread.interrupted.lock().take() {
+                *tf = saved.0;
+                // SAFETY: only the kernel can populate this thread's interrupt record.
+                unsafe { crate::arch::fpu::restore(&saved.1); }
+                return;
+            }
+            Err(Error::INVALID)
+        }
+        Ok(None) if number == sys::FS_IDENTITY && a[0] == yarixos_abi::identity::FORK =>
+            crate::proc::current().native_fork(*tf),
+        Ok(None) if number == sys::PROCESS_SPAWN && a[1] == u64::MAX =>
+            handlers::process_spawn(a[0], a[1], Some(tf)),
         Ok(None) => handlers::call(number, &a),
         Ok(Some(value)) => Ok(value),
         Err(code) => Err(Error(code)),
@@ -97,6 +111,8 @@ pub fn name(nr: u64) -> &'static str {
         sys::CHANNEL_READ => "channel_read",
         sys::SERVICE_REGISTER => "service_register",
         sys::SERVICE_CONNECT => "service_connect",
+        sys::LOCAL_BIND => "local_bind",
+        sys::LOCAL_LISTEN => "local_listen",
         sys::LOCAL_CONNECT => "local_connect",
         sys::FUTEX_WAIT => "futex_wait",
         sys::FUTEX_WAKE => "futex_wake",
@@ -138,6 +154,8 @@ pub fn name(nr: u64) -> &'static str {
         sys::FS_STAT => "fs_stat",
         sys::FS_STATFS => "fs_statfs",
         sys::FS_SYNC => "fs_sync",
+        sys::FILE_CHMOD => "file_chmod",
+        sys::FILE_LOCK => "file_lock",
         sys::FILE_STAT => "file_stat",
         sys::FILE_TRUNCATE => "file_truncate",
         sys::FILE_SYNC => "file_sync",

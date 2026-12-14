@@ -8,18 +8,21 @@ mod window;
 mod children;
 mod dynamic;
 mod clocks;
-#[cfg(feature = "window")]
 mod mapping;
+mod signals;
 mod threads;
 mod posix_threads;
 #[cfg(feature = "dosbox")]
 #[path = "../../../ports/dosbox-pure/window.rs"]
 mod dos_window;
-#[cfg(all(feature = "dosbox", target_arch = "x86_64"))]
+#[cfg(any(feature="port-math", all(feature = "dosbox", target_arch = "x86_64")))]
 mod dos_math;
+mod entropy;
 mod allocation;
 mod paths;
+mod metadata;
 mod terminal;
+mod sockets;
 use alloc::{ffi::CString, sync::Arc, vec::Vec};
 use core::ffi::c_char;
 use yarixos_abi::{fs, limits, obj};
@@ -27,6 +30,8 @@ use yarixos_rt::{Error, env, handle::Handle, io::Stream, process, sync::Mutex, s
 
 const MAX_FDS: usize = 128;
 struct Description {
+    pty: Option<alloc::boxed::Box<terminal::Pty>>,
+    local: core::sync::atomic::AtomicU8,
     status: core::sync::atomic::AtomicI32,
     stream: Mutex<Stream>,
     raw: u32,
@@ -54,6 +59,7 @@ type Result<T> = core::result::Result<T, i32>;
 fn errno(e: Error) -> i32 {
     match e {
         Error::NOT_FOUND => 2,
+        Error::CANCELED => 4,
         Error::TOO_BIG => 7,
         Error::BAD_ELF => 8,
         Error::BAD_HANDLE => 9,
@@ -63,10 +69,12 @@ fn errno(e: Error) -> i32 {
         Error::FAULT => 14,
         Error::BUSY => 16,
         Error::ALREADY_EXISTS => 17,
+        Error::ADDR_IN_USE => 98,
         Error::CROSS_DEVICE => 18,
         Error::NOT_EMPTY => 39,
         Error::NOT_DIR => 20,
         Error::IS_DIR => 21,
+        Error::UNSUPPORTED => 95,
         Error::INVALID => 22,
         Error::LIMIT => 24,
         Error::NO_SPACE => 28,
@@ -105,6 +113,8 @@ fn finish(r: Result<i64>) -> i64 {
 fn description(h: Handle, readable: bool, writable: bool) -> Result<Fd> {
     let kind = h.info().map_err(errno)?.obj_type;
     Ok(Arc::new(Description {
+        pty: None,
+        local: core::sync::atomic::AtomicU8::new(0),
         status: core::sync::atomic::AtomicI32::new(match (readable, writable) { (true,true) => 2, (false,true) => 1, _ => 0 }),
         raw: h.raw(),
         stream: Mutex::new(Stream::new(h).map_err(errno)?),
@@ -121,6 +131,7 @@ unsafe extern "C" {
 fn __vibe_main() -> i32 {
     let mut table = TABLE.lock();
     for i in 0..2 {
+        if process::startup_handle_type(i) == Some(obj::VMO) { continue; }
         if let Some(h) = process::take_startup_handle(i) {
             table[i] = description(h, i == 0, i == 1).ok().map(Slot::new);
         }
@@ -141,6 +152,7 @@ fn __vibe_main() -> i32 {
     // SAFETY: writable argument strings and the null-terminated vector live through main.
     unsafe {
         let code = main(args.len() as i32, argv.as_mut_ptr());
+        mapping::flush_all();
         fflush(core::ptr::null_mut());
         code
     }
@@ -157,7 +169,10 @@ fn vacant(table: &[Option<Slot>]) -> Result<usize> {
     table.iter().position(Option::is_none).ok_or(24)
 }
 fn open_file(path: &str, flags: i32) -> Result<Slot> {
-    if flags & !(3 | 64 | 128 | 512 | 1024 | 2048 | 0x10000 | 0x80000) != 0 || flags & 3 == 3 {
+    open_mode(path, flags, 0o666)
+}
+fn open_mode(path: &str, flags: i32, mode: u32) -> Result<Slot> {
+    if flags & !(3 | 64 | 128 | 512 | 1024 | 2048 | 0x10000 | 0x80000 | 0x10000000) != 0 || flags & 3 == 3 {
         return Err(22);
     }
     let read = flags & 3 != 1;
@@ -171,6 +186,7 @@ fn open_file(path: &str, flags: i32) -> Result<Slot> {
     }
     for (bit, flag) in [
         (64, fs::CREATE),
+        (0x10000000, fs::PRIVATE_CREATE),
         (128, fs::EXCL),
         (512, fs::TRUNC),
         (1024, fs::APPEND),
@@ -180,7 +196,7 @@ fn open_file(path: &str, flags: i32) -> Result<Slot> {
             native |= flag;
         }
     }
-    let raw = sys::fs_open(&env::absolute(path), native).map_err(errno)?;
+    let raw = yarixos_rt::fs::raw::open_mode(path, native, mode).map_err(errno)?;
     // SAFETY: FS_OPEN transferred this fresh handle to the caller.
     let file = description(unsafe { Handle::from_raw(raw) }, read, write)?;
     file.status.store(flags & (3 | 1024 | 2048), core::sync::atomic::Ordering::Relaxed);
@@ -205,12 +221,16 @@ extern "C" fn yarix_local_connect(name: *const u8, len: usize) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn yarix_open(path: *const c_char, flags: i32) -> i32 {
+    yarix_open_mode(path, flags, 0o666)
+}
+#[unsafe(no_mangle)]
+extern "C" fn yarix_open_mode(path: *const c_char, flags: i32, mode: u32) -> i32 {
     finish((|| {
         // SAFETY: the C caller supplies a NUL-terminated pathname.
         let path = unsafe { paths::path(path)? };
         let mut table = TABLE.lock();
         let slot = vacant(&*table)?;
-        table[slot] = Some(open_file(path, flags)?);
+        table[slot] = Some(open_mode(path, flags, mode)?);
         Ok(slot as i64)
     })()) as i32
 }
@@ -267,6 +287,7 @@ extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize {
         // may be copied back; do not materialize it as an initialized Rust slice.
         let mut scratch = [0u8; 4096];
         let max = count.min(scratch.len());
+        mapping::sync_file(&d)?;
         let n = terminal::read(&d, &mut scratch[..max])?;
         // SAFETY: the C caller supplies count writable bytes independent of scratch.
         unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), buf, n) };
@@ -291,6 +312,7 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
         }
         // SAFETY: the C caller supplies a readable region of count bytes.
         let input = unsafe { core::slice::from_raw_parts(buf, count) };
+        if let Some(result) = terminal::master_write(&d, input)? { return Ok(result as i64); }
         let mut stream = d.stream.lock();
         if d.kind == obj::CHANNEL {
             let n = count.min(limits::MSG_BYTES_MAX);
@@ -301,9 +323,10 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
             }
             Ok(n as i64)
         } else {
-            sys::file_write(stream.handle().raw(), input)
-                .map(|n| n as i64)
-                .map_err(errno)
+            mapping::sync_file(&d)?;
+            let n=sys::file_write(stream.handle().raw(), input).map_err(errno)?;
+            mapping::sync_file(&d)?;
+            Ok(n as i64)
         }
     })()) as isize
 }
@@ -326,7 +349,7 @@ extern "C" fn lseek(fd: i32, off: i64, whence: i32) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn yarix_exit(code:i32)->! { process::exit(code as i64) }
+extern "C" fn yarix_exit(code:i32)->! { mapping::flush_all(); process::exit(code as i64) }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yarix_debug_write(bytes: *const u8, len: usize) {

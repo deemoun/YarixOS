@@ -100,7 +100,7 @@ options:
   --webui [PORT]        run: headless browser desktop; print a local URL (default: free port)
   --webui-bind IP       run: HTTP listener for --webui (default 127.0.0.1)
   --smp N               number of CPUs (default 1)
-  --mem MB              RAM size in MiB (default 512)
+  --mem MB              RAM size in MiB (default 512, 768 for test)
   --gic 2|3             GIC version (default 3; HVF supports only 3)
   --append ARGS         extra kernel command line
   --kbd us|ru|fr           desktop keyboard layout (kernel cmdline `kbd=`)
@@ -1019,13 +1019,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         });
     }
-    let opts = match parse(&args[1..]) {
+    let mut opts = match parse(&args[1..]) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("xtask: {e}\n\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
+    // The 150-arena allocator benchmark needs 300 MiB beyond the system image.
+    if cmd == "test" && !args[1..].iter().any(|arg| arg == "--mem") {
+        opts.mem_mb = 768;
+    }
     let r = match cmd.as_str() {
         "build" => build(&opts).map(|_| ExitCode::SUCCESS),
         "run" => run(&opts),

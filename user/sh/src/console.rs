@@ -23,7 +23,7 @@ use yarixos_rt::tty::{Control, WinSize};
 /// The size assumed for the serial line (it cannot tell).
 const SIZE: WinSize = WinSize {
     cols: 80,
-    rows: 24,
+    rows: 28, // Match the GUI and x86 console for full-screen terminal programs.
     width_px: 0,
     height_px: 0,
 };
@@ -120,10 +120,16 @@ pub fn relay(
 /// back: bytes the shell's queue took stay ahead of it, the backlog still waiting for room
 /// is dropped (a tty's INTR, as the GUI terminal and sshd do).
 fn forward(s: &mut Session, mut bytes: &[u8]) {
-    while let Some(i) = bytes.iter().position(|&b| b == 0x03) {
+    while let Some(i) = bytes.iter().position(|&b| b == 0x03 || b == 26) {
         s.send(&bytes[..i]);
         s.discard_pending_input();
-        let _ = s.interrupt();
+        if bytes[i] == 26 {
+            if let Some(ctl) = s.control() {
+                let _ = ctl.suspend();
+            }
+        } else {
+            let _ = s.interrupt();
+        }
         bytes = &bytes[i + 1..];
     }
     s.send(bytes);

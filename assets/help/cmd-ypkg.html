@@ -3,6 +3,7 @@
 <h2>Syntax</h2><pre>ypkg search [TEXT]
 ypkg list
 ypkg info NAME
+ypkg libs NAME
 ypkg install NAME|PATH|HTTPS_URL
 ypkg update [DIRECTORY|HTTPS_BASE]
 ypkg upgrade [NAME]
@@ -21,3 +22,10 @@ ypkg unlock</pre>
 <h2>Try it</h2><pre>ypkg install counter
 ypkg info counter
 ypkg run counter</pre>
+<h2>Shared libraries</h2>
+<p>Use ypkg libs NAME to list the verified native library set. A signed library uses the final manifest field library and requests no permissions. Install a client from a repository to resolve its versioned dependencies. Only declared dependencies are handed to the app as read-only executable objects. Use the library package name with upgrade or remove. Removal of a required library and upgrades dropping exports or changing SONAME are rejected. Rollback restores the previous package graph. Running processes retain their original objects until exit. See also ldd.</p>
+<h2>Bundled terminal commands</h2>
+<p>Git, Directory Navigator and Midnight Commander are enabled by default. Use git, dn or mc directly in Terminal. These system tools run in the current directory with your account permissions. Removing one disables its launcher for this account. The immutable system image retains its files.</p>
+<pre>ypkg info git
+ypkg remove mc
+ypkg install mc</pre>

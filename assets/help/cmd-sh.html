@@ -2,5 +2,16 @@
 <h1>sh — Run shell commands</h1>
 <h2>Syntax</h2><pre>sh [-c COMMANDS [NAME [ARG...]] | SCRIPT [ARG...]]</pre>
 <p>Run shell commands. Without arguments start an interactive shell. After -c the first extra word becomes $0, then $1, $2 and so on. Quote the command string so the inner shell expands it.</p>
+<h2>Startup files and command search</h2>
+<p>Interactive sh reads /etc/profile, then $HOME/.profile and $HOME/.shrc.
+User files must belong to you and must not be writable by group or others.
+Scripts and sh -c skip these files. Put the following in ~/.profile to search
+your programs before system commands.</p>
+<pre>export PATH="$HOME/bin:$PATH"</pre>
+<p>Run <code>. ~/.profile</code> to reload settings. Use <code>command -v name</code> to check which program will run.</p>
+<p>The Linux Shell has a separate search path. For example, set
+<code>export LINUX_PATH="/linux/bin:$HOME/linux-tools"</code> before running
+<code>linuxrun /linux/bin/sh</code>. Installed application command directories
+are appended automatically.</p>
 <h2>Try it</h2><pre>sh -c &#x27;printf &quot;%s=%s\n&quot; &quot;$0&quot; &quot;$1&quot;&#x27; mode demo</pre>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

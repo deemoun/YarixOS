@@ -50,26 +50,6 @@ void selected_item(struct terminal *t, void *item, void *session) { (void)t; (vo
 /* The parent navigates by link number and does not need Links' per-line hit-test index. */
 void sort_links(struct f_data *f) { (void)f; }
 
-int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
-char *strchr(const char *s, int c) {
-    do { if (*s == (char)c) return (char *)s; } while (*s++);
-    return NULL;
-}
-char *strrchr(const char *s, int c) {
-    const char *last = NULL;
-    do { if (*s == (char)c) last = s; } while (*s++);
-    return (char *)last;
-}
-char *strcat(char *dst, const char *src) { strcpy(dst + strlen(dst), src); return dst; }
-char *strstr(const char *s, const char *needle) {
-    size_t n = strlen(needle);
-    if (!n) return (char *)s;
-    while (*s) { if (!strncmp(s, needle, n)) return (char *)s; s++; }
-    return NULL;
-}
-size_t strcspn(const char *s, const char *reject) {
-    size_t i = 0; while (s[i] && !strchr(reject, s[i])) i++; return i;
-}
 void *memrchr(const void *p, int c, size_t n) {
     const unsigned char *s = p;
     while (n) { if (s[--n] == (unsigned char)c) return (void *)&s[n]; } return NULL;

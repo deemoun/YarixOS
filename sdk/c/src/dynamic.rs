@@ -1,24 +1,31 @@
-//! Optional native ELF library ABI. One immutable, position-independent RX load
-//! segment. No imports, writable segments, constructors, TLS or relocations.
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+//! Native small DSO loader. Only the immutable image and explicit startup
+//! capabilities are searched. No path environment or global symbol injection.
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::ffi::{c_char, c_void};
-use yarixos_rt::{
-    fs,
-    sync::Mutex,
-    vmo::{EXEC, Mapping, READ},
+use yarixos_abi::{
+    dso::{self, Image},
+    obj, rights,
 };
-
+use yarixos_rt::{
+    env, fs, process,
+    sync::Mutex,
+    vmo::{EXEC, Mapping, READ, Vmo, WRITE},
+};
+const MACHINE: u8 = if cfg!(target_arch = "aarch64") {
+    183
+} else {
+    62
+};
 struct Library {
-    path: String,
+    name: String,
     map: Mapping,
+    _private: Option<Mapping>,
     refs: usize,
-    symbols: usize,
-    count: usize,
-    strings: usize,
-    size: usize,
-    end: usize,
+    symbols: BTreeMap<String, usize>,
+    deps: Vec<usize>,
 }
 static LIBS: Mutex<Vec<Library>> = Mutex::new(Vec::new());
+static PACKAGES: Mutex<Vec<(String, Vmo, usize)>> = Mutex::new(Vec::new());
 static ERRORS: Mutex<BTreeMap<usize, &'static core::ffi::CStr>> = Mutex::new(BTreeMap::new());
 
 fn failed(msg: &'static core::ffi::CStr) -> *mut c_void {
@@ -26,150 +33,188 @@ fn failed(msg: &'static core::ffi::CStr) -> *mut c_void {
     core::ptr::null_mut()
 }
 
-fn word<const N: usize>(buf: &[u8], at: usize) -> Option<[u8; N]> {
-    buf.get(at..)?.get(..N)?.try_into().ok()
-}
-fn number(buf: &[u8], at: usize) -> Option<usize> {
-    Some(usize::from_le_bytes(word(buf, at)?))
-}
-
-impl Library {
-    fn open(path: &str) -> Option<Self> {
-        let leaf = path.strip_prefix("/lib/")?;
-        if leaf.contains('/') || !leaf.ends_with(".so") {
-            return None;
+fn lookup(libs: &[Library], addr: usize, name: &str) -> Option<usize> {
+    let mut queue = alloc::vec![addr];
+    let mut i = 0;
+    while i < queue.len() {
+        let lib = libs.iter().find(|l| l.map.addr() == queue[i])?;
+        if let Some(v) = lib.symbols.get(name) {
+            return Some(*v);
         }
-        let file = fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len() as usize;
-        if !(176..=16 * 1024 * 1024).contains(&len) {
-            return None;
-        }
-        let map = file.vmo().ok()?.map(0, len, READ | EXEC).ok()?;
-        // SAFETY: the system image mapping is immutable, readable and owned by map.
-        let data = unsafe { map.as_slice() }.get(..len)?;
-        let machine = if cfg!(target_arch = "aarch64") {
-            183
-        } else {
-            62
-        };
-        if &data[..7] != b"\x7fELF\x02\x01\x01"
-            || data[16..20] != [3, 0, machine, 0]
-            || number(data, 32)? != 64
-            || data[54..58] != [56, 0, 2, 0]
-            || number(data, 64)? != (5usize << 32) | 1
-            || number(data, 72)? != 0
-            || number(data, 80)? != 0
-            || number(data, 120)? != (4usize << 32) | 2
-        {
-            return None;
-        }
-        let end = number(data, 96)?;
-        if end != number(data, 104)? {
-            return None;
-        }
-        let image = data.get(..end)?;
-        let dynamic = image.get(number(data, 128)?..)?.get(..number(data, 152)?)?;
-        let mut tags = [0; 12];
-        let mut terminated = false;
-        for tag in dynamic.chunks_exact(16) {
-            match number(tag, 0)? {
-                0 => {
-                    terminated = true;
-                    break;
-                }
-                key @ (4 | 5 | 6 | 10 | 11) => tags[key] = number(tag, 8)?,
-                30 if number(tag, 8)? == 2 => (),
-                _ => return None,
+        for &d in &lib.deps {
+            if !queue.contains(&d) {
+                queue.push(d)
             }
         }
-        if !terminated || tags[11] != 24 {
-            return None;
-        }
-        let count = u32::from_le_bytes(word(image.get(tags[4]..)?, 4)?) as usize;
-        image.get(tags[6]..)?.get(..count.checked_mul(24)?)?;
-        image.get(tags[5]..)?.get(..tags[10])?;
-        Some(Self {
-            path: path.into(),
-            map,
-            refs: 1,
-            symbols: tags[6],
-            count,
-            strings: tags[5],
-            size: tags[10],
-            end,
-        })
+        i += 1;
     }
+    None
+}
+fn close(libs: &mut Vec<Library>, addr: usize, explicit: bool) -> Option<()> {
+    let i = libs.iter().position(|l| l.map.addr() == addr)?;
+    if explicit
+        && libs[i].refs
+            <= libs
+                .iter()
+                .map(|l| l.deps.iter().filter(|&&d| d == addr).count())
+                .sum()
+    {
+        return None;
+    }
+    libs[i].refs -= 1;
+    if libs[i].refs == 0 {
+        for d in libs.swap_remove(i).deps {
+            close(libs, d, false)?;
+        }
+    }
+    Some(())
+}
 
-    fn lookup(&self, name: &str) -> Option<usize> {
-        // SAFETY: open validated both tables within this live, immutable mapping.
-        let image = unsafe { self.map.as_slice() };
-        let names = &image[self.strings..self.strings + self.size];
-        for sym in image[self.symbols..][..self.count * 24].chunks_exact(24) {
-            if !matches!(sym[4], 0x12 | 0x22) || sym[6..8] == [0, 0] {
-                continue;
-            }
-            let offset = u32::from_le_bytes(word(sym, 0)?) as usize;
-            let text = names.get(offset..)?;
-            if text
-                .strip_prefix(name.as_bytes())
-                .is_some_and(|s| s.first() == Some(&0))
-            {
-                let start = number(sym, 8)?;
-                if start >= 176
-                    && start < self.end
-                    && start.checked_add(number(sym, 16)?)? <= self.end
+fn load(libs: &mut Vec<Library>, name: &str, stack: &mut Vec<String>) -> Option<usize> {
+    if let Some(l) = libs.iter_mut().find(|l| l.name == name) {
+        l.refs = l.refs.checked_add(1)?;
+        return Some(l.map.addr());
+    }
+    if stack.len() + libs.len() >= 12 || stack.iter().any(|n| n == name) || !dso::valid(name) {
+        return None;
+    }
+    stack.push(name.into());
+    let mut deps = Vec::new();
+    let result = (|| {
+        let disk;
+        let packages_guard;
+        let (code, len) = {
+            let mut packages = PACKAGES.lock();
+            for i in 0..process::startup_handle_count() {
+                if process::startup_handle_type(i) != Some(obj::VMO)
+                    || process::startup_handle_rights(i)? & rights::EXECUTE == 0
                 {
-                    return Some(self.map.addr() + start);
+                    continue;
                 }
+                let Some(len) = env::declared(&format!("lib{i}")) else {
+                    continue;
+                };
+                let file = Vmo::from_handle(process::take_startup_handle(i)?);
+                if len > yarixos_abi::vm::LIBRARY_MAX {
+                    return None;
+                }
+                let m = file.map(0, len, READ).ok()?;
+                // SAFETY: executable VMOs are immutable snapshots, held by file.
+                let view = Image::parse(unsafe { m.as_slice() }.get(..len)?, MACHINE)?;
+                packages.push((view.soname?.into(), file, len));
+            }
+            packages_guard = packages;
+            if let Some((_, v, len)) = packages_guard.iter().find(|(n, _, _)| n == name) {
+                (v, *len)
+            } else {
+                let f = fs::File::open(&format!("/lib/{name}")).ok()?;
+                let len = f.metadata().ok()?.len() as usize;
+                if len > yarixos_abi::vm::LIBRARY_MAX {
+                    return None;
+                }
+                disk = f.vmo().ok()?;
+                (&disk, len)
+            }
+        };
+        let source = code.map(0, len, READ).ok()?;
+        // SAFETY: loader sources have no writable aliases and outlive this view.
+        let image = Image::parse(unsafe { source.as_slice() }.get(..len)?, MACHINE)?;
+        if image.soname.is_some_and(|n| n != name) {
+            return None;
+        }
+        // Map a private tail directly after the code. Use a separate mapping
+        // for the initialized bytes so they are never simultaneously W and X.
+        let v = if image.mem > 0 {
+            Some(Vmo::create(image.mem).ok()?)
+        } else {
+            None
+        };
+        let (map, private) = (0..12).find_map(|i| {
+            let base = yarixos_abi::vm::DSO_START + i * yarixos_abi::vm::DSO_STEP;
+            let rx = code.map_fixed(base, 0, image.rx, READ | EXEC).ok()?;
+            let rw = match &v {
+                Some(v) => Some(
+                    v.map_fixed(base + image.rw, 0, image.mem, READ | WRITE)
+                        .ok()?,
+                ),
+                None => None,
+            };
+            Some((rx, rw))
+        })?;
+        drop(packages_guard);
+        let base = map.addr();
+        let symbols: BTreeMap<String, usize> =
+            image.exports().map(|(n, v)| (n.into(), base + v)).collect();
+        for dep in image.needed() {
+            deps.push(load(libs, dep, stack)?)
+        }
+        if let Some(rw) = private.as_ref() {
+            // SAFETY: private writable mapping, not published until relocation finishes.
+            let buf = unsafe { rw.as_mut_slice() };
+            buf[..image.init.len()].copy_from_slice(image.init);
+            for item in image.relocations() {
+                let r = item?;
+                let target = match r.name {
+                    Some(sym) => symbols
+                        .get(sym)
+                        .copied()
+                        .or_else(|| deps.iter().find_map(|&d| lookup(libs, d, sym)))?,
+                    None => base,
+                };
+                buf.get_mut(r.offset..)?
+                    .get_mut(..8)?
+                    .copy_from_slice(&target.wrapping_add(r.add).to_le_bytes());
             }
         }
-        None
+        libs.push(Library {
+            name: name.into(),
+            map,
+            _private: private,
+            refs: 1,
+            symbols,
+            deps: core::mem::take(&mut deps),
+        });
+        Some(base)
+    })();
+    stack.pop();
+    for d in deps {
+        close(libs, d, false)?;
     }
+    result
 }
-
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_dlopen(path: *const c_char, flags: i32) -> *mut c_void {
-    // SAFETY: dlopen requires a NUL-terminated name valid throughout this call.
+    // SAFETY: C callers supply a terminated path valid for this call.
     let Ok(path) = (unsafe { super::paths::path(path) }) else {
         return failed(c"invalid library name");
     };
-    if flags != 2 {
-        return failed(c"expected RTLD_NOW");
+    // RTLD_LAZY permits eager resolution. Never defer a capability check.
+    if !matches!(flags & !4, 1 | 2) {
+        return failed(c"invalid dlopen flags");
     }
+    let name = path.strip_prefix("/lib/").unwrap_or(path);
     let mut libs = LIBS.lock();
-    if let Some(lib) = libs.iter_mut().find(|lib| lib.path == path) {
-        lib.refs += 1;
-        return lib.map.addr() as _;
+    if flags & 4 != 0 && !libs.iter().any(|lib| lib.name == name) {
+        return failed(c"library is not loaded");
     }
-    let Some(lib) = Library::open(path) else {
-        return failed(c"missing or incompatible native library");
-    };
-    let addr = lib.map.addr();
-    libs.push(lib);
-    addr as _
+    load(&mut libs, name, &mut Vec::new()).map_or_else(
+        || failed(c"missing or incompatible native library or import"),
+        |v| v as _,
+    )
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn yarix_dlsym(handle: usize, name: *const c_char) -> *mut c_void {
-    // SAFETY: dlsym requires a NUL-terminated symbol valid throughout this call.
+    // SAFETY: C callers supply a terminated symbol name valid for this call.
     let Ok(name) = (unsafe { super::paths::path(name) }) else {
         return failed(c"invalid symbol");
     };
-    LIBS.lock()
-        .iter()
-        .find(|lib| lib.map.addr() == handle)
-        .and_then(|lib| lib.lookup(name))
-        .map_or_else(|| failed(c"symbol not found"), |addr| addr as _)
+    lookup(&LIBS.lock(), handle, name).map_or_else(|| failed(c"symbol not found"), |v| v as _)
 }
 #[unsafe(no_mangle)]
 extern "C" fn yarix_dlclose(handle: usize) -> i32 {
-    let mut libs = LIBS.lock();
-    let Some(i) = libs.iter().position(|lib| lib.map.addr() == handle) else {
+    if close(&mut LIBS.lock(), handle, true).is_none() {
         failed(c"unknown library");
         return -1;
-    };
-    libs[i].refs -= 1;
-    if libs[i].refs == 0 {
-        libs.swap_remove(i);
     }
     0
 }

@@ -60,7 +60,9 @@ fn main() -> i32 {
     let mut command = if python {
         Command::new("/linux/bin/python3").linux().argv0("/linux/bin/python3").arg("-B").args(args)
     } else if (path.as_ref() == "/linux/bin/busybox" && args.peek() == Some(&"sh")) || path.as_ref() == "/linux/bin/sh" {
-        let mut search=alloc::string::String::from("PATH=/linux/bin");
+        // Keep Linux executable search separate from the native shell's PATH.
+        let mut search = alloc::format!("PATH={}", env::var("LINUX_PATH")
+            .unwrap_or_else(|| alloc::string::String::from("/linux/bin")));
         if let Ok(entries)=yarixos_rt::fs::read_dir(yarixos_rt::bundle::INSTALLED) {
             let mut dirs=alloc::vec::Vec::new();
             for entry in entries.flatten().filter(|e| e.is_dir() && e.name.ends_with(".app")) {

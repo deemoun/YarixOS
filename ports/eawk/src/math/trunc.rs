@@ -1,5 +1,3 @@
-
-
 pub fn trunc(x: f64) -> f64 {
     // On wasm32 we know that LLVM's intrinsic will compile to an optimized
     // `f64.trunc` native instruction, so we can leverage this for both code size
@@ -32,4 +30,3 @@ mod tests {
         assert_eq!(super::trunc(1.1), 1.0);
     }
 }
-

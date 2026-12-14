@@ -275,6 +275,7 @@ impl Policy {
                     a,
                     identity::UID
                         | identity::PID
+                        | identity::PPID
                         | identity::MASK
                         | identity::NOFILE
                         | identity::NICE

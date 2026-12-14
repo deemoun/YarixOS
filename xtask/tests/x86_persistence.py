@@ -19,7 +19,7 @@ def boot(disk, work, commands, *, unsupported=False):
     if unsupported:
         controller += ",logical_block_size=4096,physical_block_size=4096"
     serial = work / "serial"
-    args = ["qemu-system-x86_64", "-machine", "q35", "-m", "512",
+    args = ["qemu-system-x86_64", "-machine", "q35", "-m", "768",
             "-accel", "tcg", "-nic", "none", "-display", "none", "-monitor", "none",
             "-no-reboot", "-serial", "stdio", "-boot", "d",
             "-cdrom", str(ROOT / "target/x86-native/YarixOS-x86_64.iso"),

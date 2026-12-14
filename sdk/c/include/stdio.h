@@ -21,6 +21,13 @@ size_t fread(void *, size_t, size_t, FILE *);
 size_t fwrite(const void *, size_t, size_t, FILE *);
 int getc(FILE *);
 int fgetc(FILE *);
+int ungetc(int, FILE *);
+void clearerr(FILE *);
+int getchar(void);
+int putchar(int);
+int vprintf(const char *, va_list);
+ssize_t getline(char **, size_t *, FILE *);
+ssize_t getdelim(char **, size_t *, int, FILE *);
 #define _IOFBF 0
 #define _IOLBF 1
 #define _IONBF 2

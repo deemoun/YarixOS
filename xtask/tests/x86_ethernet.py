@@ -33,7 +33,7 @@ with ExitStack() as cleanup:
         model = "e1000" if i == 1 else args.peer
         guest = subprocess.Popen([
             "qemu-system-x86_64", "-machine", "q35", "-cpu", "qemu64,+rdrand",
-            "-m", "512", "-boot", "d", "-display", "none", "-monitor", "none",
+            "-m", "768", "-boot", "d", "-display", "none", "-monitor", "none",
             "-serial", "stdio", "-no-reboot", "-cdrom", root / "target/x86-native/YarixOS-x86_64.iso",
             "-drive", f"if=none,id=userdata,format=raw,file={disk}", "-device", data_controller(False),
             "-netdev", f"socket,id=wire,fd={wire.fileno()}",

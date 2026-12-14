@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as folder:
         subprocess.run([root / "target/debug/examples/yarix-fs", "put", disk, prog, "/pressure"],
                        check=True, stdout=sys.stderr)
 
-    with guest_session(arch, seed=seed, memory=512) as (guest, monitor, tmp):
+    with guest_session(arch, seed=seed) as (guest, monitor, tmp):
         def run(line):
             guest.stdin.write((line + "; echo rc-$?-end-$((5+5))\n").encode())
             guest.stdin.flush()

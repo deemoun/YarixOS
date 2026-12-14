@@ -114,4 +114,3 @@ pub fn log(mut x: f64) -> f64 {
     let dk: f64 = k as f64;
     s * (hfsq + r) + dk * LN2_LO - hfsq + f + dk * LN2_HI
 }
-

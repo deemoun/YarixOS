@@ -567,6 +567,8 @@ fn builtins() {
         ("f() { exit 5; }; f; echo no", "", 5),
         ("for i in 1; do exit 6; done", "", 6),
         ("tests child:exit 2 & wait $!; echo $?", "2\n", 0),
+        ("tests child:exit 7 & a=$!; tests child:exit 8 & b=$!; wait $a $b; echo $?; wait $a; echo $?", "8\n127\n", 0),
+        ("tests child:exit 7 & wait; echo $?", "0\n", 0),
         (
             "tests child:exit 0 & tests child:exit 0 & wait; echo $?",
             "0\n",

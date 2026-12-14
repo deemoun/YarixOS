@@ -16,6 +16,10 @@ void __stack_chk_fail(void) { abort(); }
 
 int __wrap_main(int argc, char **argv) {
     __stack_chk_guard = yarix_stack_guard();
+#ifdef YARIX_CXX_SDK
+    extern int yarix_bind_imports(void) __attribute__((weak));
+    if (yarix_bind_imports && yarix_bind_imports()) return 126;
+#endif
     for (Initializer *init = __init_array_start; init != __init_array_end; ++init) (*init)();
     int result = __real_main(argc, argv);
     yarix_finish_main_tls();

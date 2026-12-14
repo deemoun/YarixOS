@@ -34,7 +34,36 @@ pub struct Job {
     /// The last command's pid (what `kill`, `wait` and the messages use).
     pub pid: u64,
     pub name: String,
-    pub procs: Vec<Process>,
+    pub procs: Vec<yarixos_rt::session::Child>,
+}
+
+impl Job {
+    fn stopped(&self) -> bool {
+        use yarixos_rt::{handle::AsHandle, abi::signals};
+        self.procs.iter().any(|p| p.process().as_handle().signals()
+            .is_ok_and(|bits| bits & signals::STOPPED != 0))
+    }
+
+    pub fn signal(&self, number: u64) {
+        use yarixos_rt::abi::identity::{GETPGID, SIGNAL};
+        let own = fs::raw::identity(GETPGID, 0, 0).ok();
+        let mut sent = None;
+        for child in &self.procs {
+            let pid = child.process().pid();
+            // Interactive pipelines share a group. Script children may
+            // share the shell's own group and must be signalled individually.
+            if let (Some(shell), Ok(group)) = (own, fs::raw::identity(GETPGID, pid, 0))
+                && group != shell && group != 0
+            {
+                if sent != Some(group) {
+                    let _ = fs::raw::identity(SIGNAL, (1 << 63) | group, number);
+                    sent = Some(group);
+                }
+            } else {
+                let _ = fs::raw::identity(SIGNAL, pid, number);
+            }
+        }
+    }
 }
 
 pub type Funcs = Rc<BTreeMap<String, Rc<Function>>>;
@@ -63,6 +92,8 @@ pub struct Shell {
     pub root: Option<Handle>,
     services: Option<Handle>,
     pub jobs: Vec<Job>,
+    // Keep exit statuses after notifying the prompt, without retaining handles.
+    pub completed: Vec<(u64, i32)>,
     /// `$!`.
     pub last_job: Option<u64>,
     pub term: term::Term,
@@ -205,6 +236,7 @@ pub fn main() -> i32 {
         root,
         services,
         jobs: Vec::new(),
+        completed: Vec::new(),
         last_job: None,
         term: term::Term::new(ctl, mode, on_console),
         mode,
@@ -273,6 +305,10 @@ pub fn main() -> i32 {
 /// A script file's text, or why not with the status it means: 127 not found, else 126 (cannot
 /// execute: a directory, too large, unreadable, not text).
 pub fn read_script(path: &str) -> Result<String, (i32, &'static str)> {
+    read_checked(path, None)
+}
+
+fn read_checked(path: &str, owner: Option<u32>) -> Result<String, (i32, &'static str)> {
     // The shell's own `/dev/null` (no such file in the system): empty.
     if path == crate::exec::DEV_NULL {
         return Ok(String::new());
@@ -289,6 +325,12 @@ pub fn read_script(path: &str) -> Result<String, (i32, &'static str)> {
     };
     let f = fs::File::open(path).map_err(cannot)?;
     let m = f.metadata().map_err(cannot)?;
+    // Check the open handle, not a separate path lookup before execution.
+    if let Some(uid) = owner
+        && (!m.is_file() || m.uid != uid || m.mode & 0o022 != 0)
+    {
+        return Err((126, "unsafe startup file owner or permissions"));
+    }
     if m.is_dir() {
         return Err((126, "is a directory"));
     }
@@ -310,6 +352,26 @@ pub fn read_script(path: &str) -> Result<String, (i32, &'static str)> {
 
 impl Shell {
     fn interactive(&mut self) -> i32 {
+        let uid = fs::raw::identity(yarixos_rt::abi::identity::UID, 0, 0).ok();
+        let dir = String::from(self.vars.get("HOME").unwrap_or_else(|| home()));
+        for name in ["/etc/profile", ".profile", ".shrc"] {
+            let (path, owner) = if name.starts_with('/') {
+                (String::from(name), None)
+            } else {
+                let Some(id) = uid else { continue };
+                if !dir.starts_with('/') { continue; }
+                (fs::path::join(&dir, name), Some(id as u32))
+            };
+            match read_checked(&path, owner) {
+                Ok(text) => {
+                    if let Flow::Exit(code) = self.run_text(&text) {
+                        return code;
+                    }
+                }
+                Err((127, _)) => {}
+                Err((_, why)) => eout!(self, "sh: {}: {}\n", path, why),
+            }
+        }
         // (A terminal window starts on a clean line.)
         let nl = if self.term.color { "" } else { "\n" };
         out!(self, "{}YarixOS shell. Type 'help'.\n", nl);
@@ -352,16 +414,38 @@ impl Shell {
             "ps" => self.ps(),
             "threads" => self.threads(),
             "mem" => self.mem(),
+            "fg" | "bg" => {
+                self.reap(false);
+                let index = match args {
+                    [] => self.jobs.len().checked_sub(1),
+                    [id] => self.jobs.iter().position(|j| Some(j.pid) == id.trim_start_matches('%').parse().ok()),
+                    _ => None,
+                };
+                if let Some(i) = index {
+                    let job = self.jobs.remove(i);
+                    if job.stopped() { job.signal(18); }
+                    if cmd == "bg" {
+                        self.jobs.push(job);
+                    } else {
+                        let mut kids: Vec<_> = job.procs.into_iter().map(Some).collect();
+                        let mut codes = alloc::vec![None; kids.len()];
+                        self.wait_children(&mut kids, &mut codes);
+                        self.builtin_status = codes.last().copied().flatten().map(crate::exec::status_of);
+                    }
+                } else {
+                    err!(self, "no such job\n");
+                }
+            }
             "jobs" => {
                 self.reap(false);
                 let mut s = String::new();
                 for j in &self.jobs {
-                    s.push_str(&alloc::format!("{:>5} {}\n", j.pid, j.name));
+                    s.push_str(&alloc::format!("{:>5} {} {}\n", j.pid, if j.stopped() { "Stopped" } else { "Running" }, j.name));
                 }
                 self.out.push(s.as_bytes());
             }
             "kill" => match args {
-                ["-l"] => out!(self, "HUP INT KILL TERM\n"),
+                ["-l"] => out!(self, "HUP INT KILL TERM STOP CONT\n"),
                 [sig, pid] => {
                     use yarixos_rt::abi::identity::SIGNAL;
                     let n = match *sig {
@@ -370,6 +454,8 @@ impl Shell {
                         "-INT" | "-2" => 2,
                         "-KILL" | "-9" => 9,
                         "-TERM" | "-15" => 15,
+                        "-CONT" | "-18" => 18,
+                        "-STOP" | "-19" => 19,
                         _ => 99,
                     };
                     match pid.parse().ok().and_then(|v| fs::raw::identity(SIGNAL, v, n).ok()) {
@@ -612,11 +698,11 @@ impl Shell {
             Some(i) => {
                 let j = self.jobs.remove(i);
                 for p in &j.procs {
-                    let _ = p.kill();
+                    p.kill();
                 }
                 let mut code = 0;
                 for p in &j.procs {
-                    code = p.wait().unwrap_or(0);
+                    code = p.process().wait().unwrap_or(0);
                 }
                 out!(self, "[{}] killed ({})\n", pid, code);
             }
@@ -643,14 +729,18 @@ impl Shell {
             let done = self.jobs[i]
                 .procs
                 .iter()
-                .all(|p| matches!(p.try_wait(), Ok(Some(_)) | Err(_)));
+                .all(|p| matches!(p.process().try_wait(), Ok(Some(_)) | Err(_)));
             if done {
                 let j = self.jobs.remove(i);
                 let code = j
                     .procs
                     .last()
-                    .and_then(|p| p.try_wait().ok().flatten())
+                    .and_then(|p| p.process().try_wait().ok().flatten())
                     .unwrap_or(0);
+                if self.completed.len() == 128 {
+                    self.completed.remove(0);
+                }
+                self.completed.push((j.pid, crate::exec::status_of(code)));
                 if report {
                     eout!(self, "[{}] {} done ({})\n", j.pid, j.name, code);
                 }

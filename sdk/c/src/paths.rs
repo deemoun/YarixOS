@@ -25,8 +25,9 @@ fn on_path(p: *const c_char, op: fn(&str) -> yarixos_rt::Result<()>) -> i32 {
     ) as i32
 }
 #[unsafe(no_mangle)]
-extern "C" fn mkdir(p: *const c_char, _mode: u32) -> i32 {
-    on_path(p, fs::create_dir)
+extern "C" fn mkdir(p: *const c_char, mode: u32) -> i32 {
+    // SAFETY: mkdir accepts a live NUL-terminated pathname.
+    finish(unsafe { path(p) }.and_then(|s| fs::raw::mkdir_mode(s,mode).map(|_|0).map_err(errno))) as i32
 }
 #[unsafe(no_mangle)]
 extern "C" fn unlink(p: *const c_char) -> i32 {
@@ -76,7 +77,7 @@ extern "C" fn getcwd(out: *mut c_char, size: usize) -> *mut c_char {
 }
 
 #[repr(C)]
-struct Stat {
+pub(super) struct Stat {
     dev: u64,
     ino: u64,
     size: i64,
@@ -84,7 +85,7 @@ struct Stat {
     mode: u32,
     nlink: u32,
 }
-fn store_stat(out: *mut Stat, s: yarixos_abi::Stat) -> Result<i64> {
+pub(super) fn store_stat(out: *mut Stat, s: yarixos_abi::Stat) -> Result<i64> {
     if out.is_null() {
         return Err(14);
     }
@@ -92,6 +93,7 @@ fn store_stat(out: *mut Stat, s: yarixos_abi::Stat) -> Result<i64> {
         fs::KIND_DIR => 0o040000,
         fs::KIND_FILE => 0o100000,
         fs::KIND_DEVICE => 0o020000,
+        super::metadata::LINK => 0o120000,
         _ => 0,
     };
     let value = Stat {
@@ -182,6 +184,13 @@ extern "C" fn readdir(dir: *mut Dir) -> *mut Dirent {
     }
 }
 #[unsafe(no_mangle)]
+extern "C" fn rewinddir(dir: *mut Dir) {
+    // SAFETY: rewinddir takes a live DIR pointer exclusively for this call.
+    let result = unsafe { dir.as_mut() }.ok_or(9)
+        .and_then(|d| d.iter.rewind().map_err(errno));
+    finish(result.map(|_|0));
+}
+#[unsafe(no_mangle)]
 extern "C" fn closedir(dir: *mut Dir) -> i32 {
     if dir.is_null() {
         return finish(Err(9)) as i32;
@@ -207,6 +216,7 @@ extern "C" fn fsync(fd: i32) -> i32 {
     finish((|| {
         let file = get(fd)?;
         if file.kind != yarixos_abi::obj::FILE { return Err(22); }
+        super::mapping::sync_file(&file)?;
         fs::raw::file_sync(file.raw).map_err(errno)?;
         Ok(0)
     })()) as i32
@@ -221,7 +231,7 @@ extern "C" fn yarix_uid() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn getpid() -> i32 { yarixos_rt::process::pid() as i32 }
+extern "C" fn getpid() -> i32 { group_op(yarixos_abi::identity::PID, 0, 0) }
 
 #[unsafe(no_mangle)]
 extern "C" fn access(p: *const c_char, mode: i32) -> i32 {
@@ -233,6 +243,9 @@ extern "C" fn access(p: *const c_char, mode: i32) -> i32 {
         if mode & 2 != 0 && s.flags & yarixos_abi::fs::FLAG_READ_ONLY != 0 {
             return Err(30);
         }
+        let uid = yarix_uid();
+        let shift = if uid == s.uid { 6 } else if uid == s.gid { 3 } else { 0 };
+        if uid != 0 && (s.mode >> shift) & mode as u32 != mode as u32 { return Err(13); }
         if mode & 1 != 0 && s.kind != fs::KIND_DIR && s.mode & 0o111 == 0 {
             return Err(13);
         }
@@ -251,13 +264,62 @@ extern "C" fn pathconf(p: *const c_char, name: i32) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn umask(bits: u32) -> u32 {
+    finish(fs::raw::identity(yarixos_abi::identity::MASK, u64::from(bits & 0o777), 0)
+        .map(|previous| previous as i64).map_err(errno)) as u32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn getppid() -> i32 { group_op(yarixos_abi::identity::PPID, 0, 0) }
+
+fn group_op(op: u64, pid: i32, group: i32) -> i32 {
+    if pid < 0 || group < 0 { return finish(Err(22)) as i32; }
+    finish(fs::raw::identity(op, pid as u64, group as u64).map(|n| n as i64)
+        .map_err(|e| if e == yarixos_rt::Error::NOT_FOUND { 3 }
+            else if e == yarixos_rt::Error::ACCESS && (pid == 0 || pid == getpid()) { 1 }
+            else { errno(e) })) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn getsid(pid: i32) -> i32 { group_op(yarixos_abi::identity::GETSID, pid, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn setsid() -> i32 { group_op(yarixos_abi::identity::SETSID, 0, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn getpgrp() -> i32 { getpgid(0) }
+#[unsafe(no_mangle)]
+extern "C" fn getpgid(pid: i32) -> i32 { group_op(yarixos_abi::identity::GETPGID, pid, 0) }
+#[unsafe(no_mangle)]
+extern "C" fn setpgid(pid: i32, group: i32) -> i32 {
+    group_op(yarixos_abi::identity::SETPGID, pid, group)
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn killpg(group: i32, signal: i32) -> i32 {
+    if group < 0 || !matches!(signal, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
+        return finish(Err(22)) as i32;
+    }
+    let own = getpgrp();
+    if own < 0 { return -1; }
+    let group = if group == 0 { own } else { group };
+    let result = fs::raw::identity(yarixos_abi::identity::SIGNAL, (1 << 63) | group as u64, signal as u64);
+    if group == own { return kill(getpid(), signal); }
+    finish(result.map(|_| 0).map_err(|e| if e == yarixos_rt::Error::NOT_FOUND { 3 } else { errno(e) })) as i32
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn kill(pid: i32, signal: i32) -> i32 {
-    if pid <= 0 || !matches!(signal, 0 | 1 | 2 | 9 | 15) {
+    if pid == i32::MIN { return finish(Err(3)) as i32; }
+    if pid == 0 || pid < -1 { return killpg(-pid, signal); }
+    if pid == -1 || !matches!(signal, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
         return finish(Err(22)) as i32;
     }
     if pid == getpid() {
         if signal == 0 { return 0; }
-        yarixos_rt::process::exit(-(signal as i64));
+        if signal == 19 {
+            return group_op(yarixos_abi::identity::SIGNAL, pid, signal);
+        }
+        super::signals::deliver(signal);
+        return 0;
     }
     finish(fs::raw::identity(yarixos_abi::identity::SIGNAL, pid as u64, signal as u64)
         .map(|_| 0)

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build a single-segment, position-independent native library with no imports.
+# Build a PIC native library. Additional .so inputs become DT_NEEDED edges.
 set -eu
-[ "$#" = 3 ] && [ "$2" = "-o" ] || { echo "usage: $0 library.c -o library.so" >&2; exit 2; }
+[ "$#" -ge 3 ] && [ "$2" = "-o" ] || { echo "usage: $0 library.c -o library.so [dependency.so ...]" >&2; exit 2; }
 sdk=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 . "$sdk/../target.sh"
 case "$target" in
@@ -13,5 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "${CLANG:-clang}" --target="$triple" $extra -D__YARIXOS__ -fPIC -ffreestanding -fno-stack-protector \
     -fno-unwind-tables -fno-asynchronous-unwind-tables -Os -I"$sdk/include" -c "$1" -o "$tmp/library.o"
+out=$3
+shift 3
 "$lld" -flavor gnu -shared -Bsymbolic --no-undefined --hash-style=sysv -z max-page-size=4096 \
-    -T "$sdk/so.ld" "$tmp/library.o" -o "$3"
+    -T "$sdk/so.ld" "$tmp/library.o" -soname "${out##*/}" "$@" -o "$out"

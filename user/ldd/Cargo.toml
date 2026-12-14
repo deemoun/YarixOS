@@ -1,0 +1,13 @@
+[package]
+name = "ldd"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ldd"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+yarix-update = { path = "../../libs/update" }

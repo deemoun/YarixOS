@@ -157,11 +157,21 @@ impl Control {
     /// The next notice without blocking: `Ok(None)` when nothing (understood) is queued,
     /// `Err(PEER_CLOSED)` once the peer is gone and the queue is empty. Handles that arrive
     /// on the channel are dropped.
+    /// Out-of-band suspend for a job-control shell. Older receivers skip unknown opcodes.
+    pub fn suspend(&self) -> Result<()> {
+        self.ch.write(&[3], &mut Vec::new())
+    }
+
     pub fn try_recv(&mut self) -> Result<Option<Notice>> {
+        self.try_recv_job(&mut false)
+    }
+
+    pub fn try_recv_job(&mut self, suspend: &mut bool) -> Result<Option<Notice>> {
         let mut hs = Vec::new();
         loop {
             match self.ch.read(&mut self.buf, &mut hs) {
                 Ok(()) => {
+                    if self.buf.as_slice() == [3] { *suspend = true; return Ok(None); }
                     if let Some(n) = Notice::decode(&self.buf) {
                         return Ok(Some(n));
                     }

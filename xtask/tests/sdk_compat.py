@@ -32,11 +32,13 @@ def run(arch, seed=None, plugins=False):
         machine = rustc("-vV").split("host: ")[1].splitlines()[0]
         lld = Path(rustc("--print", "sysroot")) / "lib/rustlib" / machine / "bin/rust-lld"
         loader = "/lib/ld-linux-aarch64.so.1" if arch == "aarch64" else "/lib64/ld-linux-x86-64.so.2"
-        host("clang", "--target=" + arch + "-linux-gnu", "-ffreestanding", "-fPIE", "-Os",
-             "-c", "xtask/tests/linux_worker.c", "-o", share / "worker.o")
-        host(lld, "-flavor", "gnu", "-pie", "--dynamic-linker", loader, "-z", "max-page-size=4096",
-             "-z", "separate-loadable-segments", share / "worker.o",
-             root / "ports/linux-runtime" / arch / "lib/libc.so.6", "-o", share / "worker")
+        # Keep the restricted package's thread test independent of process creation.
+        for name, flags in [("worker", []), ("process-worker", ["-DPROCESS_CHECKS"])]:
+            host("clang", "--target=" + arch + "-linux-gnu", "-ffreestanding", "-fPIE", "-Os",
+                 *flags, "-c", "xtask/tests/linux_worker.c", "-o", share / "worker.o")
+            host(lld, "-flavor", "gnu", "-pie", "--dynamic-linker", loader, "-z", "max-page-size=4096",
+                 "-z", "separate-loadable-segments", share / "worker.o",
+                 root / "ports/linux-runtime" / arch / "lib/libc.so.6", "-o", share / name)
         if seed:
             if share in seed.resolve().parents:
                 raise ValueError("Keep signing material outside the guest share")
@@ -64,6 +66,8 @@ def run(arch, seed=None, plugins=False):
                 check(f"/data/plugin /lib/test-{other}.so", b"incompatible", 2)
             copy("worker")
             check("linuxrun /data/worker", b"Linux worker PASS")
+            copy("process-worker")
+            check("linuxrun /data/process-worker", b"Linux process PASS")
             check("linuxrun --compat", b"busybox [present]")
             check("ypkg install busybox")
             check("ypkg run busybox env", b"HOME=/data/.ypkg/apps/busybox")

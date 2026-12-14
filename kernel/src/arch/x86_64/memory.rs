@@ -193,6 +193,15 @@ pub const WRITE: u64 = 2;
 pub const USER: u64 = 4;
 // Software PTE bit for a process-owned leaf protected with PROT_NONE.
 pub const NO_ACCESS: u64 = 1 << 9;
+// A full, immutable system-image page. Never returned to the buddy allocator.
+const IMAGE_PAGE: u64 = 1 << 10;
+/// Software-only leaf bit. The cloned VMO mapping retains ownership across fork.
+pub const SHARED: u64 = 1 << 52;
+// Software PTE bit. A private, logically writable mapping of immutable storage.
+const COPY_ON_WRITE: u64 = 1 << 11;
+#[repr(align(4096))]
+struct ZeroPage([u8; 4096]);
+static ZERO: ZeroPage = ZeroPage([0; 4096]);
 pub const NX: u64 = 1 << 63;
 pub fn available() -> usize {
     FRAMES.access(|b| b.as_ref().unwrap().free_count())
@@ -212,10 +221,13 @@ pub struct Text {
     pub pages: alloc::vec::Vec<FramePage>,
 }
 pub struct Root(pub usize, core::cell::RefCell<alloc::vec::Vec<FramePage>>,
-    core::cell::Cell<u64>, pub core::cell::OnceCell<alloc::rc::Rc<Text>>);
+    core::cell::Cell<u64>, pub core::cell::OnceCell<alloc::rc::Rc<Text>>,
+    pub core::cell::OnceCell<alloc::rc::Rc<Text>>,
+    // Only forked roots allocate entries. Frame lifetime is independent of parent exit.
+    core::cell::RefCell<alloc::collections::BTreeMap<usize, alloc::rc::Rc<FramePage>>>);
 impl Root {
     /// Snapshot user leaves into a fresh root; supervisor identity mappings stay private to the kernel.
-    pub fn fork(&self, image: usize) -> Result<Self,i64> {
+    pub fn fork(&self, image: usize, borrowed: impl Fn(usize, usize) -> bool) -> Result<Self,i64> {
         fn walk(table:usize,shift:usize,base:usize,out:&mut alloc::vec::Vec<(usize,usize,u64)>) {
             for i in 0..512 {
                 // SAFETY: only present user table entries are followed; each table has 512 entries.
@@ -223,14 +235,53 @@ impl Root {
                 if e & 1 == 0 || (e & USER == 0 && !(shift == 12 && e & NO_ACCESS != 0)) {continue}
                 let pa=(e & 0x000f_ffff_ffff_f000) as usize;
                 let va=base | i<<shift;
-                if shift==12 {out.push((va,pa,e & (WRITE|NX|USER|NO_ACCESS)));} else {walk(pa,shift-9,va,out);}
+                if shift==12 {out.push((va,pa,e & (WRITE|NX|USER|NO_ACCESS|IMAGE_PAGE|COPY_ON_WRITE|SHARED)));} else {walk(pa,shift-9,va,out);}
             }
         }
         let mut leaves=alloc::vec::Vec::new();
         walk(self.0,39,0,&mut leaves);
-        if available() < leaves.len()+1536 {return Err(yarixos_abi::err::NO_MEMORY);}
+        // Writable user data can be shared until a store. Reserve only the
+        // page tables and the executable frames we actually need to duplicate.
+        let private = leaves.iter().filter(|(_,_,flags)| flags & (IMAGE_PAGE | NX) == 0).count();
+        if available() < private + leaves.len().div_ceil(4) + 1536 {return Err(yarixos_abi::err::NO_MEMORY);}
         let root=Self::kernel(image);
+        if let Some(text) = self.3.get() { let _ = root.3.set(text.clone()); }
+        if let Some(text) = self.4.get() { let _ = root.4.set(text.clone()); }
+        let mut owned = self.1.borrow_mut();
+        let mut shared = self.5.borrow_mut();
+        // Index owned pages once. Avoid scanning the entire working set per leaf.
+        let mut index: alloc::collections::BTreeMap<_,_> = owned.iter().enumerate()
+            .map(|(i, page)| (page.0, i)).collect();
         for (va,src,flags) in leaves {
+            if let Some(page) = shared.get(&va) {
+                root.5.borrow_mut().insert(va, page.clone());
+            }
+            if flags & (IMAGE_PAGE | SHARED) != 0 {
+                root.map_borrowed(va, src, flags);
+                continue;
+            }
+            if (flags & NX != 0 || flags & WRITE == 0) && (index.contains_key(&src) || borrowed(va, src)) {
+                // A native VMO already has a shared owner in both mapping tables.
+                if let Some(i) = index.remove(&src) {
+                    let page = alloc::rc::Rc::new(owned.swap_remove(i));
+                    if let Some(moved) = owned.get(i) { index.insert(moved.0, i); }
+                    shared.insert(va, page.clone());
+                    root.5.borrow_mut().insert(va, page);
+                    self.2.set(self.2.get() - 1);
+                }
+                // Reuse the immutable-image write fault path for a shared private frame.
+                let leaf = self.private_leaf(va).expect("present fork leaf");
+                let mut bits = flags | IMAGE_PAGE;
+                if bits & WRITE != 0 { bits = (bits & !WRITE) | COPY_ON_WRITE; }
+                // SAFETY: boot CPU owns both tables. Revoke parent writes before publishing child.
+                unsafe {
+                    *leaf = src as u64 | bits | 1;
+                    core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack));
+                }
+                root.map_borrowed(va, src, bits);
+                continue;
+            }
+            if available() <= 1536 { return Err(yarixos_abi::err::NO_MEMORY); }
             let dst=pages(0);
             // SAFETY: exclusively owned fresh frame and a live user frame on the single boot CPU.
             unsafe {core::ptr::copy_nonoverlapping(src as *const u8,dst as *mut u8,4096);}
@@ -242,7 +293,7 @@ impl Root {
     pub fn new() -> Self {
         {
             let page = pages(0);
-            Self(page, core::cell::RefCell::new(alloc::vec![FramePage(page)]), Default::default(), Default::default())
+            Self(page, core::cell::RefCell::new(alloc::vec![FramePage(page)]), Default::default(), Default::default(), Default::default(), Default::default())
         }
     }
     pub fn map(&self, va: usize, pa: usize, flags: u64) {
@@ -251,6 +302,16 @@ impl Root {
             self.2.set(self.2.get() + 1);
         }
         self.map_borrowed(va, pa, flags);
+    }
+    pub fn map_zero(&self, va: usize, flags: u64) {
+        let flags = if flags & WRITE == 0 { flags } else { (flags & !WRITE) | COPY_ON_WRITE };
+        self.map_image(va, &ZERO.0, flags);
+    }
+
+    pub fn map_image(&self, va: usize, bytes: &'static [u8], flags: u64) {
+        assert_eq!(bytes.len(), 4096);
+        assert_eq!(flags & WRITE, 0);
+        self.map_borrowed(va, bytes.as_ptr() as usize, flags | IMAGE_PAGE);
     }
     pub fn map_borrowed(&self, va: usize, pa: usize, flags: u64) {
         assert_eq!((va | pa) & 4095, 0);
@@ -267,12 +328,41 @@ impl Root {
                 let table = pages(0);
                 self.1.borrow_mut().push(FramePage(table));
                 *e = table as u64 | WRITE | 1
+            } else if flags & (USER | NO_ACCESS) != 0 && *e & USER == 0 {
+                // The supervisor subtree belongs to the immutable boot template.
+                // Copy just this level before adding the first user mapping here.
+                let src = (*e & 0x000f_ffff_ffff_f000) as usize;
+                let table = pages(0);
+                // SAFETY: both aligned tables are identity mapped on the boot CPU.
+                // The fresh destination is private. Existing supervisor leaves stay supervisor-only.
+                unsafe { core::ptr::copy_nonoverlapping(src as *const u8, table as *mut u8, 4096); }
+                self.1.borrow_mut().push(FramePage(table));
+                *e = table as u64 | WRITE | 1;
             }
             if flags & (USER | NO_ACCESS) != 0 { *e |= USER; }
             page = (*e & 0x000f_ffff_ffff_f000) as usize;
         }
     }
     pub fn kernel(image: usize) -> Self {
+        // All roots use the same boot image, physical window and device maps.
+        // The boot CPU initializes these tables once and retains them for the boot.
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
+        let mut source = TEMPLATE.load(Ordering::Acquire);
+        if source == 0 {
+            let template = Self::supervisor(image);
+            source = template.0;
+            core::mem::forget(template);
+            TEMPLATE.store(source, Ordering::Release);
+        }
+        let root = Self::new();
+        // SAFETY: source is the permanent supervisor-only PML4. The destination
+        // is a new, disjoint frame and has no user-visible aliases.
+        unsafe { core::ptr::copy_nonoverlapping(source as *const u8, root.0 as *mut u8, 4096); }
+        root
+    }
+
+    fn supervisor(image: usize) -> Self {
         let root = Self::new();
         crate::ahci::map(&root);
         crate::nvme::map(&root);
@@ -334,6 +424,10 @@ impl Root {
         for shift in [39, 30, 21, 12] {
             // SAFETY: all present intermediate tables are owned, identity-mapped frames.
             let entry = unsafe { *((table as *const u64).add((va >> shift) & 511)) };
+            if shift == 12 && writable && entry & COPY_ON_WRITE != 0 {
+                if !self.resolve_write(va) { return Err(yarixos_abi::err::NO_MEMORY); }
+                return self.user_byte(va, true);
+            }
             if entry & (USER | 1) != USER | 1 || writable && entry & WRITE == 0 {
                 return Err(yarixos_abi::err::FAULT);
             }
@@ -388,27 +482,72 @@ impl Root {
         None
     }
 
-    pub fn protect_private(&self, va: usize, flags: u64) -> bool {
+    /// Both a ring-3 store and copy_out must materialize the same private page.
+    pub fn resolve_write(&self, va: usize) -> bool {
+        if va >= 1 << 47 { return false; }
         let Some(ptr) = self.private_leaf(va) else { return false };
-        // SAFETY: an owned user leaf was found, and the single boot CPU serializes changes.
+        // SAFETY: private_leaf checked this present leaf on the single boot CPU.
+        let old = unsafe { *ptr };
+        let needed = IMAGE_PAGE | COPY_ON_WRITE | USER | NX;
+        if old & needed != needed { return false; }
+        self.change_private(va, USER | WRITE | NX, true)
+    }
+
+    pub fn protect_private(&self, va: usize, flags: u64) -> bool {
+        self.change_private(va, flags, false)
+    }
+
+    fn change_private(&self, va: usize, mut flags: u64, materialize: bool) -> bool {
+        let Some(ptr) = self.private_leaf(va) else { return false };
+        // SAFETY: private_leaf validated a present user leaf on the boot CPU.
+        let old = unsafe { *ptr };
+        let mut backing = old & (0x000f_ffff_ffff_f000 | IMAGE_PAGE | SHARED);
+        if !materialize && old & IMAGE_PAGE != 0 && flags & WRITE != 0 {
+            flags = (flags & !WRITE) | COPY_ON_WRITE;
+        }
+        if old & IMAGE_PAGE != 0 && flags & WRITE != 0 {
+            // mprotect must never grant write access to system-image storage.
+            if available() <= 1536 { return false; }
+            let dst = pages(0);
+            let src = (old & 0x000f_ffff_ffff_f000) as *const u8;
+            // SAFETY: IMAGE_PAGE denotes a complete immutable image page and
+            // the new frame is exclusively owned and disjoint from the image.
+            unsafe { core::ptr::copy_nonoverlapping(src, dst as *mut u8, 4096); }
+            self.1.borrow_mut().push(FramePage(dst));
+            self.2.set(self.2.get() + 1);
+            self.5.borrow_mut().remove(&(va & !4095));
+            backing = dst as u64;
+        }
+        // SAFETY: the boot CPU serializes page-table edits and invalidation.
         unsafe {
-            *ptr = (*ptr & 0x000f_ffff_ffff_f000) | 1 | flags;
+            *ptr = backing | 1 | flags;
             core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack));
         }
         true
     }
-    /// Release a leaf allocated by Linux anonymous mmap (never a borrowed VMO).
+    /// The VMO owns the original frame. A private write may have replaced it.
+    pub fn unmap_vmo(&self, va: usize, original: usize) {
+        let leaf = self.private_leaf(va).expect("tracked VMO leaf");
+        // SAFETY: the validated leaf belongs to this address space on the boot CPU.
+        let pa = (unsafe { *leaf } & 0x000f_ffff_ffff_f000) as usize;
+        if pa == original { self.unmap_user(va); } else { self.release_private(va); }
+    }
+
+    /// Release a Linux mapping, dropping only privately owned frames.
     pub fn release_private(&self, va:usize) {
         let leaf = self.private_leaf(va).expect("owned mmap leaf");
         // SAFETY: this is a present leaf owned by the tracked private mapping.
-        let pa = (unsafe { *leaf } & 0x000f_ffff_ffff_f000) as usize;
+        let entry = unsafe { *leaf };
         self.unmap_user(va);
+        if entry & IMAGE_PAGE != 0 { return; }
+        let pa = (entry & 0x000f_ffff_ffff_f000) as usize;
         let mut owned=self.1.borrow_mut();
         let idx=owned.iter().position(|f|f.0==pa).expect("private mmap backing");
         owned.swap_remove(idx);
         self.2.set(self.2.get() - 1);
     }
     pub fn unmap_user(&self, va: usize) {
+        self.5.borrow_mut().remove(&(va & !4095));
         let mut table = self.0;
         for shift in [39, 30, 21, 12] {
             // SAFETY: this exclusively owned address space has a present mapping here.

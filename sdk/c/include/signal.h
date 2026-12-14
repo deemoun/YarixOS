@@ -3,11 +3,72 @@
 #define SIGHUP 1
 #define SIGINT 2
 #define SIGKILL 9
+#define SIGUSR1 10
+#define SIGUSR2 12
 #define SIGTERM 15
+#define SIGCONT 18
+#define SIGSTOP 19
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <errno.h>
+typedef unsigned int sigset_t;
+#define SIG_BLOCK 0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+static inline int sigemptyset(sigset_t *set) {
+    *set = 0;
+    return 0;
+}
+static inline int sigfillset(sigset_t *set) {
+    *set = (1u << 1) | (1u << 2) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 18) | (1u << 19);
+    return 0;
+}
+static inline int sigismember(const sigset_t *set, int sig) {
+    if (sig != 1 && sig != 2 && sig != 9 && sig != 10 && sig != 12 && sig != 15 && sig != 18 && sig != 19) {
+        errno = EINVAL;
+        return -1;
+    }
+    return !!(*set & (1u << sig));
+}
+static inline int sigaddset(sigset_t *set, int sig) {
+    if (sigismember(set, sig) < 0)
+        return -1;
+    *set |= 1u << sig;
+    return 0;
+}
+static inline int sigdelset(sigset_t *set, int sig) {
+    if (sigismember(set, sig) < 0)
+        return -1;
+    *set &= ~(1u << sig);
+    return 0;
+}
+int yarix_sigmask(int, const sigset_t *, sigset_t *);
+static inline int pthread_sigmask(int how, const sigset_t *set, sigset_t *old) {
+    sigset_t copy = set ? *set : 0;
+    return yarix_sigmask(how, set ? &copy : 0, old);
+}
+static inline int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
+    int rc = pthread_sigmask(how, set, old);
+    if (rc) {
+        errno = rc;
+        return -1;
+    }
+    return 0;
+}
+typedef int sig_atomic_t;
+typedef void (*yarix_handler_t)(int);
+#define SIG_DFL ((yarix_handler_t)0)
+#define SIG_IGN ((yarix_handler_t)1)
+#define SIG_ERR ((yarix_handler_t) - 1)
+yarix_handler_t signal(int, yarix_handler_t);
+#define SA_NODEFER 1
+#define SA_RESETHAND 2
+struct sigaction { yarix_handler_t sa_handler; sigset_t sa_mask; int sa_flags; };
+int sigaction(int, const struct sigaction *, struct sigaction *);
+int sigpending(sigset_t *);
 int kill(pid_t, int);
+int killpg(pid_t, int);
 int raise(int);
 #ifdef __cplusplus
 }

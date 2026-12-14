@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 yarixos-crypto.workspace = true
+yarixos-abi.workspace = true

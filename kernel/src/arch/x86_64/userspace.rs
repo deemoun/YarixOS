@@ -28,6 +28,7 @@ pub(super) enum Object {
     Watch(Rc<Cell<u64>>,bool),
     Epoll(Rc<core::cell::RefCell<alloc::collections::BTreeMap<usize,(u32,u64)>>>),
     Null,
+    Urandom,
     EventFd(Rc<core::cell::RefCell<linux::eventfd::Counter>>, Rc<Cell<bool>>),
     Timer(Rc<Cell<u64>>),
     Worker(Rc<Cell<bool>>),
@@ -36,13 +37,21 @@ pub(super) enum Object {
     File(crate::image::Node, Rc<core::cell::Cell<usize>>),
     Channel(Endpoint),
     Memory(Rc<Vec<memory::FramePage>>, u32),
-    Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>),
+    Child(usize, Rc<Cell<Option<i64>>>, alloc::sync::Weak<Thread>, Rc<Cell<u64>>, Rc<Cell<u32>>),
 }
 pub(super) struct ProcessState {
     pub(super) sandbox: crate::sandbox::Policy,
     pub(super) linux: bool,
     pub(super) lx: linux::State,
     pub(super) parent: u64,
+    pub(super) sid: u64,
+    pub(super) pgid: Rc<Cell<u64>>,
+    event: Rc<Cell<u32>>,
+    stopped: Cell<bool>,
+    pending: Cell<u32>,
+    before_exec: bool,
+    signal_entry: u64,
+    interrupted: Option<alloc::boxed::Box<(Frame, FpState)>>,
     pub(super) nice: u64,
     pub(super) nofile: usize,
     pub(super) uid: u32,
@@ -50,9 +59,10 @@ pub(super) struct ProcessState {
     pub(super) auth: u32,
     module_updater: bool,
     display_client: bool,
+    dso_slots: u16,
     terminal: bool,
     handles: Vec<Option<Object>>,
-    pub(super) mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize)>,
+    pub(super) mappings: Vec<(usize, Rc<Vec<memory::FramePage>>, usize, usize, bool)>,
     main: Option<alloc::sync::Weak<Thread>>,
     workers: Vec<alloc::sync::Weak<Thread>>,
     exit: Rc<Cell<Option<i64>>>,
@@ -62,9 +72,12 @@ impl ProcessState {
         Self {
             sandbox: Default::default(),
             linux: false, lx: Default::default(),
-            parent:0,nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
+            event: Default::default(), stopped: Cell::new(false), pending: Cell::new(0),
+            before_exec: false, signal_entry: 0, interrupted: None,
+            parent:0,sid:1,pgid:Rc::new(Cell::new(1)),nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
             display_client: false,
+            dso_slots: 0,
             terminal:false,
             workers: Vec::new(),
             main: None,
@@ -188,8 +201,23 @@ pub(super) fn exit_worker(t: &Thread, addr: usize, len: usize) {
     }
     t.terminated.set(true);
 }
+pub(super) fn deliver(task: &Thread, f: &mut Frame, fp: &FpState) {
+    // SAFETY: selected thread is quiescent and runs only after this interrupt returns.
+    let p = unsafe { &mut *task.process.get() };
+    let bits = p.pending.get();
+    if bits == 0 || task.id != task.pid || p.interrupted.is_some() || p.signal_entry == 0 { return; }
+    let sig = bits.trailing_zeros();
+    p.pending.set(bits & !(1 << sig));
+    p.interrupted = Some(alloc::boxed::Box::new((*f, *fp)));
+    f.rdi = sig as u64;
+    f.rip = p.signal_entry;
+    f.flags &= !(1 << 10); // SysV handlers enter with DF clear.
+    // Preserve the interrupted SysV red zone and emulate a call's stack alignment.
+    f.rsp = (f.rsp.saturating_sub(144) & !15) + 8;
+}
+
 fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 15) {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
         return Err(err::INVALID);
     }
     let id = pid.checked_add(5).ok_or(err::INVALID)?;
@@ -212,7 +240,31 @@ fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64
         if id <= 6 || state.auth != 0 || state.display_client {
             return Err(err::ACCESS);
         }
-        stop_group(s, &t, -(sig as i64));
+        if sig == 19 {
+            if !state.stopped.replace(true) {
+                state.event.set(signals::STOPPED);
+                let tasks: Vec<_> = s.queue.iter().filter(|v| v.pid == id).cloned().collect();
+                for task in tasks {
+                    s.queue.take(Arc::as_ptr(&task));
+                    s.parked.push(task);
+                }
+            }
+        } else if sig == 18 {
+            if state.stopped.replace(false) {
+                state.event.set(signals::CONTINUED);
+                for i in (0..s.parked.len()).rev() {
+                    if s.parked[i].pid == id {
+                        let task = s.parked.swap_remove(i);
+                        s.enqueue_woken(task);
+                    }
+                }
+            }
+            if state.signal_entry != 0 { state.pending.set(state.pending.get() | (1 << sig)); }
+        } else if sig != 9 && state.signal_entry != 0 {
+            state.pending.set(state.pending.get() | (1 << sig));
+        } else {
+            stop_group(s, &t, -(sig as i64));
+        }
     }
     Ok(())
 }
@@ -272,9 +324,9 @@ fn readiness(p: &ProcessState, it: &abi::WaitItem, now: u64) -> Result<u32, i64>
                     0
                 }
         }
-        Object::Child(_, code, _) => {
+        Object::Child(_, code, _, _, event) => {
             if code.get().is_none() {
-                0
+                event.get()
             } else {
                 signals::TERMINATED
             }
@@ -294,7 +346,10 @@ pub(super) fn wake(s: &mut Scheduler) {
     for i in (0..s.parked.len()).rev() {
         // SAFETY: parked process state is stable under the boot CPU's interrupt gate.
         let p = unsafe { &*s.parked[i].process.get() };
-        if p.lx.wait_ready() || s.parked[i]
+        if p.stopped.get() { continue; }
+        let interrupted = p.pending.get() != 0 && p.interrupted.is_none()
+            && s.parked[i].id == s.parked[i].pid;
+        if interrupted || p.lx.wait_ready() || s.parked[i]
             .waiting
             .borrow()
             .iter()
@@ -303,11 +358,21 @@ pub(super) fn wake(s: &mut Scheduler) {
             || s.parked[i].deadline.get() <= s.ticks * 10_000_000
         {
             let task = s.parked.swap_remove(i);
+            if interrupted {
+                // SAFETY: this task is off both queues and its saved trap frame is private.
+                let frame = unsafe { &mut *task.context.get() };
+                if frame.vector == 128 && frame.rax == sys::OBJECT_WAIT_MANY {
+                    // The scheduler rewound the blocked int 0x80. Complete it with EINTR.
+                    frame.rip += 2;
+                    frame.rax = (-err::CANCELED) as u64;
+                    task.waiting.borrow_mut().clear();
+                }
+            }
             s.enqueue_woken(task);
         }
     }
 }
-pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
+pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result<Option<i64>, i64> {
     let current = s.current.clone();
     let root = &current.root;
     // SAFETY: this is the sole boot CPU, executing an interrupt gate with IF clear.
@@ -350,6 +415,12 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         .chain(s.queue.iter().map(|t|(t,abi::state::READY)))
         .chain(s.parked.iter().map(|t|(t,abi::state::BLOCKED)))
         .filter(|(t,_)|t.pid>=6);
+    let peers = || threads().filter(|(t,_)| t.pid != current.pid).map(|(t,_)| {
+        // SAFETY: other processes are quiescent during this serialized syscall.
+        (t.pid - 5, unsafe { &*t.process.get() })
+    });
+    let group_exists = |g| p.pgid.get() == g ||
+        peers().any(|(_, peer)| peer.uid == p.uid && peer.sid == p.sid && peer.pgid.get() == g);
     // Build a snapshot only on demand. Count distinct address spaces, so
     // splitting a region during unmap does not turn private RAM into shared RAM.
     let memory_accounting = || {
@@ -361,7 +432,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
         };
         let mut owners = alloc::collections::BTreeMap::new();
         for (t, _) in threads().filter(|(t, _)| t.id == t.pid) {
-            for (_, frames, _, _) in &process(t).mappings {
+            for (_, frames, _, _, _) in &process(t).mappings {
                 if Rc::strong_count(frames) == 1 { continue; }
                 let (last, count) = owners.entry(Rc::as_ptr(frames)).or_insert((0, 0u64));
                 if *last != t.pid {
@@ -378,11 +449,14 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 else { row.shared_bytes += bytes; }
                 row.pss_bytes += bytes / count;
             };
-            for (_, frames, _, length) in &process(task).mappings {
+            for (_, frames, _, length, _) in &process(task).mappings {
+                // Lazy reservations have no VMO frames. Faulted pages are
+                // already included in root.private_bytes().
+                if frames.is_empty() { continue; }
                 let count = owners.get(&Rc::as_ptr(frames)).map_or(1, |v| v.1);
                 charge(*length as u64, count);
             }
-            if let Some(text) = task.root.3.get() {
+            for text in task.root.3.get().into_iter().chain(task.root.4.get()) {
                 charge(text.pages.len() as u64 * 4096, Rc::strong_count(text) as u64);
             }
             row.mem_bytes = row.private_bytes + row.shared_bytes;
@@ -413,13 +487,13 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         row.threads += 1;
                         row.cpu_ns += worker.cpu_ticks.load(Ordering::Relaxed) * 10000000;
                     }
-                    let policy = if t.pid == current.pid {
-                        &p.sandbox
+                    let state = if t.pid == current.pid {
+                        &*p
                     } else {
                         // SAFETY: other processes cannot execute during this syscall.
-                        unsafe { &(*t.process.get()).sandbox }
+                        unsafe { &*t.process.get() }
                     };
-                    tree.process(&row, t.pid == current.pid, policy)
+                    tree.process(&row, t.pid == current.pid, &state.sandbox, (t.root.4.get().is_some(),state.dso_slots.count_ones() as usize))
                 }
             }
             let mut node: Arc<dyn crate::removable::Node> = Arc::new(tree);
@@ -808,6 +882,25 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             timer.set(b as u64);
             0
         }
+        sys::LOCAL_BIND => {
+            let name = bytes(a, b, 107)?;
+            if name.is_empty() { return Err(err::INVALID); }
+            let (listener, sender) = Endpoint::pair();
+            s.local_names.bind(&name, (current.pid-5) as u64, sender,
+                |e| e.signals() & signals::PEER_CLOSED == 0)
+                .map_err(|e| if e == -98 { err::ADDR_IN_USE } else { err::LIMIT })?;
+            *listener.local.borrow_mut() = Some(super::channel::Local::Bound(name));
+            p.add(Object::Channel(listener))?
+        }
+        sys::LOCAL_LISTEN => {
+            let Object::Channel(listener) = p.get(a)? else { return Err(err::WRONG_TYPE) };
+            let state = listener.local.borrow();
+            let Some(super::channel::Local::Bound(name)) = state.as_ref() else {
+                return Err(err::INVALID);
+            };
+            s.local_names.listen(name).map_err(|_| err::INVALID)?;
+            0
+        }
         sys::LOCAL_CONNECT => {
             let name=bytes(a,b,107)?;
             let (pid,listener)=s.local_names.get(&name,|e|e.signals()&signals::PEER_CLOSED==0).map_err(|_|err::NOT_FOUND)?;
@@ -941,6 +1034,141 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             match a as u64 {
                 UID => p.uid as i64,
                 PID => (current.pid - 5) as i64,
+                SIGNAL_ENTRY if b < (1 << 47) => {
+                    p.signal_entry = b as u64;
+                    0
+                }
+                SIGNAL_RETURN if current.id == current.pid => {
+                    let saved = p.interrupted.take().ok_or(err::INVALID)?;
+                    *f = saved.0;
+                    *fp = saved.1;
+                    return Ok(Some(f.rax as i64));
+                }
+                CHILD_EVENT => {
+                    let Object::Child(_, _, _, _, event) = p.get(b)? else { return Err(err::INVALID); };
+                    if c & 2 != 0 && event.get() == signals::STOPPED {
+                        event.set(0);
+                        (19 << 8) | 127
+                    } else if c & 8 != 0 && event.get() == signals::CONTINUED {
+                        event.set(0);
+                        65535
+                    } else { 0 }
+                }
+                FORK => {
+                    if p.sandbox.bits() != 0 || p.workers.iter().any(|w| w.strong_count() != 0)
+                        || p.auth != 0 || p.display_client || current.id != current.pid {
+                        return Err(err::UNSUPPORTED);
+                    }
+                    if s.queue.len() + s.parked.len() >= 64 { return Err(err::LIMIT); }
+                    let id = s.next_pid;
+                    let mut frame = *f;
+                    frame.rax = 0;
+                    let copy = Rc::new(root.fork(s.image, |va, pa| {
+                        p.mappings.iter().any(|(base, frames, offset, len, _)| {
+                            va >= *base && va - base < *len &&
+                                frames.get((va - base + offset) / 4096).is_some_and(|page| page.0 == pa)
+                        })
+                    })?);
+                    let child = make_thread(id, &current.name, Vec::new(), copy, frame);
+                    // SAFETY: this task is private until enqueue_new publishes it.
+                    let cs = unsafe {
+                        *child.fp.get() = *fp;
+                        &mut *child.process.get()
+                    };
+                    child.fsbase.set(current.fsbase.get());
+                    child.errno_cell.set(current.errno_cell.get());
+                    cs.main = Some(Arc::downgrade(&child));
+                    cs.parent = (current.pid - 5) as u64;
+                    cs.pgid.set(p.pgid.get());
+                    cs.sid = p.sid;
+                    cs.nice = p.nice;
+                    cs.mask = p.mask;
+                    cs.nofile = p.nofile;
+                    cs.uid = p.uid;
+                    cs.dso_slots = p.dso_slots;
+                    cs.before_exec = true;
+                    cs.signal_entry = p.signal_entry;
+                    cs.handles = p.handles.clone();
+                    cs.mappings = p.mappings.clone();
+                    let h = p.add(Object::Child(id, cs.exit.clone(), Arc::downgrade(&child), cs.pgid.clone(), cs.event.clone()))?;
+                    s.next_pid += 1;
+                    s.enqueue_new(child);
+                    h
+                }
+                GETSID if b == 0 || b == current.pid - 5 => p.sid as i64,
+                GETSID => peers().find(|(id,_)| *id == b).ok_or(err::NOT_FOUND)?.1.sid as i64,
+                SETSID => {
+                    let id = (current.pid - 5) as u64;
+                    if group_exists(id) { return Err(err::ACCESS); }
+                    p.sid = id;
+                    p.pgid.set(id);
+                    id as i64
+                }
+                TTY_GROUP if matches!(p.get(b)?, Object::Child(..)) => {
+                    let Object::Child(id, _, _, _, _) = p.get(b)? else { return Err(err::INVALID); };
+                    let (_, child) = peers().find(|(pid, _)| *pid + 5 == *id).ok_or(err::NOT_FOUND)?;
+                    if !child.linux || child.parent != (current.pid - 5) as u64 { return Err(err::ACCESS); }
+                    child.lx.foreground.get() as i64
+                }
+                TTY_SIZE..=TTY_SESSION => {
+                    let Object::Channel(ch) = p.get(b)? else { return Err(err::WRONG_TYPE); };
+                    ch.tty.as_ref().ok_or(err::WRONG_TYPE)?.control(a as u64, c as u64,
+                        (current.pid - 5) as u64, p.sid, p.pgid.get(), group_exists)? as i64
+                }
+                PPID => p.parent as i64,
+                CHILD_PGID => match p.get(b)? {
+                    Object::Child(_, _, _, group, _) => group.get() as i64,
+                    _ => return Err(err::INVALID),
+                },
+                GETPGID | SETPGID => {
+                    let own = current.pid - 5;
+                    if b != 0 && b != own {
+                        let (_, peer) = peers().find(|(id,_)| *id == b).ok_or(err::NOT_FOUND)?;
+                        if a as u64 == SETPGID {
+                            if peer.parent != own as u64 { return Err(err::NOT_FOUND); }
+                            if peer.sid != p.sid || peer.sid == b as u64 { return Err(err::ACCESS); }
+                            if !peer.before_exec { return Err(err::ACCESS); }
+                            let group = if c == 0 { b } else { c };
+                            if group != b && !group_exists(group as u64) { return Err(err::ACCESS); }
+                            peer.pgid.set(group as u64);
+                            0
+                        } else {
+                            peer.pgid.get() as i64
+                        }
+                    } else if a as u64 == GETPGID {
+                        p.pgid.get() as i64
+                    } else {
+                        let group = if c == 0 { own } else { c };
+                        if p.sid == own as u64 && group != own { return Err(err::ACCESS); }
+                        if group != own && !group_exists(group as u64) { return Err(err::ACCESS); }
+                        p.pgid.set(group as u64);
+                        0
+                    }
+                }
+                SIGNAL if b >> 63 != 0 => {
+                    let group = (b & !(1 << 63)) as u64;
+                    let ids: Vec<_> = peers().filter(|(_, q)| q.pgid.get() == group)
+                        .map(|(pid,_)| pid).collect();
+                    let mut result = Err(err::NOT_FOUND);
+                    for pid in ids {
+                        let sent = signal(s, p.uid, pid, c);
+                        if result.is_err() { result = sent; }
+                    }
+                    result?;
+                    0
+                }
+                SIGNAL if c == 19 && b == current.pid - 5 => {
+                    if current.pid <= 6 || p.auth != 0 || p.display_client { return Err(err::ACCESS); }
+                    p.stopped.set(true);
+                    p.event.set(signals::STOPPED);
+                    let tasks: Vec<_> = s.queue.iter().filter(|v| v.pid == current.pid).cloned().collect();
+                    for task in tasks {
+                        s.queue.take(Arc::as_ptr(&task));
+                        s.parked.push(task);
+                    }
+                    s.parked.push(current.clone());
+                    return Ok(None);
+                }
                 SIGNAL => {
                     signal(s, p.uid, b, c)?;
                     0
@@ -1038,6 +1266,32 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if !out.is_empty() { root.copy_out(c, &out)?; }
             out.len() as i64
         }
+        sys::FILE_SET_TIMES => {
+            let Object::Disk(file, flags, _) = p.get(a)? else { return Err(err::READ_ONLY) };
+            if flags & abi::fs::WRITE == 0 { return Err(err::ACCESS); }
+            crate::disk::set_times(file.ino, b as u64, c as u64)?;
+            0
+        }
+        sys::FILE_CHMOD => {
+            if b > 0o3777 { return Err(err::INVALID); }
+            let Object::Disk(file, _, _) = p.get(a)? else { return Err(err::READ_ONLY) };
+            crate::disk::chmod(file.ino, b as u16)?;
+            0
+        }
+        sys::FILE_LOCK => {
+            if !matches!(b, 1 | 2 | 5 | 6 | 8 | 12) { return Err(err::INVALID); }
+            let Object::Disk(file, _, _) = p.get(a)? else { return Err(err::UNSUPPORTED) };
+            let owner = Rc::downgrade(&file);
+            let mode = b & !4;
+            s.file_locks.retain(|(_, weak, _)| weak.strong_count() != 0 && !weak.ptr_eq(&owner));
+            if mode != 8 {
+                if s.file_locks.iter().any(|(ino, _, ex)| *ino == file.ino && (*ex || mode == 2)) {
+                    return Err(if b & 4 != 0 { err::SHOULD_WAIT } else { err::UNSUPPORTED });
+                }
+                s.file_locks.push((file.ino, owner, mode == 2));
+            }
+            0
+        }
         sys::FS_CHMOD => {
             if c > 0o3777 { return Err(err::INVALID); }
             let path = disk_path(&bytes(a,b,4096)?)?.ok_or(err::READ_ONLY)?;
@@ -1050,8 +1304,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             0
         }
         sys::FS_RENAME => {
-            let from = disk_path(&bytes(a, b, 4096)?)?.ok_or(err::READ_ONLY)?;
-            let to = disk_path(&bytes(c, d, 4096)?)?.ok_or(err::READ_ONLY)?;
+            let from = disk_path(&bytes(a, b, 4096)?)?;
+            let to = disk_path(&bytes(c, d, 4096)?)?;
+            if from.is_some() != to.is_some() { return Err(err::CROSS_DEVICE); }
+            let (Some(from), Some(to)) = (from, to) else { return Err(err::READ_ONLY) };
             crate::disk::rename(&from, &to)?;
             0
         }
@@ -1150,6 +1406,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         obj::DISPLAY,
                         rights::BASIC | rights::MAP | rights::READ | rights::WRITE,
                     ),
+                    Object::Urandom => (obj::FILE, rights::BASIC | rights::READ),
                     Object::Epoll(..) | Object::Null => (obj::FILE, rights::BASIC | rights::READ | rights::WRITE),
                     Object::EventFd(..) => (obj::EVENTFD, rights::BASIC | rights::READ | rights::WRITE),
                     Object::Worker(_) => (obj::THREAD, rights::BASIC),
@@ -1198,7 +1455,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 size_of::<abi::VmoInfo>() as i64
             }
             info::PROCESS => {
-                let Object::Child(id, status, _) = p.get(a)? else {
+                let Object::Child(id, status, _, _, _) = p.get(a)? else {
                     return Err(err::WRONG_TYPE);
                 };
                 if d < size_of::<abi::ProcInfo>() {
@@ -1223,7 +1480,68 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             _ => return Err(err::UNSUPPORTED),
         },
+        sys::VMO_CREATE if b == abi::vm::LIBRARY as usize => {
+            if policy.bits() != 0 { return Err(err::ACCESS); }
+            if a.div_ceil(4096) + 1024 > memory::available() { return Err(err::NO_MEMORY); }
+            let data = bytes(c, a, abi::vm::LIBRARY_MAX)?;
+            if data.get(..7) != Some(b"\x7fELF\x02\x01\x01") || data.get(16..18) != Some(&[3,0]) {
+                return Err(err::INVALID);
+            }
+            use yarixos_crypto::hash::{Hash,Sha256};
+            let id=Sha256::digest(&data);
+            s.libraries.retain(|x|x.1.strong_count()!=0);
+            if let Some(shared)=s.libraries.iter().find(|x|x.0==id).and_then(|x|x.1.upgrade()) {
+                return p.add(Object::Memory(shared,rights::EXECUTE)).map(Some);
+            }
+            let mut frames = Vec::new();
+            for chunk in data.chunks(4096) {
+                let frame = memory::FramePage(memory::pages(0));
+                // SAFETY: fresh page, at most 4096 bytes, never writable from userspace.
+                unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame.0 as *mut u8, chunk.len()); }
+                frames.push(frame);
+            }
+            let frames=Rc::new(frames);
+            if s.libraries.len()<64 {s.libraries.push((id,Rc::downgrade(&frames)));}
+            p.add(Object::Memory(frames, rights::EXECUTE))?
+        }
+        sys::VMO_CREATE if b == abi::vm::FILE_SHARED as usize => {
+            let Object::Disk(ino, flags, _) = p.get(c)? else { return Err(err::UNSUPPORTED); };
+            let need = abi::fs::READ | abi::fs::WRITE;
+            if flags & need != need { return Err(err::ACCESS); }
+            if a == 0 || a > MAX_HEAP || !d.is_multiple_of(4096) || d.checked_add(a).is_none() {
+                return Err(err::INVALID);
+            }
+            let ino = ino.ino;
+            let stat = crate::disk::stat(ino)?;
+            if stat.kind != abi::fs::KIND_FILE { return Err(err::INVALID); }
+            let key = [stat.fs_id, stat.ino, d as u64, a as u64];
+            s.file_pages.retain(|(_, v)| v.strong_count() != 0);
+            let frames = if let Some(v) = s.file_pages.iter().find(|e| e.0 == key).and_then(|e| e.1.upgrade()) {
+                v
+            } else {
+                let count = a.div_ceil(4096);
+                if s.file_pages.len() >= 256 || memory::available() < count + 1024 { return Err(err::NO_MEMORY); }
+                let mut pages = Vec::with_capacity(count);
+                for off in (0..a).step_by(4096) {
+                    let frame = memory::FramePage(memory::pages(0));
+                    // SAFETY: freshly allocated, identity-mapped frame, private until publication.
+                    let buf = unsafe { core::slice::from_raw_parts_mut(frame.0 as *mut u8, (a-off).min(4096)) };
+                    let mut done = 0;
+                    while done < buf.len() {
+                        let n = crate::disk::read(ino, (d+off+done) as _, &mut buf[done..])?;
+                        if n == 0 { break; }
+                        done += n;
+                    }
+                    pages.push(frame);
+                }
+                let v = Rc::new(pages);
+                s.file_pages.push((key, Rc::downgrade(&v)));
+                v
+            };
+            p.add(Object::Memory(frames, rights::WRITE))?
+        }
         sys::VMO_CREATE => {
+            if b != 0 { return Err(err::INVALID); }
             if a == 0 || a > MAX_HEAP {
                 return Err(err::NO_MEMORY);
             }
@@ -1241,37 +1559,55 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             ))?
         }
         sys::VM_MAP => {
-            let Object::Memory(frames, extra) = p.get(a)?.clone() else {
-                return Err(err::WRONG_TYPE);
-            };
+            let lazy = a == 0 && d == abi::vm::LAZY as usize;
+            let (frames, extra) = if lazy {
+                if b != 0 || p.sandbox.bits() != 0 { return Err(err::ACCESS); }
+                (Rc::new(Vec::new()), rights::WRITE)
+            } else if let Object::Memory(frames, extra) = p.get(a)?.clone() {
+                (frames, extra)
+            } else { return Err(err::WRONG_TYPE); };
+            let shared = !lazy && d & abi::vm::SHARED as usize != 0;
+            let fixed = !lazy && d & abi::vm::FIXED as usize != 0;
+            let d = if lazy { 3 } else { d & !((abi::vm::FIXED | abi::vm::SHARED) as usize) };
             if !b.is_multiple_of(4096)
                 || c == 0
                 || c > MAX_HEAP
-                || b.checked_add(c).is_none_or(|end| end > frames.len() * 4096)
+                || (!lazy && b.checked_add(c).is_none_or(|end| end > frames.len() * 4096))
                 || (d != abi::vm::READ as usize
                     && !(extra == rights::WRITE && d == (abi::vm::READ | abi::vm::WRITE) as usize)
                     && !(extra == rights::EXECUTE && d == (abi::vm::READ | abi::vm::EXEC) as usize))
-                || f.r8 != 0
+                || (!fixed && f.r8 != 0)
             {
                 return Err(err::UNSUPPORTED);
             }
             let len = c.next_multiple_of(4096);
-            let mut start = HEAP;
+            let mut start = if fixed { f.r8 as usize } else { HEAP };
+            if !start.is_multiple_of(4096) || start < HEAP || start > HEAP + MAX_HEAP * 4 - len {
+                return Err(err::INVALID);
+            }
             p.mappings.sort_by_key(|v| v.0);
-            for (addr, _, _, size) in &p.mappings {
+            for (addr, _, _, size, _) in &p.mappings {
                 if start + len <= *addr {
                     break;
                 }
-                start = addr + size;
+                if start < addr + size {
+                    if fixed { return Err(err::NO_MEMORY); }
+                    start = addr + size;
+                }
             }
             if start + len > HEAP + MAX_HEAP * 4 {
                 return Err(err::NO_MEMORY);
             }
+            if lazy && memory::available() < len.div_ceil(2 << 20) + 1024 { return Err(err::NO_MEMORY); }
             for off in (0..len).step_by(4096) {
+                if lazy {
+                    root.map_zero(start + off, USER | WRITE | NX);
+                    continue;
+                }
                 root.map_borrowed(
                     start + off,
                     frames[(b + off) / 4096].0,
-                    USER | if d & abi::vm::EXEC as usize == 0 { NX } else { 0 }
+                    USER | if shared { memory::SHARED } else { 0 } | if d & abi::vm::EXEC as usize == 0 { NX } else { 0 }
                         | if d & abi::vm::WRITE as usize != 0 {
                             WRITE
                         } else {
@@ -1279,8 +1615,35 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         },
                 );
             }
-            p.mappings.push((start, frames, b, len));
+            if abi::vm::dso_slot(start) && d & abi::vm::EXEC as usize != 0 {
+                p.dso_slots |= 1 << ((start-abi::vm::DSO_START)/abi::vm::DSO_STEP);
+            }
+            p.mappings.push((start, frames, b, len, extra == rights::WRITE));
             start as i64
+        }
+        sys::VM_PROTECT => {
+            // Native data VMOs only. Never turn executable library pages into writable data.
+            if !a.is_multiple_of(4096) || b == 0 || c > 3 {
+                return Err(err::INVALID);
+            }
+            let size = b.checked_next_multiple_of(4096).ok_or(err::INVALID)?;
+            let end = a.checked_add(size).ok_or(err::INVALID)?;
+            if !p.mappings.iter().any(|(start, _, _, len, writable)| {
+                *writable && *start <= a && end <= start + len
+            }) {
+                return Err(err::ACCESS);
+            }
+            let flags = NX | match c {
+                0 => memory::NO_ACCESS,
+                1 => USER,
+                _ => USER | WRITE,
+            };
+            for va in (a..end).step_by(4096) {
+                if !root.protect_private(va, flags) {
+                    return Err(err::INVALID);
+                }
+            }
+            0
         }
         sys::VM_UNMAP => {
             if !a.is_multiple_of(4096) || !b.is_multiple_of(4096) || b == 0 {
@@ -1290,18 +1653,22 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let i = p
                 .mappings
                 .iter()
-                .position(|(base, _, _, len)| *base <= a && end <= base + len)
+                .position(|(base, _, _, len, _)| *base <= a && end <= base + len)
                 .ok_or(err::INVALID)?;
-            let (base, frames, offset, len) = p.mappings.swap_remove(i);
+            let (base, frames, offset, len, writable) = p.mappings.swap_remove(i);
+            if abi::vm::dso_slot(a) {
+                p.dso_slots &= !(1 << ((a-abi::vm::DSO_START)/abi::vm::DSO_STEP));
+            }
             for va in (a..end).step_by(4096) {
-                root.unmap_user(va);
+                if frames.is_empty() { root.release_private(va); }
+                else { root.unmap_vmo(va, frames[(offset + va - base) / 4096].0); }
             }
             if base < a {
-                p.mappings.push((base, frames.clone(), offset, a - base));
+                p.mappings.push((base, frames.clone(), offset, a - base, writable));
             }
             if end < base + len {
                 p.mappings
-                    .push((end, frames, offset + end - base, base + len - end));
+                    .push((end, frames, offset + end - base, base + len - end, writable));
             }
             0
         }
@@ -1333,8 +1700,11 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             let path = disk_path(&bytes(a, b, 4096)?)?.unwrap();
             match f.rax {
                 sys::FS_OPEN => {
-                    let ino = crate::disk::open_mode(&path, c as u32, 0o666 & !p.mask)?;
-                    p.add(Object::Disk(Rc::new(ino), c as u32, Rc::default()))?
+                    let flags = c as u32;
+                    let mode = if flags & abi::fs::PRIVATE_CREATE != 0 { 0o600 } else { abi::fs::creation_mode(d as u64, 0o666) };
+                    let flags = flags & !abi::fs::PRIVATE_CREATE;
+                    let ino = crate::disk::open_mode(&path, flags, mode & !p.mask)?;
+                    p.add(Object::Disk(Rc::new(ino), flags, Rc::default()))?
                 }
                 sys::FS_STAT => {
                     if d < 64 {
@@ -1344,7 +1714,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     0
                 }
                 _ => {
-                    crate::disk::mkdir_mode(&path, 0o777 & !p.mask)?;
+                    crate::disk::mkdir_mode(&path, abi::fs::creation_mode(c as u64, 0o777) & !p.mask)?;
                     0
                 }
             }
@@ -1493,6 +1863,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             put_stat(root, c, d, &node.stat())?;
             0
         }
+        sys::FS_MKDIR => return Err(err::READ_ONLY),
         sys::FS_OPEN => {
             let raw=bytes(a,b,4096)?;
             if let Some(node)=crate::removable::path(&raw){
@@ -1603,8 +1974,19 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if c == 0 {
                 0
             } else if let Some(byte) = crate::console::try_input() {
-                root.copy_out(b, &[byte])?;
-                1
+                // A Linux terminal reader may interpret a lone ESC as a complete
+                // key. Include already queued bytes of a cursor or function key.
+                let mut bytes = [byte; 64];
+                let mut n = 1;
+                // The native console relay also forwards these sequences
+                // to LinuxRun. Keep a queued key in one channel message.
+                while n < c.min(bytes.len()) {
+                    let Some(next) = crate::console::try_input() else { break };
+                    bytes[n] = next;
+                    n += 1;
+                }
+                root.copy_out(b, &bytes[..n])?;
+                n as i64
             } else {
                 return Err(err::SHOULD_WAIT);
             }
@@ -1642,6 +2024,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             }
             let (mut l, mut r) = Endpoint::pair();
             l.terminal=b!=0; r.terminal=b!=0;
+            if b != 0 {
+                l.tty = Some(Default::default());
+                r.tty = l.tty.clone();
+            }
             if p.handles.iter().flatten().count()+2 > p.nofile {
                 return Err(err::LIMIT);
             }
@@ -1751,10 +2137,10 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if id <= 6 || id == current.pid || state.display_client || state.auth != 0 || p.uid != 0 && p.uid != state.uid {
                 return Err(err::ACCESS);
             }
-            p.add(Object::Child(id, state.exit.clone(), Arc::downgrade(&target)))?
+            p.add(Object::Child(id, state.exit.clone(), Arc::downgrade(&target), state.pgid.clone(), state.event.clone()))?
         }
         sys::PROCESS_KILL => {
-            let Object::Child(pid, status, target) = p.get(a)? else {
+            let Object::Child(pid, status, target, _, _) = p.get(a)? else {
                 return Err(err::WRONG_TYPE);
             };
             if status.get().is_some() { return Ok(Some(0)); }
@@ -1819,6 +2205,7 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     (crate::disk::read(ino, 0, &mut buf).ok()? == len).then_some(buf)
                 })
             });
+            let mut library = None;
             // Validate mutable native binaries before the bootstrap loader maps them.
             let data = module.as_deref().unwrap_or(data);
             let data = if policy.digest().is_some() && data.starts_with(yarix_update::ypkg::MAGIC) {
@@ -1842,7 +2229,27 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                     .iter()
                     .map(|seg| ((seg.vaddr % 4096) + seg.memsz).div_ceil(4096))
                     .sum();
-                if pages.saturating_add(1536) > memory::available() {
+                let mut required = pages;
+                if let Some(link) = &parsed.link {
+                    if link.provider { return Err(err::BAD_ELF); }
+                    let image = program(link.path.as_bytes()).ok_or(err::NOT_FOUND)?;
+                    let provider = elf::parse(&|off, out| {
+                        let end = off.checked_add(out.len()).ok_or(err::BAD_ELF)?;
+                        out.copy_from_slice(image.get(off..end).ok_or(err::BAD_ELF)?);
+                        Ok(())
+                    }, image.len(), 62, CODE, err::BAD_ELF)?;
+                    if !parsed.accepts(&provider) { return Err(err::BAD_ELF); }
+                    let group = threads().find_map(|(task, _)| task.root.4.get()
+                        .filter(|text| core::ptr::eq(text.image, image)).cloned())
+                        .unwrap_or_else(|| Rc::new(memory::Text { image, pages: Vec::new() }));
+                    for seg in &provider.segments {
+                        if group.pages.is_empty() || seg.flags & elf::PF_W != 0 {
+                            required += ((seg.vaddr % 4096) + seg.memsz).div_ceil(4096);
+                        }
+                    }
+                    library = Some((group, provider));
+                }
+                if required.saturating_add(1536) > memory::available() {
                     return Err(err::NO_MEMORY);
                 }
             }
@@ -1876,7 +2283,18 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
             if memory::available() < 1536 || s.queue.len() + s.parked.len() >= 64 {
                 return Err(err::NO_MEMORY);
             }
-            let id = s.next_pid;
+            let exec = b == usize::MAX;
+            if exec && (linux || policy.bits() != 0 || p.sandbox.bits() != 0 ||
+                current.id != current.pid || p.workers.iter().any(|w| w.strong_count() != 0) ||
+                p.auth != 0 || p.display_client) { return Err(err::UNSUPPORTED); }
+            let id = if exec { current.pid } else { s.next_pid };
+            let group = match b {
+                usize::MAX => p.pgid.get(),
+                0 => p.pgid.get(),
+                1 => (id - 5) as u64,
+                n if group_exists((n - 1) as u64) => (n - 1) as u64,
+                _ => return Err(err::ACCESS),
+            };
             let name = if req.name_len != 0 {
                 bytes(req.name as _, req.name_len as _, abi::limits::PROCESS_NAME_MAX)?
             } else { Vec::new() };
@@ -1893,18 +2311,20 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                         .filter(|text| core::ptr::eq(text.image, image)).cloned())
                         .unwrap_or_else(|| Rc::new(memory::Text { image, pages: Vec::new() }))
                 });
-                load_thread(s.image, id, Some(data), &args, moved, text)
+                load_thread(s.image, id, Some(data), &args, moved, text, library)
             };
             if !name.is_empty() && let Some(task) = Arc::get_mut(&mut child) {
                 task.name.fill(0);
                 task.name[..name.len()].copy_from_slice(&name);
             }
             // SAFETY: child is newly initialized and has never run.
-            let status = unsafe {
+            let (status, child_group, event) = unsafe {
                 let state = &mut *child.process.get();
                 let confined = policy.bits()!=0;
                 state.sandbox=policy;
                 state.parent = (current.pid - 5) as u64;
+                state.pgid.set(group);
+                state.sid = p.sid;
                 state.nice = p.nice;
                 state.nofile = p.nofile;
                 state.uid = p.uid;
@@ -1942,12 +2362,29 @@ pub(super) fn call(s: &mut Scheduler, f: &Frame) -> Result<Option<i64>, i64> {
                 state.terminal=!confined && path.as_slice()==b"/bin/terminal";
                 state.display_client = !confined && path.as_slice() == b"/bin/compositor";
                 state.module_updater = !confined && matches!(p.uid, 0 | 1000) && path.as_slice() == b"/bin/update";
-                state.exit.clone()
+                (state.exit.clone(), state.pgid.clone(), state.event.clone())
             };
+            if exec {
+                // SAFETY: new image is private. Keep the original wait handle and identity.
+                unsafe {
+                    let cp = &mut *child.process.get();
+                    cp.parent = p.parent;
+                    cp.pgid = p.pgid.clone();
+                    cp.exit = p.exit.clone();
+                    cp.event = p.event.clone();
+                    cp.mask = p.mask;
+                    *f = *child.context.get();
+                    *fp = *child.fp.get();
+                }
+                linux::set_fs(0);
+                s.retired = Some(current.clone());
+                s.current = child;
+                return Ok(Some(f.rax as i64));
+            }
             if path.as_slice() == b"/bin/update" {
                 s.updater = Some(Rc::downgrade(&status));
             }
-            let h = p.add(Object::Child(id, status, Arc::downgrade(&child)))?;
+            let h = p.add(Object::Child(id, status, Arc::downgrade(&child), child_group, event))?;
             for id in ids {
                 p.handles[id - 1] = None;
             }

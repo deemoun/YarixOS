@@ -21,7 +21,7 @@ def boot(arch, disk, monitor=None):
                 "-device", "virtio-blk-pci,drive=d,disable-legacy=on"]
     if monitor is not None and arch == "arm64":
         args += ["-device", "virtio-gpu-device", "-device", "virtio-keyboard-device"]
-    args += ["-drive", f"if=none,id=d,format=raw,file={disk}", "-accel", "tcg", "-m", "512",
+    args += ["-drive", f"if=none,id=d,format=raw,file={disk}", "-accel", "tcg", "-m", "768" if arch == "x86_64" else "512",
              "-display", "none", "-nic", "none", "-serial", "stdio"]
     if monitor is None:
         args += ["-monitor", "none"]

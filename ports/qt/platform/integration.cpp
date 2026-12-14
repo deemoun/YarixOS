@@ -243,7 +243,12 @@ private:
                 if (e.a) {
                     desktopClipboard().focused = surface;
                     yarix_window_request_clipboard(surface);
-                } else if (desktopClipboard().focused == surface) desktopClipboard().focused = nullptr;
+                } else {
+                    // Each window drains a separate queue. A late focus loss
+                    // from the parent must not deactivate its new dialog.
+                    if (desktopClipboard().focused != surface) break;
+                    desktopClipboard().focused = nullptr;
+                }
                 Events::handleFocusWindowChanged(e.a ? window() : nullptr);
                 break;
             case YARIX_FILES:

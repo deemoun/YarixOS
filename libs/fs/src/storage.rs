@@ -195,6 +195,18 @@ impl<D: BlockDevice> Fs<D> {
                     b"unchanged\n".to_vec()
                 });
             }
+            "linkstat" => {
+                let (dir, name) = self.resolve_parent(volume_path(args)?)?;
+                let ino = self.raw_lookup(dir, name)?;
+                if self.inode(ino)?.flags & SYMBOLIC == 0 { return Err(Error::Invalid); }
+                let s = self.stat(ino)?;
+                let mut out = Vec::with_capacity(64);
+                for value in [s.ino, s.size, s.mode as u64, s.nlink as u64, s.uid as u64,
+                              s.gid as u64, s.crtime, s.mtime] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                return Ok(out);
+            }
             "readlink" => {
                 let mut v = self.readlink(volume_path(args)?)?;
                 v.push(b'\n');

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+sdk=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+arch=$(cat "$sdk/arch")
+configure=$1
+shift
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH
+export CC="$sdk/bin/yarix-cc" CXX="$sdk/bin/yarix-c++"
+export AR="$CC --ar" RANLIB="$CC --ranlib" PKG_CONFIG="$sdk/bin/yarix-pkg-config"
+export CFLAGS="${YARIX_CFLAGS:--Os}" CXXFLAGS="${YARIX_CXXFLAGS:--Os}"
+export CPPFLAGS="${YARIX_CPPFLAGS:-}" LDFLAGS="${YARIX_LDFLAGS:-}" LIBS="${YARIX_LIBS:-}"
+exec "$configure" --build="$(clang -dumpmachine | sed "s/^arm64-/aarch64-/")" --host="$arch-unknown-none" "$@"

@@ -711,15 +711,53 @@ packages retain their own licences. See the [port sources](ports/) and
 [distribution notices](assets/licenses/). The fonts baked into the image, Lato and Source
 Code Pro, are under the SIL Open Font License 1.1 (see `assets/fonts`).
 
+## Shell startup and PATH
+
+Interactive YarixOS `sh` reads `/etc/profile`, then `$HOME/.profile`, then
+`$HOME/.shrc`. Check `echo "$HOME"` for your startup directory. User startup
+files must belong to the current account and must not be group- or world-writable.
+A script or `sh -c` inherits exported variables and skips the startup files.
+
+For example, add these lines to `~/.profile` to keep system commands first.
+
+```sh
+export PATH="$PATH:$HOME/bin"
+export LINUX_PATH="/linux/bin:$HOME/linux-tools"
+```
+
+Open a new Terminal or run `. ~/.profile` to apply the changes. Check resolution
+with `command -v mycmd`. Use `~/.shrc` for shell functions and other interactive
+settings. `LINUX_PATH` configures the BusyBox shell opened through LinuxRun,
+which also appends installed app command directories.
+
+## Bash Terminal
+
+Choose **Developer tools → Bash Terminal** or type `bash` in Terminal.
+Use `exit` to close a dedicated Bash window or return to the native shell.
+The default Terminal still starts YarixOS `sh`.
+
+```sh
+bash --version
+bash -c 'values=(one two); echo "${values[1]}"'
+terminal /bin/bash -i
+```
+
+GNU Bash 5.2.15 runs through LinuxRun on ARM64 and x86_64. It uses
+`/data/home/.bashrc` for interactive startup. Its PATH contains
+`/linux/workbench/libexec` and `/linux/bin`. Run native YarixOS commands
+from the default shell. To run a script directly with Bash, use
+`bash /data/example.sh`. LinuxRun signal delivery and job control remain
+partial. Use the native shell for Ctrl-Z, fg and bg.
+
 ## Directory Navigator
 
-Open **Directory Navigator** from the launcher or type `dn` in Terminal. The guest uses DN’s classic palette and three-column Brief view. Tab switches panes, Up/Down selects a neighboring entry, Left/Right moves by one column, and Enter opens the selected folder or launches a native executable. Desktop apps open their own windows, and command-line programs open in a separate terminal. Press T for the built-in Tetris game, then Q to return to the same panels. Q in the browser exits.
+Open **Directory Navigator** from the launcher or run `dn` in Terminal. YarixOS bundles the full [Directory Navigator 1.1.21](https://github.com/deemoun/Directory-Navigator/releases/tag/v1.1.21) Linux release for ARM64 and x86_64. LinuxRun starts it in your current directory with your account permissions. Use a terminal at least 80 columns by 25 rows. Esc closes the welcome dialog, Tab switches panels, F3 views a file and F10 exits.
 
-Cargo compiles the guest ports of [Directory Navigator](https://github.com/deemoun/Directory-Navigator) 1.1.21 (panel layout and game) and Turbo Vision 4.2.0 (list state and Unicode cell renderer) into the native ARM64 executable. The adapter for terminal I/O and file access lives in `user/dn`. See the [port sources and build details](ports/README.md). The game is based on work by RIT Research Labs. Based on TinyWeb Server by RIT Research Labs. [Distribution notices](assets/licenses/dn.txt).
+Run `ypkg info dn` for package details. See the [build notes](ports/README.md) for offline builds.
 
 ### Calculator application bundle
 
-Open **Applications** in the Files sidebar and double-click **Calculator.app**. In Directory Navigator, Enter opens the app and O browses its contents. Files also offers **Show Package Contents** in the app's context menu.
+Open **Applications** in the Files sidebar and double-click **Calculator.app**. Files also offers **Show Package Contents** in the app's context menu.
 
 Calculator remembers Standard or Scientific mode. The built-in bundle is read-only and uses `/data/AppSettings/com.yarixos.calculator/`. Copy the bundle into **Installed Apps** (`/data/Applications/`) or another writable folder for a portable copy with its own `Settings/`. Copies start with the settings present inside the folder you copy. The launcher discovers installed bundles when opened. The existing `/bin/calc` command opens the built-in Calculator.
 

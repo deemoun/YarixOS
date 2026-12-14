@@ -1,10 +1,8 @@
 # Linux programs in YarixOS
 
-In the ARM64 desktop Terminal, maximize the window with Alt+F10 and run
-`linuxrun /shared/dn`. The Shared directory must contain the ARM64 Linux
-Directory Navigator release as `dn`. The guest supplies its dynamic loader
-and libraries under `/linux/lib`. The command inherits the shell's working
-directory. F10 exits Directory Navigator.
+Run `dn` in the ARM64 or x86_64 Terminal to open the bundled Linux release in
+the current directory. F10 exits Directory Navigator. Use Alt+F10 to maximize
+a small Terminal window.
 
 Opening a file in DN submits its absolute guest path to /bin/xdg-open.
 The guest opens text files in Editor and DOS programs in DOSBox Pure.
@@ -55,7 +53,7 @@ The x86-64 image uses the upstream static musl BusyBox 1.35.0 binary.
 [Binary](https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox) · [Source](https://busybox.net/downloads/busybox-1.35.0.tar.bz2).
 
 Package copyright notices are in `licenses/`. See `SHA256SUMS` for the
-staged runtime digests. Directory Navigator is supplied separately.
+staged runtime digests.
 
 After building the release guest images, run
 `python3 xtask/tests/linux_compat.py arm64 --dn` and

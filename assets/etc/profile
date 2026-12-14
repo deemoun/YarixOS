@@ -1,0 +1,2 @@
+# Interactive YarixOS sh defaults. User overrides belong in ~/.profile or ~/.shrc.
+export PATH="${PATH-/bin}"

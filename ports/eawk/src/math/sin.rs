@@ -85,4 +85,3 @@ fn test_near_pi() {
     let result = force_eval!(result);
     assert_eq!(result, sx);
 }
-

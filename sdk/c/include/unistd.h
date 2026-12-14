@@ -12,12 +12,15 @@ extern "C" {
 #endif
 ssize_t read(int fd, void *buffer, size_t count);
 ssize_t write(int fd, const void *buffer, size_t count);
+ssize_t pread(int, void *, size_t, off_t);
+ssize_t pwrite(int, const void *, size_t, off_t);
 off_t lseek(int fd, off_t offset, int whence);
 int close(int fd);
 int dup(int fd);
 int dup2(int fd, int target);
 char *getcwd(char *buffer, size_t size);
 int chdir(const char *path);
+int chown(const char *, uid_t, gid_t);
 int unlink(const char *path);
 ssize_t readlink(const char *path, char *buffer, size_t size);
 int truncate(const char *path, off_t length);
@@ -37,6 +40,20 @@ int fsync(int);
 int fdatasync(int);
 int ftruncate(int, off_t);
 pid_t getpid(void);
+pid_t fork(void);
+int execve(const char *, char *const [], char *const []);
+int execv(const char *, char *const []);
+int execvp(const char *, char *const []);
+void _exit(int) __attribute__((noreturn));
+pid_t getppid(void);
+pid_t getpgrp(void);
+pid_t getsid(pid_t);
+pid_t setsid(void);
+pid_t tcgetpgrp(int);
+int tcsetpgrp(int, pid_t);
+pid_t tcgetsid(int);
+pid_t getpgid(pid_t);
+int setpgid(pid_t, pid_t);
 uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
@@ -46,8 +63,16 @@ gid_t getegid(void);
 #define W_OK 2
 #define R_OK 4
 int access(const char *, int);
+#ifdef __YARIX_STAT_V2
+int link(const char *, const char *) __asm__("yarix_link");
+#else
 int link(const char *, const char *);
+#endif
+#ifdef __YARIX_STAT_V2
+int symlink(const char *, const char *) __asm__("yarix_symlink");
+#else
 int symlink(const char *, const char *);
+#endif
 int gethostname(char *, size_t);
 #endif
 #ifdef __cplusplus

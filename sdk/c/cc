@@ -13,7 +13,7 @@ case "$target" in x86_64-*) cpu_flags="-mcmodel=large -mno-red-zone"; image_flag
 (cd "$root" && cargo build --target-dir "$build_dir" --locked --release --target "$target" -p yarix-c ${YARIX_C_FEATURES:+--features "$YARIX_C_FEATURES"})
 lld=$(cd "$root" && rustc --print sysroot)/lib/rustlib/$(cd "$root" && rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
 compile() {
-    "${CLANG:-clang}" --target="${YARIX_C_TARGET:-$triple}" $cpu_flags -DUNIX -D__YARIXOS__ -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector -Os -I"$sdk/include" -c "$1" -o "$2"
+    "${CLANG:-clang}" --target="${YARIX_C_TARGET:-$triple}" $cpu_flags -DUNIX -D__YARIX_STAT_V2 -D__YARIXOS__ -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector -Os -I"$sdk/include" -c "$1" -o "$2"
 }
 case "$1" in
     *.cpp|*.cc|*.cxx)
@@ -34,7 +34,16 @@ case "$1" in
 esac
 output=$3
 shift 3
-for src in open stdio strings; do compile "$sdk/src/$src.c" "$tmp/$src.o"; done
+# When the remaining inputs are SDK DSOs, resolve their functions at startup.
+case "${1:-}" in
+    *.so|*.so.*)
+        python3 "$sdk/imports.py" "$triple" "$tmp" "$@"
+        compile "$tmp/imports.c" "$tmp/imports.o"
+        compile "$tmp/note.S" "$tmp/note.o"
+        set -- --wrap=main
+        ;;
+esac
+for src in open stdio strings posix unix; do compile "$sdk/src/$src.c" "$tmp/$src.o"; done
 strip=
 if [ -n "${YARIX_ARCH:-}" ] && [ "${YARIX_DEBUG:-0}" = 0 ]; then strip=--strip-debug; fi
 "$lld" -flavor gnu $image_flag $strip -static --gc-sections -z max-page-size=4096 -z separate-loadable-segments -e _start \

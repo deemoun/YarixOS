@@ -34,6 +34,47 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             match a[0] {
                 UID => Ok(caller as u64),
                 PID => Ok(p.pid()),
+                SIGNAL_ENTRY if a[1] < limits::USER_END as u64 => {
+                    p.signal_entry.store(a[1], core::sync::atomic::Ordering::Release);
+                    Ok(0)
+                }
+                CHILD_EVENT => Ok(p.get::<proc::Process>(a[1] as u32, rights::WAIT)?.take_event(a[2])),
+                GETSID => {
+                    let target = if a[1] == 0 { p.clone() } else { proc::find(a[1]).ok_or(Error::NOT_FOUND)? };
+                    Ok(target.sid.load(Relaxed))
+                }
+                SETSID => p.new_session(),
+                TTY_GROUP if p.get::<proc::Process>(a[1] as u32, rights::READ).is_ok() => {
+                    let child = p.get::<proc::Process>(a[1] as u32, rights::READ)?;
+                    if child.parent_pid() != p.pid() { return Err(Error::ACCESS); }
+                    let linux = child.linux.as_ref().ok_or(Error::WRONG_TYPE)?;
+                    let group = linux.foreground.lock().load(Acquire);
+                    Ok(group)
+                }
+                TTY_SIZE..=TTY_SESSION => {
+                    let ch = p.get::<crate::object::channel::Channel>(a[1] as u32, 0)?;
+                    let sid = p.sid.load(Relaxed);
+                    ch.tty().ok_or(Error::WRONG_TYPE)?.control(a[0], a[2], p.pid(), sid, p.group(),
+                        |g| proc::all_processes().iter().any(|q| q.group() == g &&
+                            q.sid.load(Relaxed) == sid && !q.is_terminated())).map_err(Error)
+                }
+                PPID => Ok(p.parent_pid()),
+                GETPGID | SETPGID => {
+                    let target = if a[1] == 0 { p.clone() } else {
+                        proc::find(a[1]).ok_or(Error::NOT_FOUND)?
+                    };
+                    if a[0] == GETPGID { return Ok(target.group()); }
+                    if target.pid() != p.pid() {
+                        if target.parent_pid() != p.pid() { return Err(Error::NOT_FOUND); }
+                        if target.sid.load(Relaxed) != p.sid.load(Relaxed) { return Err(Error::ACCESS); }
+                        if !target.before_exec.load(core::sync::atomic::Ordering::Acquire) {
+                            return Err(Error::ACCESS);
+                        }
+                    }
+                    target.set_group(a[2])?;
+                    Ok(0)
+                }
+                CHILD_PGID => Ok(p.get::<proc::Process>(a[1] as u32, yarixos_abi::rights::READ)?.group()),
                 PROCESS_NICE | BACKGROUND => {
                     let h = u32::try_from(a[1]).map_err(|_| Error::INVALID)?;
                     p.get::<Resource>(h, rights::OPEN_PROCESS)?;
@@ -54,6 +95,18 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                 NOFILE if a[1] >= 4 && a[1] <= p.nofile.load(Relaxed) => {
                     p.with_handles(|table| table.lower_limit(a[1] as usize));
                     Ok(p.nofile.fetch_min(a[1], Relaxed))
+                }
+                // Bit 63 selects group peers. libc delivers to the caller last.
+                SIGNAL if a[1] >> 63 != 0 => {
+                    let group = a[1] & !(1 << 63);
+                    let mut result = Err(Error::NOT_FOUND);
+                    for peer in proc::all_processes() {
+                        if peer.pid() != p.pid() && peer.group() == group && !peer.is_terminated() {
+                            let sent = proc::signal(peer.pid(), a[2]);
+                            if result.is_err() { result = sent; }
+                        }
+                    }
+                    result.map(|_| 0)
                 }
                 SIGNAL => proc::signal(a[1], a[2]).map(|_| 0),
                 CRASH_TRACE => {
@@ -135,7 +188,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         }
         sys::FS_MKDIR => {
             let p = path(a[0], a[1])?;
-            ops::mkdir(&p)?;
+            let mode = vfs::creation_mode(a[2], 0o777);
+            ops::mkdir_mode(&p, mode & !(proc::caller_mask() as u16))?;
             fs::activity::note("Mkdir", &p, None, None);
             Ok(0)
         },
@@ -168,6 +222,20 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             put(a[2], a[3], &ops::statfs(&p)?)
         }
         sys::FS_SYNC => fs::sync_all().map(|_| 0),
+        sys::FILE_CHMOD => {
+            if a[1] > 0o3777 { return Err(Error::INVALID); }
+            let f = file(a[0], 0)?;
+            if f.filesystem().is_some_and(|fs| fs.read_only()) { return Err(Error::READ_ONLY); }
+            f.node().chmod(a[1] as u16)?;
+            Ok(0)
+        }
+        sys::FILE_LOCK => {
+            if !matches!(a[1], 1 | 2 | 5 | 6 | 8 | 12) { return Err(Error::INVALID); }
+            match super::linux::flock(file(a[0], 0)?, a[1] | 4) {
+                Err(Error::SHOULD_WAIT) if a[1] & 4 == 0 => Err(Error::UNSUPPORTED),
+                result => result,
+            }
+        }
         sys::FILE_STAT => {
             let f = file(a[0], 0)?;
             put_stat(a[1], a[2], &f.stat()?)

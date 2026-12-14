@@ -30,4 +30,3 @@ pub fn scalbn(x: f64, mut n: i32) -> f64 {
     }
     y * f64::from_bits(((0x3ff + n) as u64) << 52)
 }
-

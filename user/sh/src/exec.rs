@@ -360,7 +360,7 @@ impl Shell {
             if !plain && let Some(f) = self.funcs.get(argv[0].as_str()).cloned() {
                 return self.call(f, argv, assigns, &c.redirs);
             }
-            if is_builtin(&argv[0]) {
+            if is_builtin(&argv[0]) && !(self.mode == Mode::Interactive && argv[0] == "sleep") {
                 return self.run_builtin(&argv, &assigns, &c.redirs);
             }
         }
@@ -515,11 +515,12 @@ impl Shell {
             Ok(o) => o,
             Err(f) => return f,
         };
+        let builtin = self.mode == Mode::Interactive && argv[0] == "sleep";
         let p = Proc {
             argv,
             assigns,
             redir,
-            builtin: false,
+            builtin,
         };
         let mut kids = Vec::with_capacity(1);
         let mut codes = Vec::with_capacity(1);
@@ -553,7 +554,7 @@ impl Shell {
             if self.mode == Mode::Interactive
                 && !self.interrupted
                 && let (Some(c), Some(pid)) = (last, pid)
-                && c != 0
+                && c != 0 && kids[n - 1].is_some()
             {
                 eout!(self, "[{}] exited with {}\n", pid, c);
             }
@@ -586,7 +587,12 @@ impl Shell {
             && c.words
                 .first()
                 .and_then(|w| w.plain())
-                .is_some_and(|n| is_builtin(n) && !self.funcs.contains_key(n))
+                .is_some_and(|n| {
+                    // Blocking filters need a child so the shell can suspend
+                    // and resume the complete interactive pipeline.
+                    !(self.mode == Mode::Interactive && matches!(n, "cat" | "sleep"))
+                        && is_builtin(n) && !self.funcs.contains_key(n)
+                })
     }
 
     /// A pipeline of several commands.
@@ -689,10 +695,9 @@ impl Shell {
         let procs: Vec<_> = kids
             .into_iter()
             .flatten()
-            .map(Child::into_process)
             .collect();
         self.status = 0;
-        let Some(pid) = procs.last().map(|p| p.pid()) else {
+        let Some(pid) = procs.last().map(|p| p.process().pid()) else {
             return;
         };
         if self.mode == Mode::Interactive {
@@ -1118,6 +1123,9 @@ impl Shell {
             }
             let name = &st.argv[0];
             let job = Launch {
+                group: (self.mode == Mode::Interactive).then(|| {
+                    kids.iter().flatten().next().map_or(0, |k| k.process().pid() as u32)
+                }),
                 resource: self.root.as_ref(),
                 args: if st.builtin {
                     &st.argv[..]
@@ -1227,6 +1235,7 @@ enum Fail {
 
 /// One program to start: what it gets besides its path.
 struct Launch<'a> {
+    group: Option<u32>,
     resource: Option<&'a Handle>,
     args: &'a [String],
     assigns: &'a [(String, String)],
@@ -1269,6 +1278,7 @@ impl Launch<'_> {
         if let Some(e) = self.err {
             cmd = cmd.stderr(e.duplicate(rights::SAME)?);
         }
+        if let Some(group) = self.group { cmd = cmd.process_group(group); }
         cmd.spawn().map(|p| Child::new(p, ctl))
     }
 

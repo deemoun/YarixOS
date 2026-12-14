@@ -283,3 +283,36 @@ ktest!(
         assert!(tf.is_from_user());
     }
 );
+
+ktest!(
+    fn native_library_contract() {
+        let mut client = tiny_elf();
+        let record = 64 + 2 * 56;
+        put16(&mut client, 0x38, 3);
+        put32(&mut client, record, 0x6f595202);
+        put64(&mut client, record + 8, 512);
+        put64(&mut client, record + 32, 80);
+        client[528..539].copy_from_slice(b"libfoo.so.1");
+        client[560] = 42;
+        let parsed = parse_bytes(&client).unwrap();
+        assert_eq!(parsed.link.as_ref().unwrap().path, "/lib/libfoo.so.1");
+        assert!(!parsed.accepts(&parsed));
+
+        let mut library = client.clone();
+        put32(&mut library, record, 0x6f595201);
+        assert!(!parsed.accepts(&parse_bytes(&library).unwrap())); // overlapping pages
+        put64(&mut library, 0x18, 0x40_1000);
+        put64(&mut library, 64 + 16, 0x40_1000);
+        put64(&mut library, 64 + 56 + 16, 0x40_2000);
+        assert!(parsed.accepts(&parse_bytes(&library).unwrap()));
+        library[560] ^= 1;
+        assert!(!parsed.accepts(&parse_bytes(&library).unwrap()));
+        library[560] ^= 1;
+        library[538] = b'2';
+        assert!(!parsed.accepts(&parse_bytes(&library).unwrap()));
+        library[531] = b'/';
+        assert!(parse_bytes(&library).is_err());
+        put64(&mut client, record + 8, u64::MAX);
+        assert!(parse_bytes(&client).is_err());
+    }
+);

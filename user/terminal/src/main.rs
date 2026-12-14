@@ -370,6 +370,11 @@ impl App_ {
                     self.frame(); // scrolled back
                 }
             }
+            Action::Suspend => {
+                if let Some(ctl) = self.sess.control() {
+                    let _ = ctl.suspend();
+                }
+            }
             Action::Interrupt => {
                 self.term.scroll_to_bottom();
                 // A tty's INTR: never held back behind input waiting for room, which it
@@ -675,7 +680,7 @@ fn main() -> i32 {
     let hold = args.first() == Some(&"--hold");
     let args = &args[usize::from(hold)..];
     // Full-screen Linux programs such as Directory Navigator need at least 25 rows.
-    let rows = if matches!(args.first(), Some(&"linuxrun" | &"/bin/linuxrun")) { 28 } else { 24 };
+    let rows = 28;
     let cols = 80;
     let term = Terminal::with_fonts(cols, rows, Config::default(), regular, bold);
     let px = term.pixel_size_for(cols, rows);
@@ -724,6 +729,7 @@ fn main() -> i32 {
     let (app_name, icon) = match path.as_str() {
         "/bin/linuxrun" if rest.starts_with(&["/linux/bin/busybox", "sh"]) => ("Linux Shell", Icon::Terminal),
         "/bin/agent" => ("Agent", Icon::Agent),
+        "/bin/bash" => ("Bash Terminal", Icon::Terminal),
         "/bin/dn" => ("Directory Navigator", Icon::Navigator),
         _ => (TITLE, Icon::Terminal),
     };

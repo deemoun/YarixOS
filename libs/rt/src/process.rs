@@ -105,6 +105,7 @@ pub struct Command<'a> {
     cpu: u32,
     linux: bool,
     policy: u32,
+    group: Option<u32>,
     restriction: Option<alloc::vec::Vec<u8>>,
     env: crate::env::Changes,
     /// The error stream ([`Command::stderr`]), moved in after the other handles.
@@ -128,12 +129,19 @@ impl<'a> Command<'a> {
             cpu: CPU_ANY,
             linux: false,
             policy: 0,
+            group: None,
             restriction: None,
             env: crate::env::Changes::default(),
             stderr: None,
             declarations: Vec::new(),
             bad_arg: false,
         }
+    }
+
+    /// Place the child in a group before its first instruction. Zero creates a group.
+    pub fn process_group(mut self, group: u32) -> Self {
+        self.group = Some(group);
+        self
     }
 
     pub fn sandbox(mut self, flags: u32) -> Self {
@@ -265,7 +273,12 @@ impl<'a> Command<'a> {
     /// Starts the program. `INVALID` if [`Command::validate`] refuses it; `TOO_BIG` if
     /// arguments and environment take more than [`ARGS_ROOM`] bytes (with or without an
     /// error stream: the same command fits everywhere or nowhere).
-    pub fn spawn(mut self) -> Result<Process> {
+    pub fn spawn(self) -> Result<Process> { self.launch(false) }
+
+    /// Replace this image on success. Only a failed exec returns.
+    pub fn exec(self) -> Result<Process> { self.launch(true) }
+
+    fn launch(mut self, exec: bool) -> Result<Process> {
         if self.policy == 0 && !self.linux && matches!(self.path, "/bin/counter" | "/bin/lightsout") {
             if let Some(policy) = crate::sandbox::default_for(self.path) {
                 self = self.sandbox(policy);
@@ -313,7 +326,7 @@ impl<'a> Command<'a> {
             cpu: self.cpu,
             flags: self.policy | u32::from(self.linux),
         };
-        let r = sys::process_spawn(&a);
+        let r = if exec { sys::process_exec(&a) } else { sys::process_spawn_group(&a, self.group) };
         if r.is_ok() {
             for h in self.handles {
                 let _ = h.into_raw();

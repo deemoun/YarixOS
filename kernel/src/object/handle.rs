@@ -49,11 +49,13 @@ impl HandleEntry {
     }
 }
 
+#[derive(Clone)]
 struct Slot {
     generation: u16,
     entry: Option<HandleEntry>,
 }
 
+#[derive(Clone)]
 pub struct HandleTable {
     slots: Vec<Slot>,
     free: Vec<u16>,

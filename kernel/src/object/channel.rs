@@ -212,7 +212,7 @@ struct End {
 }
 
 struct Pair {
-    terminal: bool,
+    tty: Option<alloc::boxed::Box<yarixos_abi::PtyState>>,
     ends: [End; 2],
 }
 
@@ -241,7 +241,11 @@ impl Channel {
     }
 
     pub fn is_terminal(&self) -> bool {
-        self.pair.terminal
+        self.pair.tty.is_some()
+    }
+
+    pub fn tty(&self) -> Option<&yarixos_abi::PtyState> {
+        self.pair.tty.as_deref()
     }
 
     pub fn with_terminal(terminal: bool) -> (Arc<Channel>, Arc<Channel>) {
@@ -252,7 +256,7 @@ impl Channel {
             edges_ver: AtomicU64::new(0),
         };
         let pair = Arc::new(Pair {
-            terminal,
+            tty: terminal.then(Default::default),
             ends: [end(), end()],
         });
         LIVE_ENDPOINTS.fetch_add(2, Ordering::Relaxed);

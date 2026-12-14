@@ -958,6 +958,8 @@ impl Monitor {
         ui.set_visible(self.detail_empty, p.is_none());
         let Some(p) = p else { return };
         ui.set_text(self.detail_name, &p.name);
+        let status = yarixos_rt::fs::read_to_string(&format!("/proc/{}/status",p.pid)).unwrap_or_default();
+        let libraries = status.lines().find_map(|l|l.strip_prefix("Libraries:")).map(str::trim).unwrap_or("unknown");
         let summary = if p.sandbox == 0 {
             String::from("Sandbox off")
         } else {
@@ -967,7 +969,6 @@ impl Monitor {
             let toggle = |flag| if bits & flag != 0 { "on" } else { "off" };
             let cpu = if bits >> 16 == 0 { String::from("unlimited") } else { format!("{} s", bits >> 16) };
             // Only read counters for the selected process. The table uses the bulk syscall.
-            let status = yarixos_rt::fs::read_to_string(&format!("/proc/{}/status",p.pid)).unwrap_or_default();
             let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
             let mut used = String::from("?");
             if let Some(n) = field("SandboxBytes:").and_then(|v|v.parse().ok()) {
@@ -984,7 +985,7 @@ impl Monitor {
         ui.set_text(self.policy, &summary);
         ui.set_text(
             self.detail_ids,
-            &format!("PID {} \u{b7} parent {}", p.pid, p.parent),
+            &format!("PID {} \u{b7} parent {} · Libraries {libraries}", p.pid, p.parent),
         );
         let mut s = String::new();
         let mut v: [String; 6] = Default::default();

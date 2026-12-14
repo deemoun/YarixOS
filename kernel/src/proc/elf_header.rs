@@ -22,6 +22,37 @@ pub struct Segment {
 pub struct Parsed {
     pub entry: usize,
     pub segments: Vec<Segment>,
+    pub link: Option<Link>,
+}
+
+// Native fixed-address ABI. A program can import one versioned library from
+// the immutable image. Providers cannot themselves import other libraries.
+const PROVIDES: u32 = 0x6f595201;
+const NEEDS: u32 = 0x6f595202;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Link {
+    pub provider: bool,
+    pub path: alloc::string::String,
+    id: [u8; 32],
+}
+
+impl Parsed {
+    pub fn accepts(&self, library: &Parsed) -> bool {
+        let (Some(client), Some(export)) = (&self.link, &library.link) else {
+            return false;
+        };
+        let before = |a: &Segment, b: &Segment| {
+            (a.vaddr + a.memsz).next_multiple_of(PAGE_SIZE) <= (b.vaddr & !(PAGE_SIZE - 1))
+        };
+        !client.provider
+            && export.provider
+            && client.path == export.path
+            && client.id == export.id
+            && self.segments.iter().all(|a| {
+                library.segments.iter().all(|b| before(a, b) || before(b, a))
+            })
+    }
 }
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
@@ -72,10 +103,36 @@ pub fn parse_with_bias<E: Copy>(read: &dyn Fn(usize, &mut [u8]) -> Result<(), E>
     let mut ph = alloc::vec![0u8; ph_end - phoff];
     read(phoff, &mut ph)?;
 
+    let mut link = None;
     let mut segs: Vec<Segment> = Vec::new();
     for i in 0..phnum {
         let p = &ph[i * phentsize..(i + 1) * phentsize];
-        if u32_at(p, 0) != PT_LOAD {
+        let kind = u32_at(p, 0);
+        if matches!(kind, PROVIDES | NEEDS) {
+            let offset = u64_at(p, 8);
+            if bias != 0 || link.is_some() || u64_at(p, 32) != 80
+                || offset.checked_add(80).is_none_or(|end| end > size)
+            {
+                return Err(bad);
+            }
+            let mut bytes = [0; 64];
+            read(offset + 16, &mut bytes)?;
+            let end = bytes[..32].iter().position(|&c| c == 0).ok_or(bad)?;
+            let name = core::str::from_utf8(&bytes[..end]).map_err(|_| bad)?;
+            if !name.starts_with("lib") || !name.contains(".so.")
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                || bytes[end..32].iter().any(|&c| c != 0)
+            {
+                return Err(bad);
+            }
+            link = Some(Link {
+                provider: kind == PROVIDES,
+                path: alloc::format!("/lib/{name}"),
+                id: bytes[32..].try_into().map_err(|_| bad)?,
+            });
+            continue;
+        }
+        if kind != PT_LOAD {
             continue;
         }
         let s = Segment {
@@ -120,5 +177,6 @@ pub fn parse_with_bias<E: Copy>(read: &dyn Fn(usize, &mut [u8]) -> Result<(), E>
     Ok(Parsed {
         entry,
         segments: segs,
+        link,
     })
 }

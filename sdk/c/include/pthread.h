@@ -113,6 +113,31 @@ static inline int pthread_once(pthread_once_t *once,void (*fn)(void)) {
     }
     return 0;
 }
+typedef struct { pthread_mutex_t lock; pthread_cond_t cond; unsigned count, waiting, generation; } pthread_barrier_t;
+typedef int pthread_barrierattr_t;
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+static inline int pthread_barrier_init(pthread_barrier_t *b,const pthread_barrierattr_t *attr,unsigned count) {
+    if (!count) return EINVAL;
+    if (attr) return ENOTSUP;
+    b->lock=b->cond=b->waiting=b->generation=0;
+    b->count=count;
+    return 0;
+}
+static inline int pthread_barrier_wait(pthread_barrier_t *b) {
+    pthread_mutex_lock(&b->lock);
+    unsigned generation=b->generation;
+    int serial=(++b->waiting==b->count);
+    if(serial) {
+        b->waiting=0;
+        ++b->generation;
+        pthread_cond_broadcast(&b->cond);
+    } else while(generation==b->generation) pthread_cond_wait(&b->cond,&b->lock);
+    pthread_mutex_unlock(&b->lock);
+    return serial ? PTHREAD_BARRIER_SERIAL_THREAD : 0;
+}
+static inline int pthread_barrier_destroy(pthread_barrier_t *b) {
+    return b->waiting ? EBUSY : 0;
+}
 #ifdef __cplusplus
 }
 #endif

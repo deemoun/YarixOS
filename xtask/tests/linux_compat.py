@@ -47,7 +47,7 @@ def desktop_check(guest, monitor, check, dn):
     if not dn:
         change_timezone()
         return
-    guest.stdin.write(b"mkdir /data/dn-view; cd /data/dn-view; mkdir df; echo rescued > df/child; echo four > layout; terminal /bin/linuxrun /shared/dn &\r")
+    guest.stdin.write(b"mkdir /data/dn-view; cd /data/dn-view; mkdir df; echo rescued > df/child; echo four > layout; terminal /bin/dn &\r")
     guest.stdin.flush()
     wait_for(guest, b"terminal: first output painted")
     keys("alt-f10")
@@ -96,17 +96,14 @@ def run(arch, dn):
                     "-drive", f"if=none,id=d,format=raw,file={disk}", "-device", "virtio-blk-device,drive=d",
                     "-append", "net=off"]
             if dn:
-                if not (root / "Shared/dn").is_file():
-                    raise ValueError("--dn requires the ARM64 Linux executable in Shared/dn")
-                args += ["-device", "virtio-gpu-device", "-device", "virtio-keyboard-device", "-fsdev", "local,id=shared,path=Shared,security_model=none,readonly=on",
-                         "-device", "virtio-9p-device,fsdev=shared,mount_tag=shared"]
+                args += ["-device", "virtio-gpu-device", "-device", "virtio-keyboard-device"]
         else:
             provision(disk)
             args = ["qemu-system-x86_64", "-machine", "q35", "-boot", "d",
                     "-cdrom", "target/x86-native/YarixOS-x86_64.iso",
                     "-drive", f"if=none,id=d,format=raw,file={disk}",
                     "-device", "virtio-blk-pci,drive=d,disable-legacy=on"]
-        args += ["-rtc", "base=2026-12-10T00:00:00", "-m", "512", "-accel", "tcg", "-nic", "none", "-display", "none",
+        args += ["-rtc", "base=2026-12-10T00:00:00", "-m", "768" if arch == "x86_64" else "512", "-accel", "tcg", "-nic", "none", "-display", "none",
                  "-serial", "stdio"]
         if graphical:
             # Boot once with a saved desktop offset. The ARM64 case also seeds legacy DN permissions.
@@ -172,7 +169,7 @@ def run(arch, dn):
             check(bb + " sh -c '/linux/bin/false || echo child-failed'", "\nchild-failed\r\n")
             if dn:
                 check(bb + " stat -c %a /data/home/.local/share/Trash", "\n700\r\n")
-                check("linuxrun /shared/dn --version", "Directory Navigator ")
+                check("dn --version", "Directory Navigator ")
             check("linuxrun /linux/bin/busybox cat /data/missing-linux-trace-file || true", "No such file")
             check("bootlog", '"/data/missing-linux-trace-file" error errno=2 (no such file or directory)')
             if graphical:
@@ -183,7 +180,7 @@ def run(arch, dn):
                 guest.stdin.flush()
                 wait_for(guest, b"eventlog: window shown")
                 time.sleep(0.5)
-                for key in ["tab", "tab", "ret", "tab", "tab", "down", "down", "tab", "spc"]:
+                for key in ["tab", "tab", "ret", "tab", "tab", "tab", "down", "down", "tab", "spc"]:
                     monitor.sendall(f"sendkey {key} 50\n".encode())
                     time.sleep(0.2)
                 if dn:
@@ -203,7 +200,7 @@ def run(arch, dn):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arch", choices=("arm64", "x86_64"))
-    parser.add_argument("--dn", action="store_true", help="also launch Shared/dn on ARM64")
+    parser.add_argument("--dn", action="store_true", help="also launch the bundled Directory Navigator on ARM64")
     options = parser.parse_args()
     if options.dn and options.arch != "arm64":
         parser.error("--dn uses the ARM64 runtime")

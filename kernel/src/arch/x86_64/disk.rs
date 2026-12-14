@@ -487,6 +487,19 @@ pub fn chown_inode(ino: u64, uid: Option<u32>, gid: Option<u32>) -> Result<(), i
         fs.sync()
     })
 }
+pub fn set_times(ino: u64, created: u64, modified: u64) -> Result<(), i64> {
+    let now = crate::tasks::file_time_ns();
+    let timestamp = |value| match value {
+        yarixos_abi::fs::TIME_NOW => Some(now),
+        yarixos_abi::fs::TIME_OMIT => None,
+        n => Some(n),
+    };
+    with(|fs| {
+        fs.set_times(ino, timestamp(created), timestamp(modified))?;
+        fs.sync()
+    })
+}
+
 pub fn chmod(ino: u64, mode: u16) -> Result<(),i64> {
     with(|fs| { fs.set_mode(ino,mode)?; fs.sync() })
 }

@@ -307,6 +307,13 @@ impl Shell {
     /// `wait [pid]`: for the background jobs (or that one); `None` on Ctrl-C (the jobs go on
     /// running).
     fn wait(&mut self, args: &[&str]) -> Option<i32> {
+        if args.len() > 1 {
+            let mut result = 0;
+            for operand in args {
+                result = self.wait(core::slice::from_ref(operand))?;
+            }
+            return Some(result);
+        }
         let want = match args.first() {
             Some(a) => match a.parse::<u64>() {
                 Ok(p) => Some(p),
@@ -317,8 +324,13 @@ impl Shell {
             },
             None => None,
         };
-        if want.is_some_and(|p| !self.jobs.iter().any(|j| j.pid == p)) {
-            return Some(127);
+        if let Some(pid) = want {
+            if !self.jobs.iter().any(|j| j.pid == pid) {
+                let found = self.completed.iter().rposition(|&(id, _)| id == pid);
+                return Some(found.map_or(127, |i| self.completed.remove(i).1));
+            }
+        } else {
+            self.completed.clear();
         }
         self.flush_out();
         let mut status = 0;
@@ -331,13 +343,13 @@ impl Shell {
                 let done = j
                     .procs
                     .iter()
-                    .all(|p| matches!(p.try_wait(), Ok(Some(_)) | Err(_)));
+                    .all(|p| matches!(p.process().try_wait(), Ok(Some(_)) | Err(_)));
                 if done && want.is_none_or(|p| p == j.pid) {
                     let j = self.jobs.remove(i);
                     status = j
                         .procs
                         .last()
-                        .and_then(|p| p.try_wait().ok().flatten())
+                        .and_then(|p| p.process().try_wait().ok().flatten())
                         .map_or(0, status_of);
                 } else {
                     i += 1;
@@ -346,11 +358,17 @@ impl Shell {
             items.clear();
             for j in self.jobs.iter().filter(|j| want.is_none_or(|p| p == j.pid)) {
                 for p in &j.procs {
-                    items.push(wait_item(p, signals::TERMINATED));
+                    if matches!(p.process().try_wait(), Ok(None)) {
+                        items.push(wait_item(p.process(), signals::TERMINATED));
+                    }
                 }
             }
             if items.is_empty() {
-                return Some(status);
+                // A process may have exited between collection and building the wait set.
+                if self.jobs.iter().any(|j| want.is_none_or(|p| p == j.pid)) {
+                    continue;
+                }
+                return Some(if want.is_none() { 0 } else { status });
             }
             let t = items.len();
             if let Some(c) = &self.term.ctl {
@@ -359,7 +377,7 @@ impl Shell {
                 items.push(wait_item(&self.input, signals::READABLE));
             }
             if wait_many(&mut items, None).is_err() {
-                return Some(status);
+                return Some(1);
             }
             if items.len() > t && items[t].observed != 0 && self.check_interrupt() {
                 return None;

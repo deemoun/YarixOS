@@ -483,7 +483,13 @@ pub mod sys {
 
     /// One past the highest syscall number.
     pub const SANDBOX: u64 = 173;
-    pub const COUNT: u64 = 174;
+    /// Reserve a binary guest-local name and return its listener channel.
+    pub const LOCAL_BIND: u64 = 174;
+    /// Enable connection delivery on a bound listener handle.
+    pub const LOCAL_LISTEN: u64 = 175;
+    pub const FILE_CHMOD: u64 = 176;
+    pub const FILE_LOCK: u64 = 177;
+    pub const COUNT: u64 = 178;
     /// Adjust native framebuffer gain by signed 10% steps (20..100%), display handle required.
     pub const DISPLAY_BRIGHTNESS: u64 = 172;
     /// Native HDA input, MANAGE handle and a 100 ms stereo S16LE output buffer.
@@ -681,14 +687,28 @@ pub mod signals {
     /// Display: the mode was changed, or the host would like another one; re-query with
     /// `DISPLAY_INFO` (which clears it).
     pub const MODE_CHANGED: u32 = 1 << 6;
+    pub const STOPPED: u32 = 1 << 7;
+    pub const CONTINUED: u32 = 1 << 8;
 }
 
 /// `VM_MAP` / `VM_PROTECT` flags.
 pub mod vm {
+    /// VMO_CREATE with a source pointer in argument 2. Immutable snapshot, no write handle.
+    pub const LIBRARY: u64 = 0x4c49_4201;
+    pub const LIBRARY_MAX: usize = 8 << 20;
+    pub const DSO_START: usize = 0x20_0400_0000;
+    pub const DSO_STEP: usize = 2 * LIBRARY_MAX;
+    pub fn dso_slot(addr: usize) -> bool {
+        (DSO_START..DSO_START + 12 * DSO_STEP).contains(&addr) && addr.is_multiple_of(DSO_STEP)
+    }
     pub const READ: u32 = 1 << 0;
     pub const WRITE: u32 = 1 << 1;
     pub const EXEC: u32 = 1 << 2;
     pub const FIXED: u32 = 1 << 8;
+    /// Retain the same backing on native fork.
+    pub const SHARED: u32 = 1 << 9;
+    pub const FILE_SHARED: u64 = 0x5348_5201;
+    pub const LAZY: u64 = 0x4c41_5a01;
     pub const PAGE_SIZE: usize = 4096;
 }
 
@@ -711,6 +731,26 @@ pub mod identity {
     /// (OPEN_PROCESS resource, PID). Background only lowers priority.
     pub const PROCESS_NICE: u64 = 12;
     pub const BACKGROUND: u64 = 13;
+    pub const PPID: u64 = 14;
+    pub const GETPGID: u64 = 15;
+    pub const SETPGID: u64 = 16;
+    /// Query the final group through a waitable process handle, even after exit.
+    pub const CHILD_PGID: u64 = 17;
+    /// Returns an owned child handle to the parent, zero to the child.
+    pub const FORK: u64 = 18;
+    pub const SIGNAL_ENTRY: u64 = 19;
+    pub const SIGNAL_RETURN: u64 = 20;
+    pub const CHILD_EVENT: u64 = 21;
+    pub const GETSID: u64 = 22;
+    pub const SETSID: u64 = 23;
+    pub const TTY_SIZE: u64 = 24;
+    pub const TTY_RESIZE: u64 = 25;
+    pub const TTY_CLAIM: u64 = 26;
+    pub const TTY_GROUP: u64 = 27;
+    pub const TTY_FOREGROUND: u64 = 28;
+    pub const TTY_MODES: u64 = 29;
+    pub const TTY_SET_MODES: u64 = 30;
+    pub const TTY_SESSION: u64 = 31;
     pub const KEEP: u64 = u32::MAX as u64;
     pub const SU: u32 = 1;
     pub const PASSWD: u32 = 2;
@@ -742,6 +782,13 @@ pub mod fs {
     pub const APPEND: u32 = 1 << 5;
     /// `FS_OPEN`: must be a directory.
     pub const DIRECTORY: u32 = 1 << 6;
+    /// Restrict newly created regular files to the owner before publishing the inode.
+    /// Optional FS_OPEN argument 4 / FS_MKDIR argument 3, with low nine permission bits.
+    pub const MODE_PRESENT: u64 = 1 << 16;
+    pub fn creation_mode(value: u64, default: u16) -> u16 {
+        if value & !0o777 == MODE_PRESENT { value as u16 & 0o777 } else { default }
+    }
+    pub const PRIVATE_CREATE: u32 = 1 << 7;
     /// `FILE_SET_TIMES`: leave this time unchanged.
     pub const TIME_OMIT: u64 = u64::MAX;
     /// `FILE_SET_TIMES`: set this time to now.
@@ -1896,5 +1943,39 @@ pub mod sandbox {
     pub const fn valid(flags: u32) -> bool {
         flags & 3 == ENABLE && (flags & THREADS == 0 || flags & EXTENDED != 0) && flags & 0xff00 != 0
             && (flags & WRITE == 0 || flags & DATA != 0)
+    }
+}
+
+pub mod dso;
+
+/// Shared by the two terminal endpoints. Allocated only for terminal channels.
+#[derive(Default)]
+pub struct PtyState {
+    size: core::sync::atomic::AtomicU64,
+    modes: core::sync::atomic::AtomicU64,
+    owner: core::sync::atomic::AtomicU64,
+    group: core::sync::atomic::AtomicU64,
+}
+impl PtyState {
+    pub fn control(&self, op: u64, value: u64, pid: u64, sid: u64, pgid: u64,
+                   valid_group: impl FnOnce(u64) -> bool) -> Result<u64, i64> {
+        use core::sync::atomic::Ordering::{Acquire, Release, AcqRel};
+        use identity::*;
+        match op {
+            TTY_SIZE => return Ok(self.size.load(Acquire)),
+            TTY_RESIZE if value <= i64::MAX as u64 => self.size.store(value, Release),
+            TTY_MODES => return Ok(self.modes.load(Acquire)),
+            TTY_SET_MODES if value & !11 == 0 => self.modes.store(value, Release),
+            TTY_CLAIM if pid == sid => {
+                self.owner.compare_exchange(0, sid, AcqRel, Acquire).map_err(|_| err::ACCESS)?;
+                self.group.store(pgid, Release);
+            }
+            TTY_SESSION => return Ok(self.owner.load(Acquire)),
+            TTY_GROUP => return Ok(self.group.load(Acquire)),
+            TTY_FOREGROUND if self.owner.load(Acquire) == sid && valid_group(value) =>
+                self.group.store(value, Release),
+            _ => return Err(err::ACCESS),
+        }
+        Ok(0)
     }
 }

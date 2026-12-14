@@ -9,14 +9,16 @@ case "$arch" in
     x86_64) target=${YARIX_RUST_TARGET:-x86_64-unknown-none}; flags="-mno-red-zone -mcmodel=large";;
     *) exit 2;;
 esac
-out="$root/target/qt-sdk/$arch"
+out=${YARIX_RUNTIME_DIR:-"$root/target/qt-sdk/$arch"}
 mkdir -p "$out"
-cargo build --locked --release --target "$target" --target-dir "$out/cargo" -p yarix-c --features window
-cp "$out/cargo/$target/release/libyarix_c.a" "$out/"
-for src in open stdio strings; do
-    clang --target="$arch-none-elf" $flags -DUNIX -ffreestanding -Os -fno-stack-protector \
-        -ffunction-sections -fdata-sections -Isdk/c/include -c "sdk/c/src/$src.c" -o "$out/$src.o"
-done
+if [ -z "${YARIX_RUNTIME_DIR:-}" ]; then
+    cargo build --locked --release --target "$target" --target-dir "$out/cargo" -p yarix-c --features window
+    cp "$out/cargo/$target/release/libyarix_c.a" "$out/"
+    for src in open stdio strings; do
+        clang --target="$arch-none-elf" $flags -DUNIX -ffreestanding -Os -fno-stack-protector \
+            -ffunction-sections -fdata-sections -Isdk/c/include -c "sdk/c/src/$src.c" -o "$out/$src.o"
+    done
+fi
 host=$(rustc -vV | sed -n 's/^host: //p')
 ln -sf "$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld" "$out/ld.lld"
 

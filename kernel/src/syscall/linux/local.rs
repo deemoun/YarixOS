@@ -10,6 +10,21 @@ pub(super) mod names;
 static NAMES: SpinLock<names::Registry<Arc<Channel>>> = SpinLock::new(names::Registry::new());
 const RW: u32 = rights::BASIC | rights::READ | rights::WRITE;
 
+pub(in crate::syscall) fn native_bind(name: Vec<u8>, pid: u64) -> KResult<Arc<Channel>> {
+    if name.is_empty() { return Err(Error::INVALID); }
+    let (listener, sender) = Channel::create();
+    NAMES.lock().bind(&name, pid, sender, |e| !e.peer_closed())
+        .map_err(|e| if e == -98 { Error::ADDR_IN_USE } else { Error::LIMIT })?;
+    *listener.local.lock() = Some(Local::Bound(name));
+    Ok(listener)
+}
+
+pub(in crate::syscall) fn native_listen(listener: &Channel) -> KResult<()> {
+    let state = listener.local.lock();
+    let Some(Local::Bound(name)) = state.as_ref() else { return Err(Error::INVALID) };
+    NAMES.lock().listen(name).map_err(|_| Error::INVALID)
+}
+
 pub(in crate::syscall) fn native_connect(name: &[u8], pid: u64) -> KResult<Arc<Channel>> {
     let (server_pid, listener) = NAMES
         .lock()

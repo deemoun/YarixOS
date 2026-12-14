@@ -31,6 +31,8 @@ pub const GUARD: usize = 16 * PAGE_SIZE;
 struct Region {
     len: usize,
     vmo: Arc<Vmo>,
+    // Older private versions, newest last. The current VMO holds only dirty pages.
+    frozen: Option<Arc<alloc::vec::Vec<Arc<Vmo>>>>,
     /// Byte offset into the VMO of the region start.
     offset: usize,
     prot: u32,
@@ -54,6 +56,7 @@ impl Region {
         Self {
             len,
             vmo,
+            frozen: None,
             offset,
             prot,
             max_prot,
@@ -70,6 +73,7 @@ impl Clone for Region {
         Self {
             len: self.len,
             vmo: self.vmo.clone(),
+            frozen: self.frozen.clone(),
             offset: self.offset,
             prot: self.prot,
             max_prot: self.max_prot,
@@ -99,6 +103,7 @@ pub struct MemStats {
 }
 
 struct Inner {
+    provider: bool,
     aspace: Option<AddressSpace>,
     regions: BTreeMap<usize, Region>,
     next: usize,
@@ -282,11 +287,17 @@ impl Inner {
 }
 
 impl Vm {
+    pub fn set_provider(&self) { self.inner.lock().provider=true; }
+    pub fn libraries(&self) -> (bool, usize) {
+        let g=self.inner.lock();
+        (g.provider, g.regions.iter().filter(|(addr,r)|prot::dso_slot(**addr) && r.prot & prot::EXEC != 0).count())
+    }
     pub fn new() -> KResult<Self> {
         let aspace = AddressSpace::new().map_err(|_| Error::NO_MEMORY)?;
 
         Ok(Self {
             inner: SpinLock::new(Inner {
+                provider: false,
                 aspace: Some(aspace),
                 regions: BTreeMap::new(),
                 next: MMAP_BASE,
@@ -315,6 +326,43 @@ impl Vm {
             .user_root
             .store(root, core::sync::atomic::Ordering::Relaxed);
         crate::arch::mmu::activate_user_root(root);
+    }
+
+    /// Snapshot a single-threaded native process. Invalidate writable translations
+    /// before either task resumes. No private page bytes are copied on the common path.
+    pub(crate) fn fork_native(&self, child: &Self) -> KResult<()> {
+        let regions = self.inner.lock().regions.clone();
+        for (base, r) in regions {
+            if r.max_prot & prot::SHARED != 0 || r.max_prot & prot::WRITE == 0 || r.vmo.is_physical() {
+                child.map(r.vmo.clone(), r.offset, r.len, r.prot, r.max_prot, Some(base), r.stack)?;
+                continue;
+            }
+            let size = r.vmo.size();
+            let mut versions = r.frozen.as_deref().cloned().unwrap_or_default();
+            if r.vmo.committed() != 0 { versions.push(r.vmo.clone()); }
+            // Bound lookup depth even in long-lived parents which repeatedly fork.
+            if versions.len() > 8 {
+                let flat = Vmo::new_anon(size)?;
+                let mut buf = alloc::vec![0; PAGE_SIZE];
+                for off in (r.offset..r.offset + r.len).step_by(PAGE_SIZE) {
+                    if let Some(src) = versions.iter().rev().find(|v| v.page_if_committed(off / PAGE_SIZE).is_some()) {
+                        src.read(off, &mut buf)?;
+                        flat.write(off, &buf)?;
+                    }
+                }
+                versions = alloc::vec![flat];
+            }
+            let frozen = Some(Arc::new(versions));
+            let parent_pages = Vmo::new_anon(size)?;
+            child.map(Vmo::new_anon(size)?, r.offset, r.len, r.prot, r.max_prot, Some(base), r.stack)?;
+            child.inner.lock().regions.get_mut(&base).unwrap().frozen = frozen.clone();
+            let mut g = self.inner.lock();
+            g.unmap_pages(base, base + r.len);
+            let mut active = Region::new(parent_pages, r.len, r.offset, r.prot, r.max_prot, r.stack);
+            active.frozen = frozen;
+            g.regions.insert(base, active);
+        }
+        Ok(())
     }
 
     /// Share immutable regions and copy committed private pages at their original addresses.
@@ -556,6 +604,12 @@ impl Vm {
                 g.regions.get_mut(&k).expect("region").resident = 0;
                 continue;
             }
+            // Re-fault versioned pages so mprotect never grants write access to a snapshot.
+            if r.frozen.is_some() {
+                g.unmap_pages(k, k + r.len);
+                g.regions.get_mut(&k).unwrap().resident = 0;
+                continue;
+            }
             let flags = page_flags(p, &r.vmo);
             let a = g.aspace()?;
             for i in 0..r.len / PAGE_SIZE {
@@ -594,8 +648,26 @@ impl Vm {
         let page_va = addr & !(PAGE_SIZE - 1);
         let idx = (r.offset + (page_va - start)) / PAGE_SIZE;
         let vmo = r.vmo.clone();
-        let flags = page_flags(p, &vmo);
-        let pa = vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?;
+        let source = r.frozen.as_ref().and_then(|versions| {
+            if vmo.page_if_committed(idx).is_some() { return None; }
+            versions.iter().rev().find_map(|v| v.page_if_committed(idx).map(|pa| (v.clone(), pa)))
+        });
+        let mut flags = page_flags(p, &vmo);
+        let pa = match source {
+            Some((_, pa)) if !write => {
+                flags = page_flags(p & !prot::WRITE, &vmo);
+                pa
+            }
+            Some((src, _)) => {
+                let mut buf = alloc::vec![0; PAGE_SIZE];
+                src.read(idx * PAGE_SIZE, &mut buf).map_err(|_| FaultKind::OutOfMemory)?;
+                vmo.write(idx * PAGE_SIZE, &buf).map_err(|_| FaultKind::OutOfMemory)?;
+                let removed = g.unmap_pages(page_va, page_va + PAGE_SIZE);
+                g.regions.get_mut(&start).unwrap().resident -= removed;
+                vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?
+            }
+            None => vmo.page(idx).map_err(|_| FaultKind::OutOfMemory)?,
+        };
         if !tables_allowed() {
             return Err(FaultKind::OutOfMemory);
         }

@@ -112,7 +112,7 @@ impl<D: BlockDevice> Fs<D> {
         }
         Err(Error::Invalid)
     }
-    fn raw_lookup(&mut self, dir: Ino, name: &str) -> Result<Ino> {
+    pub(crate) fn raw_lookup(&mut self, dir: Ino, name: &str) -> Result<Ino> {
         let nm = valid_name(name)?;
         self.access(dir, 1)?;
         self.dir_inode(dir)?;

@@ -379,26 +379,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "directory-navigator"
-version = "1.1.21"
-
-[[package]]
 name = "diskutil"
 version = "0.2.0"
 dependencies = [
  "yarix-sdk",
  "yarixos-app",
  "yarixos-rt",
-]
-
-[[package]]
-name = "dn"
-version = "0.2.0"
-dependencies = [
- "directory-navigator",
- "turbo-vision",
- "yarixos-rt",
- "yarixos-wm",
 ]
 
 [[package]]
@@ -653,6 +639,14 @@ checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "block-padding",
  "hybrid-array",
+]
+
+[[package]]
+name = "ldd"
+version = "0.2.0"
+dependencies = [
+ "yarix-update",
+ "yarixos-rt",
 ]
 
 [[package]]
@@ -1241,13 +1235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "turbo-vision"
-version = "4.2.0"
-dependencies = [
- "unicode-width",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1258,12 +1245,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "uniq"
@@ -1449,6 +1430,7 @@ dependencies = [
 name = "yarix-update"
 version = "0.2.0"
 dependencies = [
+ "yarixos-abi",
  "yarixos-crypto",
 ]
 

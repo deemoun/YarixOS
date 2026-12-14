@@ -267,7 +267,10 @@ fn bind(h: u32, addr: u64) -> SysResult {
 }
 
 fn connect(h: u32, addr: u64, dl: u64) -> SysResult {
-    let a = read_addr(addr)?;
+    connect_addr(h, read_addr(addr)?, dl)
+}
+
+pub(super) fn connect_addr(h: u32, a: SocketAddr, dl: u64) -> SysResult {
     let s = socket(h, rights::WRITE)?;
     if s.kind() == Kind::Ping6 {
         return Err(Error::UNSUPPORTED);

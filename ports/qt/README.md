@@ -19,6 +19,24 @@ The stride comes from the image and may include row padding. Keep the latest
 dirty image until presentation succeeds. Frame acknowledgment permits another
 commit.
 
+## Native shared Qt runtime
+
+With both [FocusWriter](../focuswriter/README.md) and FeatherPad built for the
+target, the ARM64 and x86_64 image builders automatically package two small
+executables plus `/lib/libyarixqt.so.1`. Each application still has its own
+process, manifest, resources, settings and writable memory. Both use the same
+read-only code pages. There is no helper service. A single-editor build keeps
+its standalone binary. Set `YARIX_STATIC_QT=1` on an image build for the
+standalone versions of both editors. Recovery commands remain static.
+
+Build each port as usual first. Keep the unstripped binaries and Ninja build
+trees together. The final image step uses the same Clang, LLD, Ninja and Qt
+archives that built the ports, plus Python 3. Rebuild both ports before
+packaging after a Qt SDK upgrade. A shared client needs its matching runtime
+and cannot be copied independently to an older system image.
+
+See [the native link ABI and benchmark](shared/README.md) for details.
+
 ## FocusWriter 1.8.11
 
 The optional [FocusWriter port](../focuswriter/README.md) uses the same native Qt

@@ -10,8 +10,25 @@ pub struct Node {
     pub path: &'static str,
 }
 static NODES: Once<BTreeMap<&'static str, Node>> = Once::new();
+fn image_bytes() -> &'static [u8] {
+    // The image packer page-aligns each file. Preserve that alignment at link
+    // time so LinuxRun can map complete immutable file pages directly.
+    const BYTES: &[u8] = include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"), "/system.img"));
+    #[repr(C, align(4096))]
+    struct Image([u8; BYTES.len()]);
+    static IMAGE: Image = Image(*include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"), "/system.img")));
+    &IMAGE.0
+}
+
+/// Recover a static slice only when the loader's bytes belong to the boot image.
+pub fn immutable(data: &[u8]) -> Option<&'static [u8]> {
+    let image = image_bytes();
+    let start = (data.as_ptr() as usize).checked_sub(image.as_ptr() as usize)?;
+    image.get(start..start.checked_add(data.len())?)
+}
+
 pub fn mount() {
-    let data: &'static [u8] = include_bytes!(concat!(env!("YARIX_NATIVE_PROGRAMS"), "/system.img"));
+    let data = image_bytes();
     let u32at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
     let u64at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) as usize;
     assert_eq!(data[..8], format::MAGIC);

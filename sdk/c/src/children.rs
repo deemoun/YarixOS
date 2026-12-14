@@ -245,6 +245,16 @@ pub(super) fn restore() {
     if env::declared("cfdmap").is_none() {
         return;
     }
+    super::signals::restore_exec(env::declared("csig").unwrap_or(0));
+    if let Some(start) = env::declared("cchildren") {
+        let mut children = CHILDREN.lock();
+        for i in start..process::startup_handle_count().saturating_sub(1) {
+            if let Some(h) = process::take_startup_handle(i) {
+                let child = Process::from_handle(h);
+                if let Ok(info) = child.info() { children.push((info.pid as i32, Arc::new(child))); }
+            }
+        }
+    }
     let mut t = TABLE.lock();
     for (fd, slot) in t.iter_mut().enumerate() {
         let Some(meta) = env::declared(&format!("cfd{fd}")) else {
@@ -268,19 +278,34 @@ pub(super) fn restore() {
                 .and_then(|h| description(h, read, write).ok())
                 .map(Slot::new);
         }
+        if let Some(s) = slot
+            && let Some(size) = env::declared(&format!("pty{fd}"))
+            && let Some(file) = Arc::get_mut(&mut s.file)
+        {
+            file.pty = Some(terminal::Pty::new(size == 1));
+        }
     }
 }
+#[repr(C)]
+struct SpawnAttr { flags: i32, group: i32 }
+
 #[unsafe(no_mangle)]
 extern "C" fn posix_spawn(
     pid: *mut i32,
     path: *const c_char,
     actions: *const Actions,
-    attrs: *const u8,
+    attrs: *const SpawnAttr,
     argv: *const *const c_char,
     envp: *const *const c_char,
 ) -> i32 {
-    if !attrs.is_null() { return 95; }
-    yarix_spawn(pid, path, actions, argv, envp, ptr::null(), 0)
+    // SAFETY: optional attributes are initialized by the caller for this call.
+    let group = match unsafe { attrs.as_ref() } {
+        None | Some(SpawnAttr { flags: 0, .. }) => None,
+        Some(a) if a.flags != 2 => return 95,
+        Some(a) if a.group < 0 => return 22,
+        Some(a) => Some(a.group as u32),
+    };
+    spawn_impl(pid, path, actions, argv, envp, ptr::null(), 0, group, false)
 }
 
 #[unsafe(no_mangle)]
@@ -288,6 +313,49 @@ extern "C" fn yarix_spawn(
     pid: *mut i32, path: *const c_char, actions: *const Actions,
     argv: *const *const c_char, envp: *const *const c_char,
     cwd: *const c_char, detached: i32,
+) -> i32 {
+    spawn_impl(pid, path, actions, argv, envp, cwd, detached, None, false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fork() -> i32 {
+    finish((|| {
+        let mut children = CHILDREN.lock();
+        if children.len() >= limits::WAIT_MANY_MAX { return Err(11); }
+        let h = yarixos_rt::fs::raw::identity(yarixos_abi::identity::FORK, 0, 0).map_err(errno)?;
+        if h == 0 {
+            children.clear();
+            let mask = super::signals::mask();
+            super::signals::cleanup();
+            super::signals::inherit(mask);
+            return Ok(0);
+        }
+        // SAFETY: only the parent receives an owned nonzero process handle.
+        let child = Process::from_handle(unsafe { Handle::from_raw(h as u32) });
+        let id = child.pid() as i32;
+        children.push((id, Arc::new(child)));
+        Ok(id as i64)
+    })()) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn _exit(status: i32) -> ! { process::exit((status & 255) as i64) }
+
+#[unsafe(no_mangle)]
+extern "C" fn execve(path: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> i32 {
+    let e = spawn_impl(ptr::null_mut(), path, ptr::null(), argv, envp, ptr::null(), 0, None, true);
+    finish(Err(e)) as i32
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn execv(path: *const c_char, argv: *const *const c_char) -> i32 {
+    execve(path, argv, environ.load(Ordering::Acquire).cast())
+}
+
+fn spawn_impl(
+    pid: *mut i32, path: *const c_char, actions: *const Actions,
+    argv: *const *const c_char, envp: *const *const c_char,
+    cwd: *const c_char, detached: i32, group: Option<u32>, exec: bool,
 ) -> i32 {
     let run = || -> Result<()> {
         // SAFETY: caller supplies a valid pathname.
@@ -297,6 +365,7 @@ extern "C" fn yarix_spawn(
             .argv0(args.first().ok_or(22)?)
             .args(args.iter().skip(1).map(String::as_str))
             .env_clear();
+        if let Some(g) = group { cmd = cmd.process_group(g); }
         if !cwd.is_null() {
             // SAFETY: an optional child directory is a live C pathname.
             let directory = env::absolute(unsafe { paths::path(cwd)? });
@@ -334,6 +403,9 @@ extern "C" fn yarix_spawn(
                 let mode = (d.readable as usize) | ((d.writable as usize) << 1);
                 let position = if fd > 2 { index } else { 0 };
                 cmd = cmd.startup_number(&format!("cfd{fd}"), position * 4 + mode);
+                if let Some(pty) = &d.pty {
+                    cmd = cmd.startup_number(&format!("pty{fd}"), if pty.master { 1 } else { 2 });
+                }
                 let h = dup_handle(d)?;
                 if fd == 2 {
                     cmd = cmd.stderr(h);
@@ -351,6 +423,20 @@ extern "C" fn yarix_spawn(
         }
         if index + 1 > limits::SPAWN_HANDLES_MAX {
             return Err(7);
+        }
+        let signal_state = super::signals::exec_state();
+        if signal_state != 0 { cmd = cmd.startup_number("csig", signal_state); }
+        if exec {
+            // Stderr is appended last by Command. Preserve waitable children before it.
+            let children = CHILDREN.lock();
+            if index + children.len() + 1 > limits::SPAWN_HANDLES_MAX { return Err(7); }
+            if !children.is_empty() {
+                cmd = cmd.startup_number("cchildren", index);
+                for (_, child) in children.iter() {
+                    cmd = cmd.handle(child.as_handle().duplicate(yarixos_abi::rights::SAME).map_err(errno)?);
+                }
+            }
+            return cmd.exec().map(|_| ()).map_err(errno);
         }
         let mut children = CHILDREN.lock();
         if detached == 0 && children.len() >= limits::WAIT_MANY_MAX {
@@ -396,24 +482,36 @@ extern "C" fn yarix_child_fd(pid: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn wait(status: *mut i32) -> i32 {
+    waitpid(-1, status, 0)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
     finish((|| {
-        if options & !1 != 0 || pid == 0 || pid < -1 {
-            return Err(95);
-        }
+        if options & !11 != 0 { return Err(22); }
+        use yarixos_abi::identity::{GETPGID, CHILD_PGID};
+        use yarixos_rt::fs::raw::identity;
+        let group = match pid {
+            0 => Some(identity(GETPGID, 0, 0).map_err(errno)?),
+            ..=-2 => Some(pid.unsigned_abs() as u64),
+            _ => None,
+        };
         loop {
             let mut children = CHILDREN.lock();
             let mut pending = Vec::new();
             for i in 0..children.len() {
                 let (id, child) = &children[i];
-                if pid != -1 && pid != *id {
+                if pid > 0 && pid != *id { continue; }
+                if let Some(g) = group
+                    && identity(CHILD_PGID, child.as_handle().raw() as u64, 0).map_err(errno)? != g {
                     continue;
                 }
                 if let Some(code) = child.try_wait().map_err(errno)? {
                     let (id, _) = children.swap_remove(i);
                     if !status.is_null() {
                         let encoded = match code {
-                            -15 | -9 | -2 | -1 => -code as i32,
+                            -15 | -12 | -10 | -9 | -2 | -1 => -code as i32,
                             _ => ((code as i32) & 255) << 8,
                         };
                         // SAFETY: optional writable int supplied by caller.
@@ -421,18 +519,32 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
                     }
                     return Ok(id as i64);
                 }
+                if options & 10 != 0 {
+                    let event = identity(yarixos_abi::identity::CHILD_EVENT,
+                        child.as_handle().raw() as u64, options as u64).map_err(errno)?;
+                    if event != 0 {
+                        if !status.is_null() {
+                            // SAFETY: caller supplies a writable status slot when nonnull.
+                            unsafe { status.write(event as i32) };
+                        }
+                        return Ok(*id as i64);
+                    }
+                }
                 pending.push(child.clone());
             }
             drop(children);
             if pending.is_empty() {
                 return Err(10);
             }
-            if options == 1 {
+            if options & 1 != 0 {
                 return Ok(0);
             }
+            let mut mask = yarixos_abi::signals::TERMINATED;
+            if options & 2 != 0 { mask |= yarixos_abi::signals::STOPPED; }
+            if options & 8 != 0 { mask |= yarixos_abi::signals::CONTINUED; }
             let mut waits: Vec<_> = pending
                 .iter()
-                .map(|c| wait_item(c.as_handle(), yarixos_abi::signals::TERMINATED))
+                .map(|c| wait_item(c.as_handle(), mask))
                 .collect();
             wait_many(&mut waits, None).map_err(errno)?;
         }

@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>ldd</title>
+<h1>ldd — Inspect a native executable or shared library</h1>
+<h2>Syntax</h2><pre>ldd PATH</pre>
+<p>Reads ELF metadata without launching the file. Shows SDK startup imports, the fixed native provider and build identifier, or the SONAME and direct DT_NEEDED entries of an SDK library. A path under /lib indicates file presence only. Use ypkg libs NAME for the signed package dependency set. Optional runtime opens may vary.</p>
+<h2>Examples</h2><pre>ldd /Applications/FeatherPad.app/bin/featherpad
+ldd /lib/libmath.so.1
+ypkg libs calculator</pre>
+<p>Returns 1 for unreadable or unsupported input. For Linux binaries use linuxrun.</p>

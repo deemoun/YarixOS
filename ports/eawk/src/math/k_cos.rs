@@ -59,4 +59,3 @@ pub(crate) fn k_cos(x: f64, y: f64) -> f64 {
     let w = 1.0 - hz;
     w + (((1.0 - w) - hz) + (z * r - x * y))
 }
-

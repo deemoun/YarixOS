@@ -16,6 +16,7 @@ mod arch;
 mod modules;
 mod bootlog;
 mod linux_statx;
+mod linux_tty;
 mod accounts;
 mod crash;
 mod sandbox;

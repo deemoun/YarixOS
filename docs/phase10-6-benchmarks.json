@@ -1,0 +1,324 @@
+{
+  "qemu": "11.1.4",
+  "vcpus": 1,
+  "memory_mib": 768,
+  "free_kib_order": [
+    "desktop",
+    "FeatherPad",
+    "both"
+  ],
+  "startup_ms_order": [
+    "FeatherPad",
+    "FocusWriter"
+  ],
+  "10.4": {
+    "aarch64": {
+      "system_bytes": 151248896,
+      "files": {
+        "lib/libyarixqt.so.1": 16320992,
+        "Applications/FeatherPad.app/bin/featherpad": 1122144,
+        "Applications/FeatherPad.app/app.json": 147,
+        "Applications/FocusWriter.app/bin/focuswriter": 1144101,
+        "Applications/FocusWriter.app/app.json": 151,
+        "Applications/FocusWriter.app/share/viewer": 1,
+        "Applications/FocusWriter.app/COPYING": 35147,
+        "Applications/FocusWriter.app/CREDITS": 1416,
+        "Applications/FocusWriter.app/share/symbols1600.dat": 463741,
+        "Applications/FocusWriter.app/share/themes/gentleblues.theme": 474,
+        "Applications/FocusWriter.app/share/themes/oldschool.theme": 470
+      },
+      "total_bytes": 19088784,
+      "arch": "aarch64",
+      "apps": [
+        "FeatherPad",
+        "FocusWriter"
+      ],
+      "runs": [
+        {
+          "free_kib": [
+            612328,
+            606036,
+            577320
+          ],
+          "startup_ms": [
+            497,
+            386
+          ]
+        },
+        {
+          "free_kib": [
+            612356,
+            606052,
+            577328
+          ],
+          "startup_ms": [
+            440,
+            390
+          ]
+        },
+        {
+          "free_kib": [
+            612344,
+            606052,
+            577328
+          ],
+          "startup_ms": [
+            441,
+            387
+          ]
+        }
+      ],
+      "startup_ms": [
+        441,
+        387
+      ],
+      "free_kib": [
+        612344,
+        606052,
+        577328
+      ]
+    },
+    "x86_64": {
+      "system_bytes": 181993472,
+      "files": {
+        "lib/libyarixqt.so.1": 23455256,
+        "Applications/FeatherPad.app/bin/featherpad": 1589112,
+        "Applications/FeatherPad.app/app.json": 147,
+        "Applications/FocusWriter.app/bin/focuswriter": 1582394,
+        "Applications/FocusWriter.app/app.json": 151,
+        "Applications/FocusWriter.app/share/viewer": 1,
+        "Applications/FocusWriter.app/COPYING": 35147,
+        "Applications/FocusWriter.app/CREDITS": 1416,
+        "Applications/FocusWriter.app/share/symbols1600.dat": 463741,
+        "Applications/FocusWriter.app/share/themes/gentleblues.theme": 474,
+        "Applications/FocusWriter.app/share/themes/oldschool.theme": 470
+      },
+      "total_bytes": 27128309,
+      "arch": "x86_64",
+      "apps": [
+        "FeatherPad",
+        "FocusWriter"
+      ],
+      "runs": [
+        {
+          "free_kib": [
+            209544,
+            174812,
+            125236
+          ],
+          "startup_ms": [
+            990,
+            942
+          ]
+        },
+        {
+          "free_kib": [
+            209548,
+            174816,
+            133252
+          ],
+          "startup_ms": [
+            985,
+            984
+          ]
+        },
+        {
+          "free_kib": [
+            209544,
+            174812,
+            125556
+          ],
+          "startup_ms": [
+            996,
+            929
+          ]
+        }
+      ],
+      "startup_ms": [
+        990,
+        942
+      ],
+      "free_kib": [
+        209544,
+        174812,
+        125556
+      ]
+    }
+  },
+  "10.6": {
+    "aarch64": {
+      "system_bytes": 151248896,
+      "files": {
+        "lib/libyarixqt.so.1": 16320992,
+        "Applications/FeatherPad.app/bin/featherpad": 1122144,
+        "Applications/FeatherPad.app/app.json": 147,
+        "Applications/FocusWriter.app/bin/focuswriter": 1144101,
+        "Applications/FocusWriter.app/app.json": 151,
+        "Applications/FocusWriter.app/share/viewer": 1,
+        "Applications/FocusWriter.app/COPYING": 35147,
+        "Applications/FocusWriter.app/CREDITS": 1416,
+        "Applications/FocusWriter.app/share/symbols1600.dat": 463741,
+        "Applications/FocusWriter.app/share/themes/gentleblues.theme": 474,
+        "Applications/FocusWriter.app/share/themes/oldschool.theme": 470
+      },
+      "total_bytes": 19088784,
+      "arch": "aarch64",
+      "apps": [
+        "FeatherPad",
+        "FocusWriter"
+      ],
+      "runs": [
+        {
+          "free_kib": [
+            612280,
+            605988,
+            577264
+          ],
+          "startup_ms": [
+            441,
+            334
+          ]
+        },
+        {
+          "free_kib": [
+            612280,
+            605988,
+            577264
+          ],
+          "startup_ms": [
+            436,
+            387
+          ]
+        },
+        {
+          "free_kib": [
+            612280,
+            605988,
+            577272
+          ],
+          "startup_ms": [
+            441,
+            332
+          ]
+        }
+      ],
+      "startup_ms": [
+        441,
+        334
+      ],
+      "free_kib": [
+        612280,
+        605988,
+        577264
+      ],
+      "port_bytes": {
+        "nano": 180488,
+        "unixcheck": 110744,
+        "git": 168288
+      },
+      "native_commands": {
+        "git": [
+          9.35,
+          5.65,
+          5.64,
+          5.5,
+          5.57
+        ],
+        "nano": [
+          6.36,
+          6.9,
+          6.86,
+          6.93,
+          6.88
+        ]
+      }
+    },
+    "x86_64": {
+      "system_bytes": 181993472,
+      "files": {
+        "lib/libyarixqt.so.1": 23455256,
+        "Applications/FeatherPad.app/bin/featherpad": 1589112,
+        "Applications/FeatherPad.app/app.json": 147,
+        "Applications/FocusWriter.app/bin/focuswriter": 1582394,
+        "Applications/FocusWriter.app/app.json": 151,
+        "Applications/FocusWriter.app/share/viewer": 1,
+        "Applications/FocusWriter.app/COPYING": 35147,
+        "Applications/FocusWriter.app/CREDITS": 1416,
+        "Applications/FocusWriter.app/share/symbols1600.dat": 463741,
+        "Applications/FocusWriter.app/share/themes/gentleblues.theme": 474,
+        "Applications/FocusWriter.app/share/themes/oldschool.theme": 470
+      },
+      "total_bytes": 27128309,
+      "arch": "x86_64",
+      "apps": [
+        "FeatherPad",
+        "FocusWriter"
+      ],
+      "runs": [
+        {
+          "free_kib": [
+            209552,
+            174820,
+            125240
+          ],
+          "startup_ms": [
+            928,
+            939
+          ]
+        },
+        {
+          "free_kib": [
+            209556,
+            174824,
+            125236
+          ],
+          "startup_ms": [
+            990,
+            989
+          ]
+        },
+        {
+          "free_kib": [
+            209552,
+            174820,
+            125236
+          ],
+          "startup_ms": [
+            985,
+            933
+          ]
+        }
+      ],
+      "startup_ms": [
+        985,
+        939
+      ],
+      "free_kib": [
+        209552,
+        174820,
+        125236
+      ],
+      "port_bytes": {
+        "nano": 209304,
+        "unixcheck": 131328,
+        "git": 189008
+      },
+      "native_commands": {
+        "git": [
+          61.02,
+          34.75,
+          33.44,
+          33.61,
+          33.65
+        ],
+        "nano": [
+          35.31,
+          38.03,
+          38.01,
+          37.96,
+          37.93
+        ]
+      }
+    }
+  }
+}

@@ -16,6 +16,7 @@ pub enum Action {
     Send(Key, Mods),
     /// Ctrl-C: interrupt the program (see `yarixos_rt::tty`).
     Interrupt,
+    Suspend,
     /// Copy the selection to the clipboard (Ctrl+Shift+C, Ctrl+Insert).
     Copy,
     /// Paste the clipboard (Ctrl+Shift+V, Shift+Insert).
@@ -50,6 +51,7 @@ pub fn map(key: UKey, m: Modifiers) -> Action {
         UKey::Char('v') if m.ctrl && m.shift && !m.alt => Action::Paste,
         UKey::Insert if m.ctrl && !m.shift => Action::Copy,
         UKey::Insert if m.shift && !m.ctrl => Action::Paste,
+        UKey::Char('z') if m.ctrl && !m.shift && !m.alt => Action::Suspend,
         UKey::Char('c') if m.ctrl && !m.shift && !m.alt => Action::Interrupt,
         UKey::Char(c) if m.ctrl || m.alt => {
             // Alt+Shift+letter: the shifted letter after ESC (the layout gave the unshifted one).

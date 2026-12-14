@@ -126,10 +126,20 @@ pub fn object_wait_many(
 }
 
 pub fn process_spawn(args: &yarixos_abi::SpawnArgs) -> Result<u32> {
+    process_spawn_group(args, None)
+}
+
+pub fn process_exec(args: &yarixos_abi::SpawnArgs) -> Result<u32> {
+    ret(raw(sys::PROCESS_SPAWN, args as *const _ as u64, u64::MAX, 0, 0, 0, 0))
+        .and_then(|_| Err(crate::Error::INVALID))
+}
+
+/// A zero second argument preserves the original ABI. Otherwise encode PGID+1.
+pub fn process_spawn_group(args: &yarixos_abi::SpawnArgs, group: Option<u32>) -> Result<u32> {
     ret(raw(
         sys::PROCESS_SPAWN,
         args as *const _ as u64,
-        0,
+        group.map_or(0, |g| u64::from(g) + 1),
         0,
         0,
         0,
@@ -179,6 +189,16 @@ pub fn thread_exit(code: i64, unmap_addr: usize, unmap_len: usize) -> ! {
 
 pub fn thread_yield() {
     raw(sys::THREAD_YIELD, 0, 0, 0, 0, 0, 0);
+}
+
+pub fn library_vmo(image: &[u8]) -> Result<u32> {
+    ret(raw(sys::VMO_CREATE, image.len() as u64, yarixos_abi::vm::LIBRARY,
+            image.as_ptr() as u64, 0, 0, 0)).map(|v| v as u32)
+}
+
+pub fn shared_file_vmo(h: u32, offset: u64, length: usize) -> Result<u32> {
+    ret(raw(sys::VMO_CREATE, length as u64, yarixos_abi::vm::FILE_SHARED, h as u64, offset, 0, 0))
+        .map(|v| v as u32)
 }
 
 pub fn vmo_create(size: usize) -> Result<u32> {
@@ -261,6 +281,12 @@ pub fn channel_read(
     ))
 }
 
+pub fn local_bind(name: &[u8]) -> Result<u32> {
+    ret(raw(sys::LOCAL_BIND, name.as_ptr() as u64, name.len() as u64, 0,0,0,0)).map(|v|v as u32)
+}
+pub fn local_listen(h:u32) -> Result<()> {
+    ret(raw(sys::LOCAL_LISTEN, h as u64, 0,0,0,0,0)).map(drop)
+}
 pub fn local_connect(name: &[u8]) -> Result<u32> {
     ret(raw(sys::LOCAL_CONNECT,name.as_ptr() as u64,name.len() as u64,0,0,0,0)).map(|v|v as u32)
 }

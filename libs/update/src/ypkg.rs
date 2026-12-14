@@ -16,6 +16,7 @@ pub fn name(s: &str) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct Manifest<'a> {
     pub linux: bool,
+    pub library: bool,
     pub name: &'a str,
     pub version: u32,
     pub rights: u8,
@@ -52,7 +53,10 @@ impl<'a> Manifest<'a> {
         let percent = field()?.parse().map_err(|_| Error::Format)?;
         let seconds = field()?.parse().map_err(|_| Error::Format)?;
         let dependencies = field()?;
-        let linux = match it.next() {
+        let kind = it.next();
+        let library = kind == Some("library");
+        let linux = match kind {
+            Some("library") if rights == 0 => false,
             None => false,
             Some("linux") if rights & (NET | GUI | WRITE) == 0 => true,
             _ => return Err(Error::Format),
@@ -75,6 +79,7 @@ impl<'a> Manifest<'a> {
         }
         Ok(Self {
             linux,
+            library,
             name: id,
             version,
             rights,
@@ -93,7 +98,29 @@ impl<'a> Manifest<'a> {
 }
 // Linux PIE executables use ET_DYN. Keep the native OTA validator unchanged.
 fn target(text: &str, elf: &[u8]) -> Result<Arch, Error> {
-    if Manifest::parse(text)?.linux && elf.get(16..18) == Some(&[3, 0]) {
+    let m = Manifest::parse(text)?;
+    if m.library {
+        let view = yarixos_abi::dso::Image::parse(elf, *elf.get(18).ok_or(Error::Format)?)
+            .ok_or(Error::Format)?;
+        let soname = view.soname.ok_or(Error::Format)?;
+        if soname
+            .strip_prefix("lib")
+            .and_then(|s| s.split_once(".so."))
+            .is_none_or(|(id, v)| id != m.name || v.parse::<u32>().unwrap_or(0) == 0)
+        {
+            return Err(Error::Format);
+        }
+        for dep in view.needed() {
+            if !m.deps().any(|(id, _)| {
+                dep.strip_prefix("lib")
+                    .and_then(|s| s.split_once(".so."))
+                    .is_some_and(|(name, _)| name == id)
+            }) {
+                return Err(Error::Format);
+            }
+        }
+    }
+    if (m.linux || m.library) && elf.get(16..18) == Some(&[3, 0]) {
         if elf.len() > super::MAX_PAYLOAD {
             return Err(Error::Format);
         }

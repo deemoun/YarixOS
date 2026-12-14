@@ -8,7 +8,7 @@ overwrites the selected drive. Select the drive in the PC boot menu.
 UEFI requires x64 firmware that permits unsigned applications. 32-bit EFI
 is unsupported. Legacy BIOS requires an x86-64 CPU, extended disk reads,
 usable RAM from 14 to 96 MiB, a packed 1024×768 32-bit VBE mode and a
-PS/2-compatible keyboard. Allocate 512 MiB for a VM. BIOS shutdown uses
+PS/2-compatible keyboard. Allocate 768 MiB for a VM to allow for UEFI loading the bundled Linux applications. BIOS shutdown uses
 QEMU power ports and may leave physical machines halted.
 
 On Intel Macs with Ventoy, try the ISO in Normal mode. Alternatively,

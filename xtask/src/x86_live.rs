@@ -284,8 +284,8 @@ fn native_programs(dest: &std::path::Path) -> Result<(), String> {
         files.push(("etc/ssl/roots.bin".into(), roots));
     }
     crate::userland::add_linux_shell(&root,"x86_64",&mut files)?;
-    crate::userland::add_featherpad(&root, "x86_64", &mut files)?;
-    crate::userland::add_focuswriter(&root, "x86_64", &mut files)?;
+    crate::userland::add_qt_apps(&root, "x86_64", &mut files)?;
+    crate::userland::add_sdk_libraries("x86_64", &mut files)?;
     crate::manuals::install(&mut files)?;
     fs::write(dest.join("system.img"), crate::userland::pack(&files)).map_err(|e| e.to_string())?;
     Ok(())

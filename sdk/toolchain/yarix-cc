@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Clang frontend and freestanding LLD driver for the installed native SDK."""
+
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+arch = (root / "arch").read_text().strip()
+if arch not in ("aarch64", "x86_64"):
+    sys.exit("Unsupported native target")
+args = sys.argv[1:]
+
+
+def tool(name):
+    if p := shutil.which(name):
+        return p
+    base = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    host = (
+        subprocess.check_output(["rustc", "-vV"], text=True)
+        .split("host: ")[1]
+        .splitlines()[0]
+    )
+    return str(Path(base) / "lib/rustlib" / host / "bin" / name)
+
+
+if args and args[0] in ("--ar", "--ranlib"):
+    os.execv(
+        tool("llvm-ar"),
+        ["llvm-ar", *(["s"] if args[0] == "--ranlib" else []), *args[1:]],
+    )
+cc = [
+    os.getenv("CLANG", "clang"),
+    "--target=" + arch + "-none-elf",
+    "-ffreestanding",
+    "-fno-stack-protector",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-DUNIX",
+    "-D__YARIXOS__",
+    "-D__YARIX_STAT_V2",
+    "-isystem",
+    str(root / "include"),
+]
+cxx = Path(sys.argv[0]).name == "yarix-c++"
+shared = "-shared" in args
+lib = root / "lib"
+if cxx:
+    rt = root / "cxx"
+    cc[0] = os.getenv("CXX_GUEST", "clang++")
+    # Hosted C++ gives main its standard C linkage and implicit return.
+    common = cc[3:]
+    cc[2:] = [
+        "-std=c++17",
+        "-nostdinc++",
+        "-fexceptions",
+        "-frtti",
+        "-femulated-tls",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-include",
+        str(rt / "config.h"),
+        "-I",
+        str(rt / "runtime-include"),
+        "-isystem",
+        str(rt / "include"),
+        *common,
+        "-idirafter",
+        str(rt / "stl"),
+        "-idirafter",
+        str(rt / "musl-headers/include"),
+    ]
+link = [
+    tool("rust-lld"),
+    "-flavor",
+    "gnu",
+    "-static",
+    "--gc-sections",
+    "-z",
+    "max-page-size=4096",
+    "-z",
+    "separate-loadable-segments",
+    "-e",
+    "_start",
+]
+if arch == "x86_64":
+    cc += ["-mcmodel=large", "-mno-red-zone"]
+    link += ["--image-base=0x400000000"]
+if shared:
+    link = link[:3] + [
+        "-shared",
+        "-Bsymbolic",
+        "--no-undefined",
+        "--hash-style=sysv",
+        "-z",
+        "max-page-size=4096",
+        "-T",
+        str(lib / "so.ld"),
+    ]
+    cc += ["-fPIC", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
+    if cxx:
+        cc += ["-fno-exceptions", "-fno-rtti"]
+if any(
+    a in args
+    for a in (
+        "-E",
+        "-S",
+        "-c",
+        "-fsyntax-only",
+        "--version",
+        "-dumpmachine",
+        "-M",
+        "-MM",
+    )
+):
+    os.execvp(cc[0], cc + args)
+with tempfile.TemporaryDirectory() as tmp:
+    # Prefer target static archives for -l, then resolve SDK shared providers.
+    dirs = [Path(a[2:]) for a in args if a.startswith("-L") and len(a) > 2]
+    dirs.extend(Path(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "-L")
+    dirs.append(lib)
+
+    def library(name):
+        for d in dirs:
+            if (d / ("lib" + name + ".a")).is_file():
+                break
+            so = d / ("lib" + name + ".so")
+            if so.is_file():
+                return so.resolve()
+        return None
+
+    sources = []
+    dsos = []
+    objects = []
+    output = "a.out"
+    flags = []
+    it = iter(args)
+    for a in it:
+        if a == "-l":
+            a += next(it)
+        if a.startswith("-l") and (provider := library(a[2:])):
+            dsos.append(str(provider))
+        elif a in ("-o", "-L", "-T", "-u"):
+            value = next(it)
+            if a == "-o":
+                output = value
+            link.extend([a, value])
+        elif a in (
+            "-I",
+            "-D",
+            "-U",
+            "-include",
+            "-isystem",
+            "-iquote",
+            "-idirafter", "-MF", "-MT", "-MQ",
+            "-imacros",
+            "-x",
+        ):
+            flags.extend([a, next(it)])
+        elif a == "-shared":
+            continue
+        elif a.startswith("-Wl,"):
+            link.extend(a[4:].split(","))
+        elif a.startswith(("-L", "-l", "@")) or a in ("-s", "-static"):
+            link.append(a)
+        elif a.startswith("-"):
+            flags.append(a)
+        elif re.search(r"\.so(?:\.[0-9]+)?$", a):
+            dsos.append(str(Path(a).resolve()))
+        elif a.endswith((".c", ".S", ".s", ".cpp", ".cc", ".cxx")):
+            obj = str(Path(tmp) / f"{len(sources)}.o")
+            sources.append((a, obj))
+            link.append(obj)
+            objects.append(obj)
+        else:
+            if a.endswith((".o", ".obj", ".a")):
+                objects.append(a)
+            link.append(a)
+    for src, obj in sources:
+        subprocess.run(cc + flags + ["-c", src, "-o", obj], check=True)
+    if shared:
+        if not any(x.split("=")[0] in ("-soname", "--soname") for x in link):
+            link += ["-soname", Path(output).name]
+        sys.exit(subprocess.call(link + dsos))
+    if dsos:
+        # Inspect all linked translation units for imports, including archive members.
+        work = Path(tmp)
+        subprocess.run(
+            link[:3] + ["-r", *objects, "-o", work / "program.o"], check=True
+        )
+        runpy.run_path(str(lib / "imports.py"))["generate"](arch, work, dsos, cxx)
+        for name in ("imports.c", "note.S"):
+            obj = str(work / (name + ".o"))
+            subprocess.run(
+                [root / "bin/yarix-cc", "-Os", "-c", work / name, "-o", obj], check=True
+            )
+            link.append(obj)
+    if cxx or dsos:
+        link += ["--wrap=main"]
+    link += ["-L" + str(lib)]
+    if cxx:
+        link += [
+            "--wrap=exit",
+            "--eh-frame-hdr",
+            "-T",
+            str(lib / "eh-frame.ld"),
+            str(lib / "startup.o"),
+            "--start-group",
+            "-lqt_cxx",
+            "-lqt_unwind",
+            "-lpthread",
+            "-lc",
+            "-lqt_c",
+            "--end-group",
+        ]
+    else:
+        link += ["-lc"]
+    sys.exit(subprocess.call(link))

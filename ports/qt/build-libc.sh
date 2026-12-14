@@ -36,7 +36,9 @@ for jump in setjmp longjmp; do
     clang --target="${YARIX_ARCH:-aarch64}-none-elf" $cpu_flags -c \
         "$musl/src/setjmp/${YARIX_ARCH:-aarch64}/$jump.s" -o "$build/$jump.o"
 done
-compile -I sdk/c/include -c ports/qt/libc-posix.c -o "$build/libc-posix.o"
+mkdir -p "$build/headers"
+cp "$out/musl-headers/include/time.h" "$build/headers/"
+compile -I "$build/headers" -I sdk/c/include -c ports/qt/libc-posix.c -o "$build/libc-posix.o"
 compile -c ports/qt/libc-errno.c -o "$build/libc-errno.o"
 for unit in internal mbtowc mbrtowc wcrtomb mbsrtowcs wcsrtombs mbsinit; do
     cp "$musl/src/multibyte/$unit.c" "$build/$unit.c"

@@ -31,7 +31,6 @@
 
 use super::fabs;
 
-
 const ATANHI: [f64; 4] = [
     4.63647609000806093515e-01, /* atan(0.5)hi 0x3FDDAC67, 0x0561BB4F */
     7.85398163397448278999e-01, /* atan(1.0)hi 0x3FE921FB, 0x54442D18 */
@@ -127,17 +126,12 @@ pub fn atan(x: f64) -> f64 {
 
     let z = i!(ATANHI, id as usize) - (x * (s1 + s2) - i!(ATANLO, id as usize) - x);
 
-    if sign != 0 {
-        -z
-    } else {
-        z
-    }
+    if sign != 0 { -z } else { z }
 }
 
 #[cfg(test)]
 mod tests {
     use super::atan;
-    
 
     #[test]
     fn sanity_check() {
@@ -181,4 +175,3 @@ mod tests {
         assert!(atan(f64::NAN).is_nan());
     }
 }
-

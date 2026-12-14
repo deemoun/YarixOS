@@ -32,6 +32,7 @@ pub(super) fn fork(tf: &crate::arch::TrapFrame, a: [u64; 6]) -> KResult<u64> {
     *cs.cloexec.lock() = state.cloexec.lock().clone();
     *cs.image_name.lock() = state.image_name.lock().clone();
     *cs.cwd.lock() = state.cwd.lock().clone();
+    *cs.foreground.lock() = state.foreground.lock().clone();
     *cs.termios.lock() = *state.termios.lock();
     *cs.signals.lock() = state.signals.lock().clone();
     *cs.tty_duplex.lock() = state.tty_duplex.lock().clone();
@@ -156,22 +157,34 @@ pub(super) fn wait(state: &proc::LinuxState, a: [u64; 6]) -> KResult<u64> {
         .children
         .lock()
         .iter()
-        .filter(|(pid, _)| a[0] == u64::MAX || **pid == a[0])
+        .filter(|(pid, _)| a[0] as i32 == -1 || **pid == a[0])
         .map(|(_, c)| c.clone())
         .collect();
     if children.is_empty() {
         return Ok((-10i64) as u64);
     }
-    if a[2] & !3 != 0 || a[3] != 0 {
+    if a[2] & !(1 | 2 | 8) != 0 || a[3] != 0 {
         return Err(Error::UNSUPPORTED);
     }
-    if children.iter().all(|c| c.exit_code().is_none()) {
+    let mut mask = yarixos_abi::signals::TERMINATED;
+    if a[2] & 2 != 0 { mask |= yarixos_abi::signals::STOPPED; }
+    if a[2] & 8 != 0 { mask |= yarixos_abi::signals::CONTINUED; }
+    while children.iter().all(|c| c.exit_code().is_none()) {
+        for child in &children {
+            let status = child.take_event(a[2]) as u32;
+            if status != 0 {
+                if a[1] != 0 {
+                    copy_to_user(a[1] as usize, &status.to_le_bytes())?;
+                }
+                return Ok(child.pid());
+            }
+        }
         if a[2] & 1 != 0 {
             return Ok(0);
         }
         let pairs: alloc::vec::Vec<_> = children
             .iter()
-            .map(|c| (c.signals().unwrap(), yarixos_abi::signals::TERMINATED))
+            .map(|c| (c.signals().unwrap(), mask))
             .collect();
         if !matches!(
             signal::wait(&pairs, None, proc::current_should_stop),
@@ -185,7 +198,11 @@ pub(super) fn wait(state: &proc::LinuxState, a: [u64; 6]) -> KResult<u64> {
         .find(|c| c.exit_code().is_some())
         .ok_or(Error::BAD_STATE)?;
     let pid = child.pid();
-    let status = (child.exit_code().ok_or(Error::BAD_STATE)? as i32 & 255) << 8;
+    let code = child.exit_code().ok_or(Error::BAD_STATE)? as i32;
+    let status = match code {
+        -15 | -9 | -2 | -1 => -code,
+        _ => (code & 255) << 8,
+    };
     let mut children = state.children.lock();
     if !children.contains_key(&pid) {
         return Ok((-10i64) as u64);

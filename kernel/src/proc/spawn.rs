@@ -35,13 +35,13 @@ pub struct Request<'a> {
 }
 
 pub fn spawn(req: Request) -> KResult<Arc<Process>> {
-    launch(req, Default::default())
+    launch(req, Default::default(), None)
 }
 
-pub(crate) fn launch(req: Request, policy: crate::sandbox::Policy) -> KResult<Arc<Process>> {
+pub(crate) fn launch(req: Request, policy: crate::sandbox::Policy, group: Option<u64>) -> KResult<Arc<Process>> {
     let cpu = req.cpu;
     let flags = policy.bits();
-    let (process, pc, sp, arg) = prepare_policy(req, None, policy)?;
+    let (process, pc, sp, arg) = prepare_policy(req, None, policy, None)?;
     if flags != 0 {
         use core::sync::atomic::Ordering::Relaxed;
 
@@ -49,15 +49,19 @@ pub(crate) fn launch(req: Request, policy: crate::sandbox::Policy) -> KResult<Ar
         process.session_diagnostics.store(false, Relaxed);
         process.module_updater.store(false, Relaxed);
     }
+    if let Some(group) = group {
+        process.set_group(group)?;
+    }
     process.create_thread(pc, sp, arg, cpu)?;
     Ok(process)
 }
 
 pub(crate) fn prepare(req: Request, env: Option<&[u8]>) -> KResult<(Arc<Process>,u64,u64,u64)> {
-    prepare_policy(req,env,Default::default())
+    let pid = req.parent;
+    prepare_policy(req,env,Default::default(),Some(pid))
 }
 
-fn prepare_policy(req:Request,env:Option<&[u8]>,policy:crate::sandbox::Policy)->KResult<(Arc<Process>,u64,u64,u64)> {
+fn prepare_policy(req:Request,env:Option<&[u8]>,policy:crate::sandbox::Policy, exec_pid:Option<u64>)->KResult<(Arc<Process>,u64,u64,u64)> {
     if req.args.len() > limits::ARGS_MAX || req.handles.len() > limits::SPAWN_HANDLES_MAX {
         return Err(Error::INVALID);
     }
@@ -296,7 +300,7 @@ fn prepare_policy(req:Request,env:Option<&[u8]>,policy:crate::sandbox::Policy)->
     let info = StartupInfo {
         magic: STARTUP_MAGIC,
         version: STARTUP_VERSION,
-        pid: p.pid(),
+        pid: exec_pid.unwrap_or_else(|| p.pid()),
         args: args_addr as u64,
         args_len: args.len() as u64,
         argc,

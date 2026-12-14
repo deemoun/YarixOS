@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.21)
+project(NativeCxx LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_link_options(-s)
+# YarixOS uses /data for writable files. fdopen requires a standard update mode.
+file(READ "${SOURCE}/tools/hzip.cxx" hzip)
+string(REPLACE "/tmp/hunspellXXXXXX" "/data/.hunspellXXXXXX" hzip "${hzip}")
+string(REPLACE "fdopen(tempfileno, \"rw\")" "fdopen(tempfileno, \"r+\")" hzip "${hzip}")
+# hzip is a single-threaded command. Its automatic tables exceed the 256 KiB
+# x86 stack. Move only these buffers to zero-filled storage in this executable.
+foreach(decl "int freq[CODELEN]" "char* table[CODELEN + 1]" "char buf[BUFSIZE]"
+             "char buf2[BUFSIZE * 2]" "char prev[BUFSIZE]")
+  string(REPLACE "  ${decl};" "  static ${decl};" hzip "${hzip}")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hzip.cxx" "${hzip}")
+add_executable(hzip "${CMAKE_CURRENT_BINARY_DIR}/hzip.cxx")
+target_include_directories(hzip PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_executable(hunzip "${SOURCE}/tools/hunzip.cxx" "${SOURCE}/hunspell/hunzip.cxx" "${SOURCE}/hunspell/csutil.cxx")
+target_compile_definitions(hunzip PRIVATE BUILDING_LIBHUNSPELL HUNSPELL_STATIC)
+add_library(units SHARED units.c)
+add_library(score SHARED score.cpp)
+set_target_properties(units score PROPERTIES SOVERSION 1)
+target_link_libraries(score PRIVATE units)
+add_executable(cxxcheck check.cpp)
+add_executable(dso-check check.cpp)
+target_compile_definitions(dso-check PRIVATE TEST_DSO)
+target_link_libraries(dso-check PRIVATE score)

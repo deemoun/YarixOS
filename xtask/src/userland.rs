@@ -220,47 +220,80 @@ pub fn add_programs(
     Ok(())
 }
 
-/// Include the optional Qt port after it has been cross-built for this guest.
-pub fn add_featherpad(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let app = root.join("target/qt-sources").join(format!("editor-{arch}/featherpad/featherpad"));
-    let elf = match std::fs::read(&app) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("reading {}: {e}", app.display())),
-    };
-    let machine: u16 = match arch {
-        "aarch64" => 183,
-        "x86_64" => 62,
-        _ => return Err(format!("unsupported FeatherPad architecture {arch}")),
-    };
-    if elf.get(18..20) != Some(&machine.to_le_bytes()) {
-        return Err(format!("FeatherPad machine type does not match {arch}"));
+/// Optional trusted SDK libraries from a host-controlled image build directory.
+/// Runtime package installation still requires signed libraries.
+pub fn add_sdk_libraries(arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let Some(root) = std::env::var_os("YARIX_SDK_LIB_DIR") else { return Ok(()) };
+    let dir = Path::new(&root).join(arch);
+    let machine = match arch { "aarch64" => 183, "x86_64" => 62, _ => return Err(arch.into()) };
+    for item in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let item = item.map_err(|e| e.to_string())?;
+        // CMake creates development symlinks beside versioned libraries.
+        if item.file_type().map_err(|e| e.to_string())?.is_symlink() { continue; }
+        let name = item.file_name().into_string().map_err(|_| "invalid library name")?;
+        let path = format!("lib/{name}");
+        if !yarixos_abi::dso::valid(&name) || files.iter().any(|(p,_)| p == &path) {
+            return Err(format!("invalid or duplicate SDK library {name}"));
+        }
+        let bytes = std::fs::read(item.path()).map_err(|e| e.to_string())?;
+        let image = yarixos_abi::dso::Image::parse(&bytes,machine)
+            .ok_or_else(||format!("invalid {arch} library {name}"))?;
+        if image.soname != Some(name.as_str()) { return Err(format!("SONAME mismatch: {name}")); }
+        files.push((path,bytes));
     }
-    files.push(("Applications/FeatherPad.app/bin/featherpad".into(), strip_elf(&elf)?));
-    files.push(("Applications/FeatherPad.app/app.json".into(),
-                include_bytes!("../../ports/featherpad/app.json").to_vec()));
     Ok(())
 }
 
-pub fn add_focuswriter(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let app = root.join("target/focuswriter").join(format!("native-{arch}/focuswriter"));
-    let elf = match std::fs::read(&app) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("reading {}: {e}", app.display())),
-    };
+/// Standalone ports still work on single-app images and static recovery builds.
+/// Relink both clients together so a stale import table cannot reach an image.
+pub fn add_qt_apps(root: &Path, arch: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let machine: u16 = match arch {
         "aarch64" => 183,
         "x86_64" => 62,
-        _ => return Err(format!("unsupported FocusWriter architecture {arch}")),
+        _ => return Err(format!("unsupported Qt architecture {arch}")),
     };
-    if elf.get(18..20) != Some(&machine.to_le_bytes()) {
-        return Err(format!("FocusWriter machine type does not match {arch}"));
+    let qt = root.join("target/qt-sources");
+    let editor = qt.join(format!("editor-{arch}"));
+    let writer = root.join(format!("target/focuswriter/native-{arch}"));
+    let mut featherpad = editor.join("featherpad/featherpad");
+    let mut focuswriter = writer.join("focuswriter");
+    let read = |path: &Path| {
+        let elf = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        if elf.get(18..20) != Some(&machine.to_le_bytes()) {
+            return Err(format!("{} machine type does not match {arch}", path.display()));
+        }
+        strip_elf(&elf)
+    };
+
+    if std::env::var_os("YARIX_STATIC_QT").is_none()
+        && featherpad.is_file() && focuswriter.is_file()
+        && editor.join("build.ninja").is_file() && writer.join("build.ninja").is_file()
+    {
+        let status = Command::new("python3")
+            .arg(root.join("ports/qt/shared/link.py"))
+            .arg(arch)
+            .status()
+            .map_err(|e| format!("starting shared Qt linker: {e}"))?;
+        if !status.success() {
+            return Err("shared Qt link failed".into());
+        }
+        let output = qt.join(format!("shared-{arch}"));
+        featherpad = output.join("featherpad");
+        focuswriter = output.join("focuswriter");
+        files.push(("lib/libyarixqt.so.1".into(), read(&output.join("libyarixqt.so.1"))?));
     }
-    files.push(("Applications/FocusWriter.app/bin/focuswriter".into(), strip_elf(&elf)?));
+    if featherpad.is_file() {
+        files.push(("Applications/FeatherPad.app/bin/featherpad".into(), read(&featherpad)?));
+        files.push(("Applications/FeatherPad.app/app.json".into(),
+                    include_bytes!("../../ports/featherpad/app.json").to_vec()));
+    }
+    if !focuswriter.is_file() {
+        return Ok(());
+    }
+    files.push(("Applications/FocusWriter.app/bin/focuswriter".into(), read(&focuswriter)?));
     files.push(("Applications/FocusWriter.app/app.json".into(),
                 include_bytes!("../../ports/focuswriter/app.json").to_vec()));
-    if app.with_file_name("viewer").is_file() {
+    if writer.join("viewer").is_file() {
         files.push(("Applications/FocusWriter.app/share/viewer".into(), b"1".to_vec()));
     }
     let src = root.join(format!("target/focuswriter/src-{arch}"));
@@ -350,8 +383,8 @@ pub fn build_to(root: &Path, release: bool, out: PathBuf) -> Result<PathBuf, Str
     )?;
     collect_assets(&root.join("ports/linux-runtime/aarch64"), "linux", &mut files)?;
     add_linux_shell(root,"aarch64",&mut files)?;
-    add_featherpad(root, "aarch64", &mut files)?;
-    add_focuswriter(root, "aarch64", &mut files)?;
+    add_qt_apps(root, "aarch64", &mut files)?;
+    add_sdk_libraries("aarch64", &mut files)?;
     let list = out.with_file_name(if crate::selftest() {
         "roots-selftest.txt"
     } else {
@@ -440,6 +473,22 @@ pub(crate) fn add_linux_shell(root: &Path, arch: &str, files: &mut Vec<(String,V
     }
     for (name, dest) in [("python3.11-minimal.txt","licenses"), ("zlib1g.txt","licenses")] {
         files.push((format!("{dest}/{name}"),std::fs::read(package.join(name)).map_err(|e|e.to_string())?));
+    }
+    // Both image builders share the same verified, architecture-specific CLI payload.
+    let status = std::process::Command::new("python3")
+        .arg(root.join("ports/workbench/build.py")).args([arch, "--image"])
+        .status().map_err(|e| e.to_string())?;
+    if !status.success() { return Err(format!("failed to stage {arch} workbench")); }
+    collect_assets(&root.join("target/workbench").join(arch).join("image"), "linux/workbench", files)?;
+    // pack() deduplicates aliases, so they share ypkg's executable pages.
+    let ypkg = files.iter().find(|(name,_)| name=="bin/ypkg").ok_or("missing ypkg")?.1.clone();
+    let navigator = std::process::Command::new("python3")
+        .arg(root.join("ports/directory-navigator/stage.py")).arg(arch)
+        .status().map_err(|e| e.to_string())?;
+    if !navigator.success() { return Err(format!("failed to stage {arch} Directory Navigator")); }
+    collect_assets(&root.join("target/dn").join(arch).join("image"), "", files)?;
+    for tool in ["git", "mc", "dn", "bash"] {
+        files.push((format!("bin/{tool}"), ypkg.clone()));
     }
     let wrapper = files.iter().find(|(name,_)| name=="bin/linuxrun").ok_or("missing linuxrun")?.1.clone();
     files.push(("bin/python3".into(), wrapper));

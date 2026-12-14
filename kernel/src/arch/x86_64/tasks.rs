@@ -87,6 +87,7 @@ struct Frame {
 mod local_names;
 struct Scheduler {
     scrub: Option<yarix_fs::Scrub>,
+    file_locks: Vec<(u64, alloc::rc::Weak<crate::disk::OpenFile>, bool)>,
     local_names: local_names::Registry<channel::Endpoint>,
     services: Option<channel::Endpoint>,
     compositor: Option<channel::Endpoint>,
@@ -100,6 +101,8 @@ struct Scheduler {
     retired: Option<Arc<Thread>>,
     image: usize,
     parked: Vec<Arc<Thread>>,
+    file_pages: Vec<([u64; 4], alloc::rc::Weak<Vec<memory::FramePage>>)>,
+    libraries: Vec<([u8;32],alloc::rc::Weak<Vec<memory::FramePage>>)>,
     next_pid: usize,
     idle_ticks: u64,
     ticks: u64,
@@ -149,11 +152,12 @@ fn thread(
     args: &[u8],
     handles: Vec<Object>,
 ) -> Arc<Thread> {
-    load_thread(image, id, program, args, handles, None)
+    load_thread(image, id, program, args, handles, None, None)
 }
 
 fn load_thread(image: usize, id: usize, program: Option<&[u8]>, args: &[u8],
-    handles: Vec<Object>, text: Option<alloc::rc::Rc<memory::Text>>) -> Arc<Thread> {
+    handles: Vec<Object>, text: Option<alloc::rc::Rc<memory::Text>>,
+    library: Option<(alloc::rc::Rc<memory::Text>, elf::Parsed)>) -> Arc<Thread> {
     let root = alloc::rc::Rc::new(Root::kernel(image));
     let entry = if let Some(data) = program {
         let parsed = elf::parse(
@@ -167,6 +171,12 @@ fn load_thread(image: usize, id: usize, program: Option<&[u8]>, args: &[u8],
             (),
         )
         .expect("invalid native executable");
+        if let Some((mut group, provider)) = library {
+            let fresh = group.pages.is_empty();
+            let bytes = group.image;
+            map_segments(&root, bytes, &provider, Some((&mut group, fresh)));
+            let _ = root.4.set(group);
+        }
         if let Some(mut group) = text {
             let fresh = group.pages.is_empty();
             map_segments(&root, data, &parsed, Some((&mut group, fresh)));
@@ -195,6 +205,7 @@ fn map_image(root: &Root, data: &[u8], parsed: &elf::Parsed) {
 fn map_segments(root: &Root, data: &[u8], parsed: &elf::Parsed,
     mut text: Option<(&mut alloc::rc::Rc<memory::Text>, bool)>) {
     let mut index = 0;
+    let image = crate::image::immutable(data);
     for seg in &parsed.segments {
         let end = seg.vaddr + seg.memsz;
         for page in ((seg.vaddr & !4095)..end).step_by(4096) {
@@ -205,9 +216,19 @@ fn map_segments(root: &Root, data: &[u8], parsed: &elf::Parsed,
                 index += 1;
                 continue;
             }
-            let frame = memory::pages(0);
             let lo = page.max(seg.vaddr);
             let hi = (page + 4096).min(seg.vaddr + seg.filesz);
+            // Keep partial pages private so bytes outside the segment stay zero.
+            if text.is_none() && flags & WRITE == 0 && lo == page && hi == page + 4096
+                && let Some(image) = image
+            {
+                let offset = seg.offset + (lo - seg.vaddr);
+                if (image.as_ptr() as usize + offset) & 4095 == 0 {
+                    root.map_image(page, &image[offset..offset + 4096], flags);
+                    continue;
+                }
+            }
+            let frame = memory::pages(0);
             if lo < hi {
                 let offset = seg.offset + lo - seg.vaddr;
                 // SAFETY: validated segment bounds and exclusive zeroed destination frame.
@@ -308,6 +329,7 @@ pub fn boot(image: usize) -> ! {
             services: None,
             compositor: None,
             audio: None,
+            file_locks: Vec::new(),
             local_names: local_names::Registry::new(),
             updater: None,
             queue,
@@ -318,6 +340,8 @@ pub fn boot(image: usize) -> ! {
             retired: None,
             image,
             parked: Vec::new(),
+            file_pages: Vec::new(),
+            libraries: Vec::new(),
             next_pid: 7,
             scrub: None,
             idle_ticks: 0,
@@ -417,6 +441,14 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
     let mut parked = false;
     // SAFETY: the boot CPU exclusively owns the running process during a trap.
     let linux = unsafe { (*s.current.process.get()).linux };
+    if f.vector == 14 && f.cs & 3 == 3 && f.error & 0x1f == 7 {
+        let address: usize;
+        // SAFETY: the boot CPU is handling a user write fault with interrupts masked.
+        unsafe { core::arch::asm!("mov {}, cr2", out(reg) address, options(nostack, nomem)); }
+        if s.current.root.resolve_write(address) {
+            return s.current.root.0;
+        }
+    }
     if linux && f.vector == 128 {
         f.rax = (-38i64) as u64;
         return s.current.root.0;
@@ -574,11 +606,16 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
                 s.exited += 1
             }
             _ => {
-                match userspace::call(s, f) {
+                match userspace::call(s, f, fp) {
                     Ok(Some(result)) => f.rax = result as u64,
                     Err(e) => f.rax = (-e) as u64,
                     Ok(None) => {
-                        f.rip -= 2;
+                        // A self-stop has completed. Other parked operations retry on wake.
+                        if f.rax == yarixos_abi::sys::FS_IDENTITY && f.rdi == yarixos_abi::identity::SIGNAL {
+                            f.rax = 0;
+                        } else {
+                            f.rip -= 2;
+                        }
                         parked = true;
                     }
                 }
@@ -730,7 +767,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.image,
             6,
             userspace::program(b"/bin/init"),
-            if crate::platform::try_mode() { b"/bin/init\0console=direct\0try=1" } else { b"/bin/init\0console=direct" },
+            if crate::platform::try_mode() { b"/bin/init\0try=1" } else { b"/bin/init" },
             handles,
         ));
     }
@@ -764,6 +801,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
         }
         userspace::linux::set_fs(next.fsbase.get());
         s.current = next;
+        userspace::deliver(&s.current, f, fp);
         s.current.root.0
     } else {
         crate::platform::abort()

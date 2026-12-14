@@ -1,0 +1,67 @@
+#!/bin/sh
+# Assemble a relocatable, per-target SDK from the same runtime as sdk/c/cc.
+set -eu
+cd "$(dirname "$0")/.."
+case ${1:-} in aarch64|x86_64) export YARIX_ARCH=$1;; *) echo "usage: sdk/install aarch64|x86_64" >&2; exit 2;; esac
+tools="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+. ./sdk/target.sh
+out="$PWD/target/sdk/$1"
+case ${2:-} in ""|--cxx);; *) echo "usage: sdk/install aarch64|x86_64 [--cxx]" >&2;exit 2;;esac
+mkdir -p "$out/bin" "$out/include" "$out/lib/pkgconfig"
+# SDK builds use different feature flags from windowed image builds. Keep their
+# final static archives separate even if both commands are running at once.
+runtime_target="$PWD/target/sdk-runtime/cargo"
+cargo build --locked --release --target-dir "$runtime_target" --target "$target" -p yarix-c --features port-math
+for tool in llvm-ar rust-lld; do test -x "$tools/$tool" || { echo "Install llvm-tools-preview for $target's host toolchain" >&2;exit 1; }; done
+cp -R sdk/c/include/. "$out/include/"
+cp sdk/toolchain/yarix-cc "$out/bin/yarix-cc"
+cp sdk/toolchain/yarix-pkg-config "$out/bin/"
+cp sdk/toolchain/yarix.cmake "$out/"
+cp sdk/toolchain/yarix-configure "$out/bin/"
+sed "s/@ARCH@/$1/g" sdk/toolchain/yarix.ini > "$out/yarix.ini"
+printf '%s\n' "$1" > "$out/arch"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for src in open stdio strings posix decimal unix; do
+    "$out/bin/yarix-cc" -Os -I sdk/c/src -c "sdk/c/src/$src.c" -o "$tmp/$src.o"
+done
+cp "$runtime_target/$target/release/libyarix_c.a" "$tmp/libc.a"
+"$tools/llvm-ar" rcs "$tmp/libc.a" "$tmp"/*.o
+mv "$tmp/libc.a" "$out/lib/"
+cat > "$out/lib/pkgconfig/yarix.pc" <<'PC'
+prefix=${pcfiledir}/../..
+Name: yarix
+Description: YarixOS native C runtime
+Version: 0.2.0
+Cflags: -I${prefix}/include
+Libs: -L${prefix}/lib -lc
+PC
+mkdir -p "$out/Platform"
+cp sdk/toolchain/Platform/YarixOS.cmake "$out/Platform/"
+cp sdk/c/imports.py sdk/c/so.ld "$out/lib/"
+if [ "${2:-}" = --cxx ]; then
+    rt="$PWD/target/sdk-runtime/$1"
+    headers="$PWD/target/qt-sources/ziglang/lib/libcxx/include"
+    if [ ! -f "$headers/vector" ] || [ ! -f target/qt-sources/musl-1.2.5/configure ]; then
+        echo "Missing pinned LLVM and musl sources. See docs/sdk.md." >&2
+        exit 1
+    fi
+    if [ ! -f "$rt/libqt_unwind.a" ] || [ ! -f "$rt/llvm-runtime/thread-local.o" ] || [ "${YARIX_REBUILD_CXX:-0}" = 1 ]; then
+        export YARIX_RUNTIME_DIR="$rt" YARIX_CXX_HEADERS="$PWD/sdk/toolchain/config"
+        ports/qt/prepare-sdk.sh
+        ports/qt/build-cxx-runtime.sh
+    fi
+    mkdir -p "$out/cxx/include"
+    cp -R "$headers/." "$out/cxx/include/"
+    cp -R "$rt/stl" "$rt/musl-headers" ports/qt/runtime-include "$out/cxx/"
+    cp "$rt/musl-headers/include/pthread.h" "$rt/musl-headers/include/time.h" "$out/cxx/runtime-include/"
+    sed 's/#define _LIBCPP_HAS_FILESYSTEM 0/#define _LIBCPP_HAS_FILESYSTEM 1/' "$rt/stl/qt-site.h" > "$out/cxx/config.h"
+    cp "$rt/libqt_cxx.a" "$rt/libqt_unwind.a" "$rt/libqt_c.a" "$rt/libpthread.a" ports/qt/eh-frame.ld "$out/lib/"
+    sh sdk/toolchain/unicode.sh "$rt" "$1" "$out/lib/libqt_c.a"
+    # Keep the SDK definitions when an auxiliary libc object also provides these functions.
+    "$tools/llvm-objcopy" --weaken-symbol=strtod --weaken-symbol=strcoll \
+        --weaken-symbol=ftello --weaken-symbol=fseeko "$out/lib/libqt_c.a"
+    "$out/bin/yarix-cc" -Os -DYARIX_CXX_SDK -c ports/qt/startup.c -o "$out/lib/startup.o"
+    cp sdk/toolchain/yarix-cc "$out/bin/yarix-c++"
+fi
+echo "SDK $out"

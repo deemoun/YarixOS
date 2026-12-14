@@ -26,7 +26,9 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=512, before_boot=None, backup_disk=None, backup_readonly=True):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=None, before_boot=None, backup_disk=None, backup_readonly=True, network_wire=None):
+    if memory is None:
+        memory = 768 if arch == "x86_64" else 512
     if arch == "aarch64":
         image = root / "target/vibeos/release"
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
@@ -71,11 +73,20 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
             else:
                 args.extend(["-device","piix3-usb-uhci,id=backupusb","-device",
                              "usb-storage,drive=backupdisk,bus=backupusb.0,port=1"])
+        extra_fds = ()
+        if network_wire is not None:
+            model = "virtio-net-device" if arch == "aarch64" else "e1000"
+            extra_fds = tuple(sock.fileno() for sock in network_wire)
+            for label,fd in zip(("request","forward","answer"),extra_fds):
+                args.extend(["-chardev", f"socket,id={label},fd={fd}"])
+            args.extend(["-netdev", "user,id=lan,ipv6=off", "-device", model + ",netdev=lan",
+                         "-object", "filter-redirector,id=dnsout,netdev=lan,queue=rx,outdev=request,indev=forward",
+                         "-object", "filter-redirector,id=dnsin,netdev=lan,queue=tx,indev=answer"])
         monitor, peer = socket.socketpair()
         with monitor, peer, subprocess.Popen(args + [
                 "-m", str(memory), "-display", "none", "-nic", "none", "-serial", "stdio",
                 "-chardev", f"socket,id=mon,fd={peer.fileno()}", "-mon", "chardev=mon,mode=readline",
-                "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(),),
+                "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(), *extra_fds),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
             try:
                 if before_boot:

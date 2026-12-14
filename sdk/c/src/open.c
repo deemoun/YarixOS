@@ -5,14 +5,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 extern int ftruncate(int, off_t);
-extern int yarix_open(const char *, int);
-
-/* YarixOS currently assigns mode bits at file creation. */
+#include <stdarg.h>
+extern int yarix_open_mode(const char *, int, mode_t);
 int open(const char *path, int flags, ...) {
-    return yarix_open(path, flags);
+    mode_t mode = 0666;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return yarix_open_mode(path, flags, mode);
 }
 
-#include <stdarg.h>
 #include <sys/ioctl.h>
 extern int yarix_fd_flags(int, int, int);
 int fcntl(int fd, int command, ...) {
@@ -26,8 +31,11 @@ int fcntl(int fd, int command, ...) {
     return yarix_fd_flags(fd, command, flags);
 }
 extern int yarix_winsize(int, struct winsize *);
+extern int yarix_setsize(int, const struct winsize *);
+extern int yarix_claim_tty(int);
 int ioctl(int fd, unsigned long request, ...) {
-    if (request != TIOCGWINSZ) {
+    if (request == TIOCSCTTY) return yarix_claim_tty(fd);
+    if (request != TIOCGWINSZ && request != TIOCSWINSZ) {
         errno = ENOTSUP;
         return -1;
     }
@@ -35,24 +43,7 @@ int ioctl(int fd, unsigned long request, ...) {
     va_start(ap, request);
     struct winsize *out = va_arg(ap, struct winsize *);
     va_end(ap);
-    return yarix_winsize(fd, out);
-}
-
-/* The native VFS exposes files, directories and devices, with no symlink inode kind. */
-int lstat(const char *path, struct stat *out) {
-    return stat(path, out);
-}
-
-ssize_t readlink(const char *path, char *buffer, size_t size) {
-    struct stat entry;
-    (void)buffer;
-    if (size == 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (lstat(path, &entry) < 0) return -1;
-    errno = EINVAL;
-    return -1;
+    return request == TIOCSWINSZ ? yarix_setsize(fd, out) : yarix_winsize(fd, out);
 }
 
 int truncate(const char *path, off_t length) {
@@ -138,3 +129,51 @@ int gethostname(char *name, size_t capacity) {
 
 /* Ports with their own crash reporting may override this fallback. */
 __attribute__((weak, noreturn)) void abort(void) { exit(134); }
+
+#include <pty.h>
+#include <sys/wait.h>
+
+int login_tty(int slave) {
+    if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) < 0)
+        return -1;
+    for (int i = 0; i < 3; ++i)
+        if (dup2(slave, i) < 0)
+            return -1;
+    if (slave > 2) close(slave);
+    return 0;
+}
+
+pid_t forkpty(int *master, char *name, const struct termios *modes, const struct winsize *size) {
+    int m, s, ready[2];
+    if (!master) { errno = EINVAL; return -1; }
+    if (openpty(&m, &s, name, modes, size)) return -1;
+    if (pipe(ready)) {
+        int error = errno;
+        close(m);
+        close(s);
+        errno = error;
+        return -1;
+    }
+    pid_t child = fork();
+    int error = errno;
+    if (!child) {
+        close(m);
+        close(ready[0]);
+        error = login_tty(s) ? errno : 0;
+        if (write(ready[1], &error, sizeof error) != sizeof error || error) _exit(127);
+        close(ready[1]);
+        return 0;
+    }
+    close(s);
+    close(ready[1]);
+    if (child > 0 && read(ready[0], &error, sizeof error) != sizeof error) error = EIO;
+    close(ready[0]);
+    if (child < 0 || error) {
+        close(m);
+        if (child > 0) waitpid(child, NULL, 0);
+        errno = error;
+        return -1;
+    }
+    *master = m;
+    return child;
+}

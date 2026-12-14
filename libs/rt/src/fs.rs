@@ -73,8 +73,11 @@ pub mod raw {
 
     /// Manage persistent data snapshots or read one versioned file chunk.
     pub fn snapshot(request: &str) -> Result<Vec<u8>> {
+        storage_response(request, 32768 + 10)
+    }
+    pub fn storage_response(request: &str, capacity: usize) -> Result<Vec<u8>> {
         let (a, l) = p(request);
-        let mut out = alloc::vec![0; 32768 + 10];
+        let mut out = alloc::vec![0; capacity];
         let n = call(nr::FS_SNAPSHOT, [a, l, out.as_mut_ptr() as u64, out.len() as u64, 0, 0])?;
         out.truncate(n as usize);
         Ok(out)
@@ -99,10 +102,28 @@ pub mod raw {
         )
         .map(drop)
     }
+    pub fn file_chmod(h: u32, mode: u32) -> Result<()> {
+        call(nr::FILE_CHMOD, [h as u64, mode as u64, 0, 0, 0, 0]).map(drop)
+    }
+    pub fn file_lock(h: u32, operation: u32) -> Result<()> {
+        call(nr::FILE_LOCK, [h as u64, operation as u64, 0, 0, 0, 0]).map(drop)
+    }
     pub fn chmod(path: &str, mode: u32) -> Result<()> {
         let path = abs(path);
         let (a, l) = p(&path);
         call(nr::FS_CHMOD, [a, l, mode as u64, 0, 0, 0]).map(drop)
+    }
+    pub fn open_mode(path: &str, flags: u32, mode: u32) -> Result<u32> {
+        let path = abs(path);
+        let (a, l) = p(&path);
+        let m = yarixos_abi::fs::MODE_PRESENT | u64::from(mode & 0o777);
+        call(nr::FS_OPEN, [a, l, flags as u64, m, 0, 0]).map(|v| v as u32)
+    }
+    pub fn mkdir_mode(path: &str, mode: u32) -> Result<()> {
+        let path = abs(path);
+        let (a, l) = p(&path);
+        let m = yarixos_abi::fs::MODE_PRESENT | u64::from(mode & 0o777);
+        call(nr::FS_MKDIR, [a, l, m, 0, 0, 0]).map(drop)
     }
     pub fn mkdir(path: &str) -> Result<()> {
         let path = abs(path);
@@ -785,6 +806,15 @@ pub struct ReadDir {
 }
 
 impl ReadDir {
+    /// Reset both the kernel directory cookie and the userspace read-ahead buffer.
+    pub fn rewind(&mut self) -> Result<()> {
+        self.dir.rewind()?;
+        self.pos = 0;
+        self.done = false;
+        self.buf.clear();
+        Ok(())
+    }
+
     /// The directory handle (e.g. to save `stream_position()` as a resume cookie).
     pub fn file(&self) -> &File {
         &self.dir

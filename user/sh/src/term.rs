@@ -40,6 +40,7 @@ use crate::Shell;
 use crate::shell::Mode;
 
 pub struct Term {
+    suspend: bool,
     /// Control channel from the terminal (terminal mode).
     pub ctl: Option<Control>,
     pub editor: Editor,
@@ -148,6 +149,7 @@ impl Term {
             let _ = file.refresh(&mut editor);
         }
         Term {
+            suspend: false,
             color: ctl.is_some() && interactive && !dumb,
             ctl,
             editor,
@@ -449,7 +451,13 @@ impl Shell {
     fn control(&mut self) -> Option<Input> {
         let mut r = None;
         loop {
-            let n = match self.term.ctl.as_mut().map(|c| c.try_recv()) {
+            let mut suspend = false;
+            let notice = self.term.ctl.as_mut().map(|c| c.try_recv_job(&mut suspend));
+            if suspend {
+                self.term.suspend = true;
+                return Some(Input::Interrupt);
+            }
+            let n = match notice {
                 Some(Ok(Some(n))) => n,
                 Some(Ok(None)) => return r,
                 // The terminal is gone: nobody will type any more.
@@ -475,10 +483,11 @@ impl Shell {
     fn plain_ctrl_c(&mut self) -> bool {
         let mut buf = [0u8; 64];
         match self.input.try_read(&mut buf) {
-            Ok(n) => match buf[..n].iter().position(|&b| b == 0x03) {
+            Ok(n) => match buf[..n].iter().position(|&b| b == 0x03 || b == 26) {
                 // In-band, so exact: what was typed before it is dropped, what follows is
                 // kept.
                 Some(i) => {
+                    self.term.suspend = buf[i] == 26;
                     self.pending.clear();
                     self.pending.extend_from_slice(&buf[i + 1..n]);
                     true
@@ -652,6 +661,7 @@ impl Shell {
         self.flush_out();
         // In plain interactive mode the programs have no input of their own: the shell
         // reads its input for 0x03. Scripts never read it (their programs do).
+        self.term.suspend = false;
         let plain_ctrl_c = self.mode == Mode::Interactive && !self.shares_input();
         let mut items: Vec<WaitItem> = Vec::with_capacity(2 * kids.len() + 1);
         let mut delivered = false;
@@ -668,7 +678,8 @@ impl Shell {
                     continue;
                 }
                 k.flush();
-                items.push(wait_item(k.process(), signals::TERMINATED));
+                let mask = if self.mode == Mode::Interactive { signals::STOPPED } else { 0 };
+                items.push(wait_item(k.process(), signals::TERMINATED | mask));
                 if let Some(ctl) = k.control()
                     && !k.control_closed()
                 {
@@ -707,16 +718,37 @@ impl Shell {
             for k in kids.iter_mut().flatten() {
                 k.read_control();
             }
-            if !has_ev || items[t].observed == 0 {
+            let stopped = items[..t].iter().any(|it| it.observed & signals::STOPPED != 0);
+            if !stopped && (!has_ev || items[t].observed == 0) {
                 continue;
             }
-            let ev = if self.term.ctl.is_some() {
+            let ev = if stopped {
+                None
+            } else if self.term.ctl.is_some() {
                 self.control()
             } else if self.plain_ctrl_c() {
                 Some(Input::Interrupt)
             } else {
                 None
             };
+            if self.mode == Mode::Interactive && (stopped || self.term.suspend) {
+                self.term.suspend = false;
+                let procs: Vec<_> = kids.iter_mut().filter_map(Option::take).collect();
+                if let Some(last) = procs.last() {
+                    let pid = last.process().pid();
+                    self.last_job = Some(pid);
+                    let name = last.process().info().map(|info| {
+                        let end = info.name.iter().position(|&b| b == 0).unwrap_or(info.name.len());
+                        alloc::string::String::from_utf8_lossy(&info.name[..end]).into_owned()
+                    }).unwrap_or_else(|_| "job".into());
+                    let job = crate::shell::Job { pid, name, procs };
+                    job.signal(19);
+                    self.jobs.push(job);
+                    self.out.push(alloc::format!("[{}] Stopped\n", pid).as_bytes());
+                }
+                codes.fill(Some(147));
+                return;
+            }
             let live = kids
                 .iter_mut()
                 .zip(codes.iter())

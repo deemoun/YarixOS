@@ -23,12 +23,16 @@ pub fn set(minutes: i64, now_ns: u64) -> bool {
     true
 }
 
-pub struct ZoneFile {
+pub struct SnapshotFile {
     data: Vec<u8>,
     mtime: u64,
 }
 
-impl ZoneFile {
+impl SnapshotFile {
+    pub fn new(data: Vec<u8>, mtime: u64) -> Self {
+        Self { data, mtime }
+    }
+
     pub fn open(path: &str) -> Option<Self> {
         if !matches!(
             path,
@@ -120,7 +124,7 @@ impl ZoneFile {
 }
 
 #[cfg(target_arch = "aarch64")]
-impl crate::fs::Node for ZoneFile {
+impl crate::fs::Node for SnapshotFile {
     fn kind(&self) -> u32 {
         yarixos_abi::fs::KIND_FILE
     }
@@ -135,7 +139,7 @@ impl crate::fs::Node for ZoneFile {
     }
 }
 #[cfg(target_arch = "x86_64")]
-impl crate::removable::Node for ZoneFile {
+impl crate::removable::Node for SnapshotFile {
     fn kind(&self) -> u32 {
         yarixos_abi::fs::KIND_FILE
     }

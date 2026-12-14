@@ -35,11 +35,12 @@ pub(super) struct Endpoint {
     peer: Weak<Queue>,
     pub rights: u32,
     pub terminal: bool,
+    pub tty: Option<Rc<yarixos_abi::PtyState>>,
     pub nonblocking: Rc<core::cell::Cell<bool>>,
 }
 impl Endpoint {
     pub fn terminal_io(&self, output: &Self, access: u32) -> Self {
-        Self { local: Default::default(), inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true }
+        Self { local: Default::default(), inbox: self.inbox.clone(), peer: output.peer.clone(), rights: access, nonblocking: Default::default(), terminal: true, tty: self.tty.clone() }
     }
     pub fn pair() -> (Self, Self) {
         use yarixos_abi::rights;
@@ -53,7 +54,7 @@ impl Endpoint {
                 inbox: inbox.clone(),
                 rights,
                 nonblocking: Default::default(),
-                terminal: false,
+                terminal: false, tty: None,
             },
             Self {
                 local: Default::default(),
@@ -61,7 +62,7 @@ impl Endpoint {
                 inbox: other,
                 rights,
                 nonblocking: Default::default(),
-                terminal: false,
+                terminal: false, tty: None,
             },
         )
     }

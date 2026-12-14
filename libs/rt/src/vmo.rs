@@ -14,6 +14,13 @@ pub struct Vmo(Handle);
 pub use yarixos_abi::vm::{EXEC, READ, WRITE};
 
 impl Vmo {
+    /// Snapshot verified package bytes into an immutable, executable handle.
+    pub fn library(image: &[u8]) -> Result<Self> {
+        let raw = sys::library_vmo(image)?;
+        // SAFETY: VMO_CREATE returns a new owned handle.
+        Ok(Self(unsafe { Handle::from_raw(raw) }))
+    }
+
     /// Anonymous zero-filled memory of `size` bytes (rounded up to pages).
     pub fn create(size: usize) -> Result<Vmo> {
         // SAFETY: fresh handle owned by us.

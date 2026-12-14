@@ -1,21 +1,14 @@
-# Native application ports
+# Application ports
 
-`cargo build --locked -p dn --target aarch64-unknown-none` cross-compiles the
-application and its dependencies. The regular YarixOS image build uses that
-same guest binary for `/bin/dn`. Cargo fetches the locked unicode-width
-release on first build. The two ported libraries are source dependencies in
-this tree, so building them requires no Git checkout or host installation of DN.
+## Directory Navigator
 
-| Local package | Published source | Modules used by the guest |
-|---|---|---|
-| directory-navigator | crates.io 1.1.21 | Terminal layout, panel geometry and the Tetris engine. The event loop supplies monotonic time. |
-| turbo-vision | crates.io 4.2.0 | DrawBuffer, cells, colors and list-viewer state. The guest transport emits the cells to its terminal. |
-
-The guest entry point is in `user/dn`. Upstream's complete App, View hierarchy,
-Crossterm transport, plugins and host services are outside these guest builds.
-For a version update, compare the selected modules against the new published
-source and run the upstream layout and drawing tests with
-`cargo test --locked -p directory-navigator -p turbo-vision --lib`.
+The image builder runs `directory-navigator/stage.py` to fetch the upstream
+1.1.21 Linux archive and check its SHA-256 digest and ELF architecture.
+For offline builds, cache `dn-1.1.21-linux-ARCH.tar.gz` in
+`target/dn/ARCH/` at the repository root, with ARCH set to aarch64 or x86_64.
+The image includes the ELF under `/linux/bin/dn` and the release license and
+dependency notices under `/licenses`. The `/bin/dn` package launcher uses LinuxRun.
+Exercise the packaged command with `python3 xtask/tests/workbench.py ARCH --image`.
 
 ## awk
 

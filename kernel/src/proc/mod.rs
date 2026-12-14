@@ -87,6 +87,7 @@ pub(crate) struct LinuxState {
     pub(crate) tty_duplex: SpinLock<alloc::collections::BTreeSet<u64>>,
     pub(crate) tty: SpinLock<(u32,[u8;8])>,
     pub(crate) cwd: SpinLock<alloc::string::String>,
+    pub(crate) foreground: SpinLock<Arc<AtomicU64>>,
     pub(crate) termios: SpinLock<[u8;36]>,
     pub(crate) epolls: SpinLock<alloc::collections::BTreeMap<u64,alloc::collections::BTreeMap<u64,(u32,u64)>>>,
     pub(crate) nonblock: SpinLock<alloc::collections::BTreeSet<u64>>,
@@ -104,7 +105,8 @@ impl LinuxState {
             tty_duplex: SpinLock::new(Default::default()),
             tty: SpinLock::new((0,[25,0,80,0,0,0,0,0])),
             cwd: SpinLock::new(alloc::string::String::new()),
-            termios: SpinLock::new([0;36]),
+            foreground: SpinLock::new(Arc::new(AtomicU64::new(0))),
+            termios: SpinLock::new(crate::linux_tty::initial_modes()),
             epolls: SpinLock::new(alloc::collections::BTreeMap::new()),
             nonblock: SpinLock::new(alloc::collections::BTreeSet::new()),
             signals: SpinLock::new(alloc::collections::BTreeMap::new()),
@@ -120,6 +122,13 @@ pub struct Process {
     pub(crate) auth: core::sync::atomic::AtomicU32,
     pid: u64,
     parent: u64,
+    pgid: AtomicU64,
+    pub(crate) sid: AtomicU64,
+    pub(crate) before_exec: AtomicBool,
+    pub(crate) signal_entry: AtomicU64,
+    pending: AtomicU64,
+    stopped: AtomicBool,
+    resume: SignalState,
     name: [u8; limits::PROCESS_NAME_MAX],
     name_len: usize,
     pub vm: Vm,
@@ -167,8 +176,17 @@ impl Process {
         let mut n = [0u8; limits::PROCESS_NAME_MAX];
         let len = name.len().min(n.len());
         n[..len].copy_from_slice(&name[..len]);
+        let pid = new_koid();
+        let group = find(parent).map_or(pid, |p| p.group());
         let p = Arc::new(Self {
-            pid: new_koid(),
+            pid,
+            pgid: AtomicU64::new(group),
+            sid: AtomicU64::new(find(parent).map_or(pid, |p| p.sid.load(Ordering::Acquire))),
+            before_exec: AtomicBool::new(false),
+            signal_entry: AtomicU64::new(0),
+            pending: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
+            resume: SignalState::new(1),
             parent,
             name: n,
             name_len: len,
@@ -207,6 +225,49 @@ impl Process {
 
     pub fn pid(&self) -> u64 {
         self.pid
+    }
+
+    pub fn signal_waiting(&self) -> bool {
+        self.pending.load(Ordering::Acquire) != 0 && self.signal_entry.load(Ordering::Acquire) != 0
+    }
+
+    pub fn take_event(&self, options: u64) -> u64 {
+        let flags = self.signals.get();
+        if options & 2 != 0 && flags & signals::STOPPED != 0 {
+            self.signals.update(signals::STOPPED, 0);
+            return (19 << 8) | 127;
+        }
+        if options & 8 != 0 && flags & signals::CONTINUED != 0 {
+            self.signals.update(signals::CONTINUED, 0);
+            return 65535;
+        }
+        0
+    }
+
+    pub fn new_session(&self) -> KResult<u64> {
+        if self.group() == self.pid || all_processes().iter().any(|p| p.group() == self.pid && !p.is_terminated()) {
+            return Err(Error::ACCESS);
+        }
+        self.sid.store(self.pid, Ordering::Release);
+        self.pgid.store(self.pid, Ordering::Release);
+        Ok(self.pid)
+    }
+
+    pub fn group(&self) -> u64 {
+        self.pgid.load(Ordering::Acquire)
+    }
+
+    pub fn set_group(&self, requested: u64) -> KResult<()> {
+        let group = if requested == 0 { self.pid } else { requested };
+        if self.sid.load(Ordering::Acquire) == self.pid && group != self.pid { return Err(Error::ACCESS); }
+        if group != self.pid && group != self.group() && !all_processes().iter().any(|p| {
+            p.group() == group && p.sid.load(Ordering::Acquire) == self.sid.load(Ordering::Acquire) && !p.is_terminated()
+                && p.uid.load(Ordering::Acquire) == self.uid.load(Ordering::Acquire)
+        }) {
+            return Err(Error::ACCESS);
+        }
+        self.pgid.store(group, Ordering::Release);
+        Ok(())
     }
 
     pub fn parent_pid(&self) -> u64 { self.parent }
@@ -297,7 +358,30 @@ impl Process {
         self.create_with_start(UserStart::Native(entry,sp,arg),0,0,cpu)
     }
     pub(crate) fn create_with_frame(self:&Arc<Self>, frame:TrapFrame,tls:u64, clear:u64, parent_tid:u64,cpu:Option<usize>) -> KResult<Arc<UserThread>> {
-        self.create_with_start(UserStart::Clone(alloc::boxed::Box::new(frame),tls),clear,parent_tid,cpu)
+        let mask = current_thread().ok_or(Error::BAD_STATE)?.linux_mask.load(Ordering::Relaxed);
+        self.create_with_start(UserStart::Clone(alloc::boxed::Box::new(frame),tls,mask),clear,parent_tid,cpu)
+    }
+
+    pub(crate) fn native_fork(self: &Arc<Self>, mut frame: TrapFrame) -> KResult<u64> {
+        if self.thread_count() != 1 || self.sandbox.bits() != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let child = Self::new(self.name().as_bytes(), self.pid())?;
+        *child.handles.lock() = self.handles.lock().clone();
+        child.before_exec.store(true, Ordering::Release);
+        child.signal_entry.store(self.signal_entry.load(Ordering::Acquire), Ordering::Release);
+        child.mask.store(self.mask.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.vm.fork_native(&child.vm)?;
+        let handle = self.add_handle(child.clone(), PROCESS_RIGHTS)?;
+        frame.x[0] = 0;
+        let tls: u64;
+        // SAFETY: read only the calling thread's user TLS register.
+        unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) tls, options(nomem, nostack)); }
+        if let Err(e) = child.start_fork(frame, tls, 0, 0) {
+            let _ = self.close_handle(handle);
+            return Err(e);
+        }
+        Ok(handle as u64)
     }
 
     pub(crate) fn start_fork(self: &Arc<Self>, frame: TrapFrame, tls: u64, set_tid: u64, clear_tid: u64) -> KResult<()> {
@@ -328,6 +412,7 @@ impl Process {
             start: SpinLock::new(Some(start)),
             linux_clear_tid: AtomicU64::new(clear),
             linux_mask: AtomicU64::new(0),
+            interrupted: SpinLock::new(None),
             cpu: core::sync::atomic::AtomicU32::new(0),
             accounted: AtomicU64::new(0),
             final_cpu_ns: AtomicU64::new(0),
@@ -512,7 +597,7 @@ pub const PROCESS_RIGHTS: u32 = rights::BASIC | rights::READ | rights::MANAGE;
 pub const THREAD_RIGHTS: u32 = rights::BASIC | rights::READ;
 
 /// Process-layer state of a user thread; also the `Thread` kernel object.
-enum UserStart { Native(u64,u64,u64), Clone(alloc::boxed::Box<TrapFrame>,u64), Fork(alloc::boxed::Box<TrapFrame>,u64,alloc::boxed::Box<crate::arch::fpu::FpState>,u64,u64) }
+enum UserStart { Native(u64,u64,u64), Clone(alloc::boxed::Box<TrapFrame>,u64,u64), Fork(alloc::boxed::Box<TrapFrame>,u64,alloc::boxed::Box<crate::arch::fpu::FpState>,u64,u64) }
 
 pub struct UserThread {
     koid: u64,
@@ -525,6 +610,7 @@ pub struct UserThread {
     start: SpinLock<Option<UserStart>>,
     pub(crate) linux_clear_tid: AtomicU64,
     pub(crate) linux_mask: AtomicU64,
+    pub(crate) interrupted: SpinLock<Option<alloc::boxed::Box<(TrapFrame, crate::arch::fpu::FpState)>>>,
     /// CPU it was created on / last ran on (reported once the scheduler thread is gone).
     cpu: core::sync::atomic::AtomicU32,
     /// CPU time at exit (the scheduler thread may be gone by the time anyone asks).
@@ -645,7 +731,11 @@ fn prepare_first_entry() {
             }
             *frame
         }
-        UserStart::Clone(frame,tls)=>{cpu::set_user_tls(tls);*frame}
+        UserStart::Clone(frame, tls, mask) => {
+            cpu::set_user_tls(tls);
+            ut.linux_mask.store(mask, Ordering::Relaxed);
+            *frame
+        }
     };
     // SAFETY: the slot at the top of this thread's kernel stack is reserved for its user
     // TrapFrame (the thread's kernel code started below it) and nothing else uses it.
@@ -706,7 +796,7 @@ fn exit_current_thread() -> ! {
 
 /// Last call before `eret` to EL0 (IRQs masked): a thread whose process is dying, or that
 /// asked to exit, exits here instead.
-pub fn return_to_user_hook(_tf: &mut TrapFrame) {
+pub fn return_to_user_hook(tf: &mut TrapFrame) {
     // SAFETY-free fast path: the current thread is alive while it runs.
     let t = sched::current();
     let Some(ut) = t.user() else { return };
@@ -725,6 +815,27 @@ pub fn return_to_user_hook(_tf: &mut TrapFrame) {
         }
     } else if policy.bits() >> 16 != 0 && policy.expired(t.cpu_time_ns()) {
         ut.process.kill(yarixos_abi::sandbox::CPU_EXIT);
+    }
+    let p = &ut.process;
+    if p.stopped.load(Ordering::Acquire) && !p.is_killed() {
+        cpu::irq_enable();
+        crate::object::signal::wait(&[(&p.resume, 1)], None, current_should_stop);
+        cpu::irq_disable();
+    }
+    let entry = p.signal_entry.load(Ordering::Acquire);
+    if entry != 0 && p.pending.load(Ordering::Acquire) != 0 && !p.is_killed() {
+        let mut interrupted = ut.interrupted.lock();
+        let sig = p.pending.load(Ordering::Acquire).trailing_zeros();
+        if interrupted.is_none() && sig < 64 &&
+            p.pending.fetch_and(!(1 << sig), Ordering::AcqRel) & (1 << sig) != 0 {
+            let mut saved = alloc::boxed::Box::new((*tf, crate::arch::fpu::FpState::new()));
+            // SAFETY: only the current thread can access its saved user registers.
+            unsafe { crate::arch::fpu::save(&mut saved.1); }
+            *interrupted = Some(saved);
+            tf.elr = entry;
+            tf.x[0] = sig as u64;
+            tf.sp_el0 = tf.sp_el0.saturating_sub(128) & !15;
+        }
     }
     let leave = ut.process.is_killed() || ut.exit_requested.load(Ordering::Acquire);
     drop(t);
@@ -775,7 +886,7 @@ pub fn user_fault(tf: &mut TrapFrame, info: &FaultInfo) {
     let p = current();
     let is_abort = info.user_memory_fault();
     let translation = info.missing_mapping();
-    if is_abort && translation {
+    if is_abort && (translation || (info.write && info.status >> 2 == 3)) {
         let exec = info.instruction_fetch();
         match p.vm.fault(info.addr as usize, info.write, exec) {
             Ok(()) => return,
@@ -860,7 +971,7 @@ pub fn kernel_fault_fixup(tf: &mut TrapFrame, info: &FaultInfo) -> bool {
         return false;
     };
     let addr = info.addr as usize;
-    if addr < limits::USER_END && info.missing_mapping() && info.kernel_data_fault() {
+    if addr < limits::USER_END && (info.missing_mapping() || (info.write && info.status >> 2 == 3)) && info.kernel_data_fault() {
         let t = sched::current();
         if let Some(ut) = t.user()
             && ut.process.vm.fault(addr, info.write, false).is_ok()
@@ -956,7 +1067,7 @@ pub fn caller_mask() -> u32 {
 
 /// Native default signal actions. A zero signal only probes access.
 pub fn signal(pid: u64, sig: u64) -> KResult<()> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 15) {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
         return Err(Error::INVALID);
     }
     let target = find(pid).filter(|t| !t.is_terminated()).ok_or(Error::NOT_FOUND)?;
@@ -968,7 +1079,28 @@ pub fn signal(pid: u64, sig: u64) -> KResult<()> {
         if target.parent_pid() == 0 || target.auth.load(Ordering::Acquire) != 0 {
             return Err(Error::ACCESS);
         }
-        target.kill(-(sig as i64));
+        if sig == 19 {
+            if !target.stopped.swap(true, Ordering::AcqRel) {
+                target.resume.update(1, 0);
+                target.signals.update(signals::CONTINUED, signals::STOPPED);
+            }
+        } else if sig == 18 {
+            if target.stopped.swap(false, Ordering::AcqRel) {
+                target.resume.update(0, 1);
+                target.signals.update(signals::STOPPED, signals::CONTINUED);
+            }
+            if target.signal_entry.load(Ordering::Acquire) != 0 {
+                target.pending.fetch_or(1 << sig, Ordering::Release);
+            }
+        } else if sig != 9 && target.signal_entry.load(Ordering::Acquire) != 0 {
+            target.pending.fetch_or(1 << sig, Ordering::Release);
+        } else {
+            target.kill(-(sig as i64));
+            return Ok(());
+        }
+        for ut in target.threads() {
+            if let Some(t) = ut.thread.lock().upgrade() { sched::kick(&t); }
+        }
     }
     Ok(())
 }

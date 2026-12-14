@@ -66,6 +66,16 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             crate::drivers::virtio::sound::set_volume(a[1] as u8);
             Ok(0)
         }
+        sys::LOCAL_BIND => {
+            let name = copy_vec_from_user(usize_arg(a[0]), usize_arg(a[1]), 107)?;
+            let p = proc::current();
+            add(&p, super::linux::local::native_bind(name, p.pid())?, CHANNEL_RIGHTS)
+        }
+        sys::LOCAL_LISTEN => {
+            let listener = proc::current().get::<Channel>(hv(a[0])?, rights::READ)?;
+            super::linux::local::native_listen(&listener)?;
+            Ok(0)
+        }
         sys::LOCAL_CONNECT => {
             let name=copy_vec_from_user(usize_arg(a[0]),usize_arg(a[1]),107)?;
             let p=proc::current();
@@ -84,7 +94,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::HANDLE_DUPLICATE => handle_duplicate(hv(a[0])?, a[1]),
         sys::OBJECT_INFO => object_info(hv(a[0])?, a[1], a[2], a[3]),
         sys::OBJECT_WAIT_MANY => object_wait_many(a[0], a[1], a[2]),
-        sys::PROCESS_SPAWN => process_spawn(a[0]),
+        sys::PROCESS_SPAWN => process_spawn(a[0], a[1], None),
         sys::PROCESS_EXIT => process_exit(a[0] as i64),
         sys::PROCESS_KILL => process_kill(hv(a[0])?),
         sys::PROCESS_OPEN => process_open(hv(a[0])?, a[1], a[2]),
@@ -94,7 +104,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             sched::yield_now();
             Ok(0)
         }
-        sys::VMO_CREATE => vmo_create(a[0], a[1]),
+        sys::VMO_CREATE if a[1] == prot::FILE_SHARED => shared_file(a[0], hv(a[2])?, a[3]),
+        sys::VMO_CREATE => vmo_create(a[0], a[1], a[2]),
         sys::VM_MAP => vm_map(hv(a[0])?, a[1], a[2], a[3], a[4]),
         sys::VM_UNMAP => vm_unmap(a[0], a[1]),
         sys::VM_PROTECT => vm_protect(a[0], a[1], a[2]),
@@ -133,7 +144,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
             let reader = fs::activity::subscribe(p.pid())?;
             add(&p, reader, rights::READ | rights::WAIT)
         }
-        sys::FS_OPEN => fs_open(a[0], a[1], a[2]),
+        sys::FS_OPEN => fs_open(a[0], a[1], a[2], a[3]),
         sys::FILE_READ => file_read(hv(a[0])?, a[1], a[2]),
         sys::FILE_WRITE => file_write(hv(a[0])?, a[1], a[2]),
         sys::FILE_SEEK => file_seek(hv(a[0])?, a[1] as i64, a[2]),
@@ -141,7 +152,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::FILE_GET_VMO => file_get_vmo(hv(a[0])?),
         sys::SYS_INFO => sys_info(a[0], a[1], a[2]),
         sys::SYS_POWEROFF => sys_poweroff(hv(a[0])?, a[1]),
-        sys::FS_FIRST..=sys::FS_LAST => super::fs::call(nr, a),
+        sys::FILE_CHMOD | sys::FILE_LOCK | sys::FS_FIRST..=sys::FS_LAST => super::fs::call(nr, a),
         sys::DISPLAY_INFO..=sys::RESERVED_DISPLAY_INPUT_LAST => super::gfx::call(nr, a),
         sys::NET_FIRST..=sys::NET_LAST => super::net::call(nr, a),
         sys::RANDOM => crate::random::fill_user(usize_arg(a[0]), usize_arg(a[1])).map(|()| a[1]),
@@ -344,7 +355,7 @@ fn object_wait_many(items_ptr: u64, count: u64, dl: u64) -> SysResult {
         })
     };
     let outcome = signal::wait(states, deadline(dl), || {
-        proc::current_should_stop() || handles_changed()
+        proc::current_should_stop() || p.signal_waiting() || handles_changed()
     });
     let mut satisfied = 0;
     for (it, (s, m)) in items.iter_mut().zip(states) {
@@ -385,7 +396,7 @@ fn read_u32s(addr: u64, n: usize) -> KResult<Vec<u32>> {
     Ok(v)
 }
 
-fn process_spawn(args_ptr: u64) -> SysResult {
+pub(super) fn process_spawn(args_ptr: u64, group: u64, exec: Option<&mut crate::arch::TrapFrame>) -> SysResult {
     let a: SpawnArgs = read_user(usize_arg(args_ptr))?;
 
     let path_len = usize_arg(a.path_len);
@@ -411,7 +422,7 @@ fn process_spawn(args_ptr: u64) -> SysResult {
         return Err(Error::LIMIT);
     }
     let handles = take_handles(&p, &values)?;
-    let child = proc::spawn::launch(proc::spawn::Request {
+    let request = proc::spawn::Request {
         path,
         args: &args,
         linux: a.flags & yarixos_abi::SPAWN_LINUX != 0,
@@ -419,7 +430,25 @@ fn process_spawn(args_ptr: u64) -> SysResult {
         name: Some(&name),
         parent: p.pid(),
         cpu: (a.cpu != CPU_ANY).then_some(a.cpu as usize),
-    }, policy)?;
+    };
+    if let Some(tf) = exec {
+        if request.linux || policy.bits() != 0 || p.sandbox.bits() != 0 ||
+           p.thread_count() != 1 || p.auth.load(core::sync::atomic::Ordering::Relaxed) != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let (image, pc, sp, arg) = proc::spawn::prepare(request, None)?;
+        p.before_exec.store(false, core::sync::atomic::Ordering::Release);
+        p.signal_entry.store(0, core::sync::atomic::Ordering::Release);
+        proc::current_thread().unwrap().interrupted.lock().take();
+        p.vm.replace_current(&image.vm);
+        p.with_handles(|active| image.with_handles(|fresh| core::mem::swap(active, fresh)));
+        p.module_updater.store(false, core::sync::atomic::Ordering::Relaxed);
+        p.session_diagnostics.store(false, core::sync::atomic::Ordering::Relaxed);
+        *tf = crate::arch::TrapFrame::new_user(pc, sp, arg);
+        crate::arch::cpu::set_user_tls(0);
+        return Ok(arg);
+    }
+    let child = proc::spawn::launch(request, policy, group.checked_sub(1))?;
     match p.add_handle(child.clone(), PROCESS_RIGHTS) {
         Ok(h) => Ok(h as u64),
         Err(e) => {
@@ -485,7 +514,65 @@ fn thread_exit(code: i64, addr: u64, len: u64) -> SysResult {
 
 // ---- memory -----------------------------------------------------------------------------
 
-fn vmo_create(size: u64, flags: u64) -> SysResult {
+/// Weak exact-range cache. Validate the open handle on every lookup, even a hit.
+/// Disk I/O happens before publication, outside all spin locks.
+fn shared_file(length: u64, h: u32, offset: u64) -> SysResult {
+    static CACHE: crate::sync::SpinLock<Vec<([u64; 4], alloc::sync::Weak<Vmo>)>> =
+        crate::sync::SpinLock::new(Vec::new());
+    let p = proc::current();
+    let file = p.get::<File>(h, rights::READ | rights::WRITE)?;
+    let st = file.stat()?;
+    if st.kind != yarixos_abi::fs::KIND_FILE || !offset.is_multiple_of(4096) ||
+        offset.checked_add(length).is_none() { return Err(Error::INVALID); }
+    let key = [st.fs_id as u64, st.ino, offset, length];
+    let cached = CACHE.lock().iter().find(|v| v.0 == key).and_then(|v| v.1.upgrade());
+    if let Some(v) = cached { return add(&p, v, VMO_RIGHTS); }
+    let mut v = Vmo::new_anon(length as usize)?;
+    let mut buf = alloc::vec![0;4096];
+    let mut pos = 0;
+    while pos < length {
+        let n = file.node().read_at(offset + pos, &mut buf[..(length-pos).min(4096) as usize])?;
+        if n == 0 { break; }
+        if buf[..n].iter().any(|b| *b != 0) { v.write(pos as usize, &buf[..n])?; }
+        pos += n as u64;
+    }
+    let mut cache = CACHE.lock();
+    cache.retain(|entry| entry.1.strong_count() != 0);
+    if let Some(existing) = cache.iter().find(|e| e.0 == key).and_then(|e| e.1.upgrade()) {
+        drop(cache);
+        v = existing;
+    } else {
+        if cache.len() >= 256 { return Err(Error::LIMIT); }
+        cache.push((key, Arc::downgrade(&v)));
+        drop(cache);
+    }
+    add(&p, v, VMO_RIGHTS)
+}
+
+fn vmo_create(size: u64, flags: u64, src: u64) -> SysResult {
+    if flags == yarixos_abi::vm::LIBRARY {
+        let p = proc::current();
+        if p.sandbox.bits() != 0 { return Err(Error::ACCESS); }
+        let data = copy_vec_from_user(usize_arg(src), usize_arg(size), yarixos_abi::vm::LIBRARY_MAX)?;
+        if data.get(..7) != Some(b"\x7fELF\x02\x01\x01") || data.get(16..18) != Some(&[3,0]) {
+            return Err(Error::INVALID);
+        }
+        use yarixos_crypto::hash::{Hash, Sha256};
+        // Weak references share identical snapshots without pinning idle pages.
+        static CACHE: crate::sync::SpinLock<Vec<([u8;32],alloc::sync::Weak<Vmo>)>> =
+            crate::sync::SpinLock::new(Vec::new());
+        let id=Sha256::digest(&data);
+        let cached=CACHE.lock().iter().find(|x|x.0==id).and_then(|x|x.1.upgrade());
+        if let Some(v)=cached { return add(&p,v,FILE_VMO_RIGHTS); }
+        let v = Vmo::new_anon(data.len())?;
+        v.write(0, &data)?;
+        crate::arch::cpu::icache_invalidate_all();
+        let mut cache=CACHE.lock();
+        cache.retain(|x|x.1.strong_count()!=0);
+        if cache.len()<64 {cache.push((id,Arc::downgrade(&v)));}
+        drop(cache);
+        return add(&p, v, FILE_VMO_RIGHTS);
+    }
     if flags != 0 {
         return Err(Error::INVALID);
     }
@@ -495,7 +582,7 @@ fn vmo_create(size: u64, flags: u64) -> SysResult {
 
 fn vm_map(h: u32, offset: u64, len: u64, flags: u64, addr: u64) -> SysResult {
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
-    if flags & !(prot::READ | prot::WRITE | prot::EXEC | prot::FIXED) != 0 {
+    if flags & !(prot::READ | prot::WRITE | prot::EXEC | prot::FIXED | prot::SHARED) != 0 {
         return Err(Error::INVALID);
     }
     let p = proc::current();
@@ -503,7 +590,7 @@ fn vm_map(h: u32, offset: u64, len: u64, flags: u64, addr: u64) -> SysResult {
     let v = downcast::<Vmo>(e.obj.clone()).ok_or(Error::WRONG_TYPE)?;
     e.require(rights::MAP | rights::READ)?;
     let pr = flags & (prot::READ | prot::WRITE | prot::EXEC);
-    let mut max = prot::READ;
+    let mut max = prot::READ | (flags & prot::SHARED);
     if e.rights & rights::WRITE != 0 {
         max |= prot::WRITE;
     }
@@ -750,7 +837,7 @@ fn timer_set(h: u32, dl: u64) -> SysResult {
 
 // ---- files ------------------------------------------------------------------------------
 
-fn fs_open(ptr: u64, len: u64, flags: u64) -> SysResult {
+fn fs_open(ptr: u64, len: u64, flags: u64, mode: u64) -> SysResult {
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
     let path = super::fs::path(ptr, len)?;
     proc::current().sandbox.path(&path,flags).map_err(Error)?;
@@ -758,7 +845,13 @@ fn fs_open(ptr: u64, len: u64, flags: u64) -> SysResult {
     if !p.with_handles(|t| t.has_room(1)) {
         return Err(Error::LIMIT);
     }
-    let (f, r) = fs::ops::open(&path, flags)?;
+    let (f, r) = if flags & yarixos_abi::fs::PRIVATE_CREATE != 0 {
+        fs::ops::open_mode(&path, flags & !yarixos_abi::fs::PRIVATE_CREATE,
+            0o600 & !(crate::proc::caller_mask() as u16))?
+    } else {
+        let mode = yarixos_abi::fs::creation_mode(mode, 0o666);
+        fs::ops::open_mode(&path, flags, mode & !(crate::proc::caller_mask() as u16))?
+    };
     let h = add(&p, f.clone(), r)?;
     let op = if flags & yarixos_abi::fs::TRUNC != 0 { "Open/trunc" }
         else if flags & yarixos_abi::fs::CREATE != 0 { "Open/create" } else { "Open" };

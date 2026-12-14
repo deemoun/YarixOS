@@ -1,6 +1,5 @@
 #![allow(unreachable_code)]
 
-
 const TOINT: f64 = 1. / f64::EPSILON;
 
 /// Floor (f64)
@@ -45,11 +44,7 @@ pub fn floor(x: f64) -> f64 {
         force_eval!(y);
         return if (ui >> 63) != 0 { -1. } else { 0. };
     }
-    if y > 0. {
-        x + y - 1.
-    } else {
-        x + y
-    }
+    if y > 0. { x + y - 1. } else { x + y }
 }
 
 #[cfg(test)]
@@ -73,4 +68,3 @@ mod tests {
         }
     }
 }
-

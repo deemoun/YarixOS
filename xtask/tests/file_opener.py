@@ -21,7 +21,7 @@ def run(arch, dn=None):
         def command(line, expected):
             guest.stdin.write((line + "\r").encode())
             guest.stdin.flush()
-            wait_for(guest, expected.encode())
+            return wait_for(guest, expected.encode())
 
         command("echo hello > /data/desk/note; open --explain /data/desk/note", "handler: Editor")
         command("open --explain /data/package", "handler: APK Inspector")
@@ -38,14 +38,17 @@ def run(arch, dn=None):
         wait_for(guest, b"editor: opened /data/desk/note")
         if dn:
             command("open --explain /data/dn", "execute permission required")
-            command("cd /data/desk; terminal /bin/linuxrun /linux/bin/env /data/dn &",
-                    "terminal: first output painted")
-            time.sleep(1)
-            # Dismiss the first-run help and any recovery notice before selecting note.
-            for key in ("esc", "esc", "down", "ret"):
-                monitor.sendall(f"sendkey {key} 60\n".encode())
-                time.sleep(.25)
-            wait_for(guest, b"editor: opened /data/desk/note")
+        launch = "/bin/linuxrun /linux/bin/env /data/dn" if dn else "/bin/dn"
+        command(f"cd /data/desk; terminal {launch} &", "terminal: first output painted")
+        time.sleep(2)
+        # Dismiss the first-run help and any recovery notice before selecting note.
+        for key in ("esc", "esc", "down", "ret"):
+            monitor.sendall(f"sendkey {key} 60\n".encode())
+            time.sleep(.25)
+        output = wait_for(guest, b"editor: opened /data/desk/note")
+        output += command("sleep 1; echo probe-$((3+4))", "probe-7")
+        if b"panic in pid" in output or b"compositor went away" in output:
+            raise RuntimeError(output[-1500:])
         print(f"{arch}: content recognition, Files activation and guest Linux launch passed")
 
 

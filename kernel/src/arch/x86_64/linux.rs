@@ -1,6 +1,8 @@
 //! Linux x86-64 ABI for static and dynamically linked executables. All user pointers go through Root.
 #[path = "../../linux_eventfd.rs"]
 pub(super) mod eventfd;
+#[path="../../linux_net.rs"]
+mod inet;
 use super::*;
 #[path="linux_local.rs"] mod local;
 use alloc::{
@@ -24,6 +26,7 @@ pub(in super::super) struct State {
     pub(in super::super) vfork_wait: Option<Rc<Cell<bool>>>,
     release: Option<Rc<Cell<bool>>>,
     waiting: Option<i64>,
+    pub(super) foreground: Rc<Cell<u64>>,
     term: [u8; 36],
     pub(super) umask: u16,
     signals: BTreeMap<usize, [u8; 32]>,
@@ -44,7 +47,8 @@ impl Default for State {
             vfork_wait: None,
             release: None,
             waiting: None,
-            term: [0; 36],
+            foreground: Rc::new(Cell::new(0)),
+            term: crate::linux_tty::initial_modes(),
             umask: 0o022,
             signals: Default::default(),
         }
@@ -148,6 +152,12 @@ pub(super) fn stack(root: &Root, args: &[u8], env: &[u8], data: &[u8], bias: usi
 }
 fn errno(e: i64) -> i64 {
     match e {
+        err::NET_DOWN => -100,
+        err::CONN_REFUSED => -111,
+        err::CONN_RESET => -104,
+        err::NOT_CONNECTED => -107,
+        err::UNREACHABLE => -113,
+        err::TIMED_OUT => -110,
         err::BAD_ELF => -8,
         err::NOT_FOUND => -2,
         err::BAD_HANDLE => -9,
@@ -238,7 +248,7 @@ fn disk(name: &str) -> ResultL<Option<String>> {
     Ok(d)
 }
 fn stat(name: &str) -> ResultL<abi::Stat> {
-    if let Some(zone) = crate::linux_timezone::ZoneFile::open(name) { return Ok(zone.metadata()); }
+    if let Some(zone) = inet::snapshot(name) { return Ok(zone.metadata()); }
     if name == "/dev/tty" { return Ok(crate::linux_statx::tty_stat()); }
     if let Some(d) = disk(name)? {
         crate::disk::stat(crate::disk::lookup(&d).map_err(errno)?).map_err(errno)
@@ -310,19 +320,41 @@ fn mmap(p: &mut ProcessState, root: &Root, hint: usize, size: usize, prot: usize
     let end = mapping_end(base, size)?;
     if base < MAP_BASE || end > MAP_BASE + (1 << 32) || size > 128 << 20 { return Err(-12); }
     let count = (end - base) / 4096;
-    // Each new leaf needs one frame. B-tree nodes amortize their storage
+    // Anonymous leaves initially share a zero page. B-tree nodes amortize their storage
     // across entries and the page tables cover 512 leaves per leaf table.
     // Keep headroom for metadata and for the rest of the kernel.
-    if count + count.div_ceil(4) + 1536 > memory::available() { return Err(-12); }
+    let frames = if anonymous { 0 } else { count };
+    if frames + count.div_ceil(4) + 1536 > memory::available() { return Err(-12); }
     for va in (base..end).step_by(4096) {
         if root.mapped(va) && !(fixed && p.lx.maps.contains(&va)) { return Err(-12); }
     }
-    let file = if anonymous { None } else { Some(p.get(fd.checked_add(1).ok_or(-9)?).map_err(errno)?) };
+    if anonymous {
+        for va in (base..end).step_by(4096) {
+            if !p.lx.maps.insert(va) { root.release_private(va); }
+            root.map_zero(va, perms);
+        }
+        p.lx.next = p.lx.next.max(end);
+        return Ok(base);
+    }
+    let file = Some(p.get(fd.checked_add(1).ok_or(-9)?).map_err(errno)?);
     if shared && !matches!(file, Some(Object::File(..) | Object::Media(..))) { return Err(-95); }
 
+    enum Backing {
+        Image(&'static [u8]),
+        Private(memory::FramePage),
+    }
     // Prepare all pages before replacing any part of an existing mapping.
     let mut pages = Vec::with_capacity(count);
     for i in 0..count {
+        if perms & WRITE == 0 && let Some(Object::File(node, _)) = file {
+            let off = offset.checked_add((i * 4096) as u64).ok_or(-75)? as usize;
+            if let Some(bytes) = node.data.and_then(|data| data.get(off..)?.get(..4096))
+                && bytes.as_ptr() as usize % 4096 == 0
+            {
+                pages.push(Backing::Image(bytes));
+                continue;
+            }
+        }
         let page = memory::FramePage(memory::pages(0));
         if let Some(object) = file {
             let off = offset.checked_add((i * 4096) as u64).ok_or(-75)?;
@@ -343,12 +375,17 @@ fn mmap(p: &mut ProcessState, root: &Root, hint: usize, size: usize, prot: usize
                 _ => return Err(-19),
             }
         }
-        pages.push(page);
+        pages.push(Backing::Private(page));
     }
     for (va, page) in (base..end).step_by(4096).zip(pages) {
         if !p.lx.maps.insert(va) { root.release_private(va); }
-        root.map(va, page.0, perms);
-        core::mem::forget(page); // Root now owns the frame.
+        match page {
+            Backing::Image(bytes) => root.map_image(va, bytes, perms),
+            Backing::Private(page) => {
+                root.map(va, page.0, perms);
+                core::mem::forget(page); // Root now owns the frame.
+            }
+        }
     }
     p.lx.next = p.lx.next.max(end);
     Ok(base)
@@ -381,6 +418,38 @@ fn transfer(
     let handle = fd.checked_add(1).ok_or(-9)?;
     // Dispatch runs on the boot CPU. Release the process borrow before parking.
     let object = unsafe { (&*s.current.process.get()).get(handle).cloned() };
+    if let Ok(Object::Socket(sock)) = &object {
+        let frame = Frame {
+            rax: if write {
+                sys::SOCKET_SEND
+            } else {
+                sys::SOCKET_RECV
+            },
+            rdi: handle as u64,
+            rsi: addr as u64,
+            rdx: len as u64,
+            ..Frame::default()
+        };
+        let result = sockets::transfer(sock.id, &s.current.root, &frame, s.ticks * 10_000_000);
+        if result == Err(err::SHOULD_WAIT) && !dontwait && !sock.nonblocking.get() {
+            let ready = if write {
+                signals::WRITABLE
+            } else {
+                signals::READABLE
+            };
+            park(s, handle, ready | signals::PEER_CLOSED);
+            return Ok(None);
+        }
+        return result.map(Some).map_err(errno);
+    }
+    if matches!(object, Ok(Object::Urandom)) {
+        if write { return Err(-9); }
+        let mut bytes = [0; 256];
+        let n = len.min(bytes.len());
+        if !hw_random(&mut bytes[..n]) { return Err(-11); }
+        s.current.root.copy_out(addr, &bytes[..n]).map_err(errno)?;
+        return Ok(Some(n as i64));
+    }
     if matches!(object, Ok(Object::Null)) { return Ok(Some(if write { len as i64 } else { 0 })) }
     if let Ok(Object::EventFd(count, nonblock)) = object {
         if len < 8 { return Err(-22) }
@@ -412,7 +481,7 @@ fn transfer(
     f.rdi = fd.checked_add(1).ok_or(-9)? as u64;
     f.rsi = addr as u64;
     f.rdx = len.min(4096) as u64;
-    match super::call(s, &f) {
+    match super::call(s, &mut f, &mut FpState::initial()) {
         Err(err::SHOULD_WAIT) => {
             // SAFETY: userspace dispatch and endpoint flag updates run on the boot CPU.
             let process = unsafe { &*s.current.process.get() };
@@ -491,6 +560,8 @@ pub(in super::super) fn call(
             unsafe {
                 let cp = &mut *child.process.get();
                 cp.parent = p.parent;
+                cp.pgid = p.pgid.clone();
+                cp.sid = p.sid;
                 cp.nice = p.nice;
                 cp.nofile = p.nofile;
                 cp.uid = p.uid;
@@ -608,10 +679,13 @@ pub(in super::super) fn call(
             if flags & 0x400000 != 0 { return Err(-95); }
             let name = at_path(p, at as usize, string(r, ptr)?)?;
             p.sandbox.linux_open(&name,flags as u64).map_err(|_|-13)?;
-            let obj = if let Some(zone) = crate::linux_timezone::ZoneFile::open(&name) {
+            let obj = if let Some(zone) = inet::snapshot(&name) {
                 if flags & 3 != 0 { return Err(-30); }
                 if flags & 0x10000 != 0 { return Err(-20); }
                 Object::Media(alloc::sync::Arc::new(zone), Rc::default())
+            } else if name == "/dev/urandom" {
+                if flags & 3 != 0 { return Err(-13); }
+                Object::Urandom
             } else if name == "/dev/null" { Object::Null
             } else if name == "/dev/tty" {
                 if flags & 0x10000 != 0 { return Err(-20); }
@@ -757,6 +831,39 @@ pub(in super::super) fn call(
             }
             0
         }
+        132 | 235 | 280 => {
+            if f.rax == 280 && d != 0 { return Err(-95); }
+            let (dir, ptr, times) = if f.rax == 280 { (a,b,c) } else { (-100isize as usize,a,b) };
+            let ino = if ptr == 0 && f.rax == 280 {
+                let Object::Disk(file, flags, _) = p.get(fd(dir)?).map_err(errno)? else { return Err(-30) };
+                if flags & abi::fs::WRITE == 0 { return Err(-13); }
+                file.ino
+            } else {
+                let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
+                crate::disk::lookup(&local).map_err(errno)?
+            };
+            let mtime = if times == 0 { abi::fs::TIME_NOW } else {
+                let (sec, nsec) = if f.rax == 132 {
+                    let pair: [u64; 2] = get(r,times).map_err(errno)?;
+                    (pair[1],0)
+                } else {
+                    let pair: [u64; 4] = get(r,times).map_err(errno)?;
+                    (pair[2], if f.rax == 235 {
+                        if pair[3] >= 1_000_000 { return Err(-22); }
+                        pair[3]*1000
+                    } else { pair[3] })
+                };
+                match nsec {
+                    1073741822 => abi::fs::TIME_OMIT,
+                    1073741823 => abi::fs::TIME_NOW,
+                    ns if ns < 1_000_000_000 => sec.checked_mul(1_000_000_000)
+                        .and_then(|v| v.checked_add(ns)).filter(|v| *v < abi::fs::TIME_NOW.min(abi::fs::TIME_OMIT)).ok_or(-22)?,
+                    _ => return Err(-22),
+                }
+            };
+            crate::disk::set_times(ino, abi::fs::TIME_OMIT, mtime).map_err(errno)?;
+            0
+        }
         90 | 268 => {
             let (dir, ptr, mode) = if f.rax == 90 { (-100isize as usize, a, b) } else { (a, b, c) };
             let local = disk(&at_path(p, dir, string(r, ptr)?)?)?.ok_or(-30)?;
@@ -781,8 +888,10 @@ pub(in super::super) fn call(
             if f.rax == 316 && f.r8 != 0 { return Err(-22); }
             let cwd = -100isize as usize;
             let (src, old, dst, new) = if f.rax == 82 { (cwd, a, cwd, b) } else { (a, b, c, d) };
-            let from = disk(&at_path(p, src, string(r, old)?)?)?.ok_or(-30)?;
-            let to = disk(&at_path(p, dst, string(r, new)?)?)?.ok_or(-30)?;
+            let from = disk(&at_path(p, src, string(r, old)?)?)?;
+            let to = disk(&at_path(p, dst, string(r, new)?)?)?;
+            if from.is_some() != to.is_some() { return Err(-18); }
+            let (Some(from), Some(to)) = (from, to) else { return Err(-30) };
             crate::disk::rename(&from, &to).map_err(errno)?;
             0
         }
@@ -802,8 +911,25 @@ pub(in super::super) fn call(
             crate::disk::mkdir_mode(&local, mode as u16 & 0o777 & !p.lx.umask).map_err(errno)?;
             0
         }
+        45 if f.r8 != 0 && d & !0x40 == 0 => {
+            let Object::Socket(sock) = p.get(fd(a)?).map_err(errno)? else {
+                return Err(-88);
+            };
+            let peer = sockets::info(sock.id).map_err(errno)?.peer;
+            if peer.family == 0 {
+                return Err(-107);
+            }
+            let len = get::<u32>(r, f.r9 as usize).map_err(errno)?.min(16);
+            let Some(count) = transfer(s, a, b, c, false, d & 0x40 != 0)? else {
+                return Ok(None);
+            };
+            r.copy_out(f.r8 as usize, &inet::encode(peer)[..len as usize])
+                .map_err(errno)?;
+            put(r, f.r9 as usize, &16u32).map_err(errno)?;
+            count
+        }
         44|45 if d & !(0x4000|0x40)==0 && f.r8==0 && f.r9==0 => {
-            if !matches!(p.get(fd(a)?).map_err(errno)?,Object::Channel(_)){return Err(-88)}
+            if !matches!(p.get(fd(a)?).map_err(errno)?,Object::Channel(_)|Object::Socket(_)){return Err(-88)}
             return transfer(s,a,b,c,f.rax==44,d&0x40!=0)
         }
         46|47=>{
@@ -847,6 +973,103 @@ pub(in super::super) fn call(
                 return Ok(Some(1))
             }
             return transfer(s,a,ptr,len,send,c&0x40!=0)
+        }
+        41 if a == 10 => return Err(-97),
+        41 if a == 2 => {
+            let kind = inet::kind(f.rsi, f.rdx).ok_or(-93)?;
+            let frame = Frame {
+                rax: sys::SOCKET_CREATE,
+                rdi: 4,
+                rsi: kind,
+                ..Frame::default()
+            };
+            let h = sockets::call(p, r, &frame, s.ticks * 10_000_000).map_err(errno)? as usize;
+            if let Ok(Object::Socket(sock)) = p.get(h) {
+                sock.nonblocking.set(b & 2048 != 0);
+            }
+            if b & 0x80000 != 0 {
+                p.lx.cloexec.insert(h - 1);
+            }
+            (h - 1) as i64
+        }
+        42 if matches!(p.get(fd(a)?), Ok(Object::Socket(_))) => {
+            if c < 16 {
+                return Err(-22);
+            }
+            let Object::Socket(sock) = p.get(fd(a)?).map_err(errno)? else {
+                return Err(-88);
+            };
+            let mut raw = [0; 16];
+            r.copy_in(b, &mut raw).map_err(errno)?;
+            let addr = sockets::from_sockaddr(&inet::decode(raw).ok_or(-97)?).map_err(errno)?;
+            let result = crate::ethernet::stack(|st| {
+                let info = st.socket_info(sock.id)?;
+                if info.kind != Some(yarixos_net::Kind::Tcp) || info.remote.is_none() {
+                    st.connect(sock.id, addr, s.ticks * 10_000_000)?;
+                } else if info.remote != Some(addr) {
+                    return Err(yarixos_net::Error::BadState);
+                }
+                if info.kind == Some(yarixos_net::Kind::Tcp) {
+                    st.connect_status(sock.id)
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(errno)?
+            .map_err(sockets::map_err);
+            if result == Err(err::SHOULD_WAIT) {
+                if sock.nonblocking.get() {
+                    return Err(-115);
+                }
+                park(s, fd(a)?, signals::WRITABLE | signals::PEER_CLOSED);
+                return Ok(None);
+            }
+            result.map_err(errno)?;
+            0
+        }
+        // Connected UDP already reports peer errors. Accept glibc's
+        // IP_RECVERR request without allocating a separate ancillary queue.
+        54 if b == 0 && c == 11 && f.r8 >= 4 => {
+            let Object::Socket(sock) = p.get(fd(a)?).map_err(errno)? else {
+                return Err(-88);
+            };
+            if sockets::info(sock.id).map_err(errno)?.kind != abi::net::KIND_DGRAM
+                || get::<i32>(r, d).map_err(errno)? == 0
+            {
+                return Err(-92);
+            }
+            0
+        }
+        51 | 52 | 55 if matches!(p.get(fd(a)?), Ok(Object::Socket(_))) => {
+            let Object::Socket(sock) = p.get(fd(a)?).map_err(errno)? else {
+                return Err(-88);
+            };
+            let info = sockets::info(sock.id).map_err(errno)?;
+            if f.rax == 55 {
+                if b != 1 || c != 4 {
+                    return Err(-92);
+                }
+                let size = f.r8 as usize;
+                let len = get::<u32>(r, size).map_err(errno)?.min(4);
+                let error = if info.error == 0 {
+                    0
+                } else {
+                    -errno(info.error as i32 as i64) as i32
+                };
+                r.copy_out(d, &error.to_ne_bytes()[..len as usize])
+                    .map_err(errno)?;
+                put(r, size, &len).map_err(errno)?;
+            } else {
+                let addr = if f.rax == 51 { info.local } else { info.peer };
+                if addr.family == 0 {
+                    return Err(-107);
+                }
+                let len = get::<u32>(r, c).map_err(errno)?.min(16);
+                r.copy_out(b, &inet::encode(addr)[..len as usize])
+                    .map_err(errno)?;
+                put(r, c, &16u32).map_err(errno)?;
+            }
+            0
         }
         51 => {
             let Object::Channel(ep)=p.get(fd(a)?).map_err(errno)? else {return Err(-88)};
@@ -1011,7 +1234,7 @@ pub(in super::super) fn call(
             let mut native = *f;
             native.rax = sys::FILE_SEEK;
             native.rdi = fd(a)? as u64;
-            return super::call(s, &native).map_err(errno);
+            return super::call(s, &mut native, fp).map_err(errno);
         }
         63 => {
             let mut uts = [0; 390];
@@ -1085,6 +1308,32 @@ pub(in super::super) fn call(
             if b != 0 { put(r, b, &[0u64, 10_000_000]).map_err(errno)?; }
             0
         }
+        35 | 230 => {
+            // The scheduler re-enters blocked calls. Preserve the original
+            // monotonic deadline across wakeups just as poll does.
+            let now = s.ticks * 10_000_000;
+            let deadline = if let Some(end) = t.poll_deadline.take() { end } else {
+                let (clock, flags, ptr) = if f.rax == 35 { (1, 0, a) } else { (a, b, c) };
+                if !matches!(clock, 0 | 1 | 7) || flags > 1 { return Err(-22); }
+                let [sec, sub]: [i64; 2] = get(r, ptr).map_err(errno)?;
+                if sec < 0 || !(0..1_000_000_000).contains(&sub) { return Err(-22); }
+                let ns = (sec as u64).saturating_mul(1_000_000_000).saturating_add(sub as u64);
+                let base = match (flags, clock) {
+                    (0, _) => 0,
+                    (_, 0) => crate::rtc::wall_ns(s.ticks).ok_or(-38)? as u64,
+                    _ => now,
+                };
+                now.saturating_add(ns.saturating_sub(base)).min(u64::MAX - 1)
+            };
+            if now < deadline {
+                t.poll_deadline.set(Some(deadline));
+                t.waiting.borrow_mut().clear();
+                t.deadline.set(deadline);
+                s.parked.push(t);
+                return Ok(None);
+            }
+            0
+        }
         228 | 96 | 201 => {
             let ns = if f.rax == 228 && matches!(a, 1 | 4 | 6 | 7) { s.ticks * 10_000_000 }
                 else if f.rax != 228 || matches!(a, 0 | 5) { crate::rtc::wall_ns(s.ticks).ok_or(-38)? as u64 }
@@ -1140,33 +1389,33 @@ pub(in super::super) fn call(
             p.lx.brk as i64
         }
         13 => {
-            if !(1..=64).contains(&a) || d != 8 {
+            if !(1..=64).contains(&a) || d != 8 || (b != 0 && matches!(a, 9 | 19)) {
                 return Err(-22);
             }
-            let old = p.lx.signals.get(&a).copied().unwrap_or([0; 32]);
+            let mut sa = [0; 32];
+            if b != 0 { r.copy_in(b, &mut sa).map_err(errno)?; }
             if c != 0 {
-                r.copy_out(c, &old).map_err(errno)?
+                let old = p.lx.signals.get(&a).copied().unwrap_or([0; 32]);
+                r.copy_out(c, &old).map_err(errno)?;
             }
-            if b != 0 {
-                let mut sa = [0; 32];
-                r.copy_in(b, &mut sa).map_err(errno)?;
-                p.lx.signals.insert(a, sa);
-            }
+            if b != 0 { p.lx.signals.insert(a, sa); }
             0
         }
         14 => {
-            if c != 0 {
-                put(r, c, &t.signal_mask.get()).map_err(errno)?
-            }
+            if d != 8 { return Err(-22); }
+            let old = t.signal_mask.get();
+            let mut next = old;
             if b != 0 {
                 let bits: u64 = get(r, b).map_err(errno)?;
-                t.signal_mask.set(match a {
-                    0 => t.signal_mask.get() | bits,
-                    1 => t.signal_mask.get() & !bits,
+                next = match a {
+                    0 => old | bits,
+                    1 => old & !bits,
                     2 => bits,
                     _ => return Err(-22),
-                });
+                } & !((1 << 8) | (1 << 18));
             }
+            if c != 0 { put(r, c, &old).map_err(errno)?; }
+            t.signal_mask.set(next);
             0
         }
         16 => {
@@ -1179,6 +1428,24 @@ pub(in super::super) fn call(
             match b {
                 0x5401 => r.copy_out(c, &p.lx.term),
                 0x5402..=0x5404 => r.copy_in(c, &mut p.lx.term),
+                0x540f => {
+                    let group = p.lx.foreground.get();
+                    let native = if group == 0 { p.pgid.get() } else { group };
+                    r.copy_out(c, &((native + 5) as u32).to_ne_bytes())
+                }
+                0x5410 => {
+                    let mut buf = [0; 4];
+                    r.copy_in(c, &mut buf).map_err(errno)?;
+                    let group = (u32::from_ne_bytes(buf) as u64).checked_sub(5).ok_or(-22i64)?;
+                    if group != p.pgid.get() && !s.queue.iter().chain(s.parked.iter()).any(|peer| {
+                        if peer.pid == t.pid { return false; }
+                        // SAFETY: the scheduler serializes access to other processes.
+                        let q = unsafe { &*peer.process.get() };
+                        q.sid == p.sid && q.pgid.get() == group
+                    }) { return Err(-1); }
+                    p.lx.foreground.set(group);
+                    Ok(())
+                }
                 0x5413 => {
                     let mut size = [28, 0, 80, 0, 0, 0, 0, 0];
                     if let Some(control) = &p.lx.resize {
@@ -1255,6 +1522,10 @@ pub(in super::super) fn call(
                         0
                     }
                     3 => match &obj {
+                        Object::Disk(_, flags, _) if flags & abi::fs::WRITE != 0 => {
+                            if flags & abi::fs::READ != 0 { 2 } else { 1 }
+                        }
+                        Object::Socket(sock) => 2 | if sock.nonblocking.get() {2048} else {0},
                         Object::EventFd(_, nb) => 2 | if nb.get() { 2048 } else { 0 },
                         Object::Channel(ep) => i64::from(ep.rights & rights::READ == 0)
                             | if ep.nonblocking.get() { 2048 } else { 0 },
@@ -1262,6 +1533,7 @@ pub(in super::super) fn call(
                     },
                     4 if c & !(3 | 2048) == 0 => {
                         if let Object::EventFd(_, nb) = &obj { nb.set(c & 2048 != 0); }
+                        if let Object::Socket(sock) = &obj { sock.nonblocking.set(c & 2048 != 0); }
                         if let Object::Channel(ep) = &obj { ep.nonblocking.set(c & 2048 != 0); }
                         0
                     },
@@ -1297,6 +1569,16 @@ pub(in super::super) fn call(
             }
             new as i64
         }
+        // Linux PIDs include the scheduler offset, native group IDs do not.
+        111 => p.pgid.get() as i64 + 5,
+        121 if a == 0 || a == t.pid => p.pgid.get() as i64 + 5,
+        109 if a == 0 || a == t.pid => {
+            let group = if b == 0 { t.pid } else { b };
+            if group != t.pid && group as u64 != p.pgid.get() + 5 { return Err(-1); }
+            if p.sid + 5 == t.pid as u64 { return Err(-1); }
+            p.pgid.set((group - 5) as u64);
+            0
+        }
         39 => t.pid as i64,
         186 => t.id as i64,
         218 => { t.clear_tid.set(a); t.id as i64 }
@@ -1323,7 +1605,7 @@ pub(in super::super) fn call(
             id as i64
         }
         102 | 104 | 107 | 108 => p.uid as i64,
-        110 => 1,
+        110 => if p.parent == 0 { 1 } else { p.parent as i64 + 5 },
         56 | 57 | 58 => {
             if f.rax == 56 && (!matches!(a & !(0x1200000 | 255), 0 | 0x4100) || a & 255 != 17) {
                 return Err(-38);
@@ -1336,7 +1618,7 @@ pub(in super::super) fn call(
             let root = if vfork {
                 r.clone()
             } else {
-                Rc::new(r.fork(s.image).map_err(errno)?)
+                Rc::new(r.fork(s.image, |_, _| false).map_err(errno)?)
             };
             let mut child_frame = *f;
             child_frame.rax = 0;
@@ -1349,6 +1631,8 @@ pub(in super::super) fn call(
                 let cs = &mut *child.process.get();
                 cs.linux = true;
                 cs.parent = (t.pid - 5) as u64;
+                cs.pgid.set(p.pgid.get());
+                cs.sid = p.sid;
                 cs.nice = p.nice;
                 cs.nofile = p.nofile;
                 cs.uid = p.uid;
@@ -1377,7 +1661,14 @@ pub(in super::super) fn call(
             id as i64
         }
         62 => {
-            signal(s, p.uid, a, b).map_err(errno)?;
+            // Linux getpid/clone expose scheduler IDs. The native signal API
+            // expects the public process number, five below the scheduler ID.
+            let pid = a.checked_sub(5).ok_or(-3)?;
+            signal(s, p.uid, pid, b).map_err(|e| match e {
+                err::NOT_FOUND => -3,
+                err::ACCESS => -1,
+                _ => errno(e),
+            })?;
             0
         }
         59 => {
@@ -1396,6 +1687,8 @@ pub(in super::super) fn call(
             unsafe {
                 let cp = &mut *child.process.get();
                 cp.parent = p.parent;
+                cp.pgid = p.pgid.clone();
+                cp.sid = p.sid;
                 cp.nice = p.nice;
                 cp.nofile = p.nofile;
                 cp.uid = p.uid;
@@ -1415,7 +1708,11 @@ pub(in super::super) fn call(
                 cp.lx.cwd = p.lx.cwd.clone();
                 cp.lx.umask = p.lx.umask;
                 cp.lx.children = core::mem::take(&mut p.lx.children);
+                cp.lx.foreground = p.lx.foreground.clone();
                 cp.lx.term = p.lx.term;
+                // Ignored dispositions survive exec, caught ones reset to default.
+                cp.lx.signals = core::mem::take(&mut p.lx.signals);
+                cp.lx.signals.retain(|_, sa| sa[..8] == 1u64.to_ne_bytes());
                 child.signal_mask.set(t.signal_mask.get());
                 *f = *child.context.get();
 
@@ -1428,6 +1725,7 @@ pub(in super::super) fn call(
             0
         }
         61 => {
+            if c & !(1 | 2 | 8 | 0x40000000 | 0x80000000 | 0x20000000) != 0 { return Err(-22); }
             let pid = a as i64;
             let child =
                 p.lx.children
@@ -1436,7 +1734,11 @@ pub(in super::super) fn call(
                     .map(|(id, c)| (*id, c.get().unwrap()));
             if let Some((id, status)) = child {
                 if b != 0 {
-                    put(r, b, &(((status & 255) << 8) as i32)).map_err(errno)?
+                    let encoded = match status {
+                        -15 | -9 | -2 | -1 => -status as i32,
+                        _ => ((status & 255) << 8) as i32,
+                    };
+                    put(r, b, &encoded).map_err(errno)?
                 }
                 p.lx.children.remove(&id);
                 p.lx.waiting = None;

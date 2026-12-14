@@ -13,37 +13,15 @@ int fseeko(FILE *f, off_t off, int whence) { return fseek(f, off, whence); }
 off_t ftello(FILE *f) { return ftell(f); }
 
 
-/* Native filesystems have fixed permission bits and no link creation API. */
-int symlink(const char *source, const char *target) {
-    (void)source;
-    (void)target;
-    errno = ENOTSUP;
-    return -1;
-}
-
-int link(const char *source, const char *target) {
-    (void)target;
-    struct stat st;
-    if (stat(source, &st)) return -1;
-    errno = ENOTSUP;
-    return -1;
-}
-
-static int fixed_mode(const struct stat *st, mode_t mode) {
-    if ((st->st_mode & 07777) == (mode & 07777)) return 0;
-    errno = ENOTSUP;
-    return -1;
-}
-
-int chmod(const char *path, mode_t mode) {
-    struct stat st;
-    return stat(path, &st) < 0 ? -1 : fixed_mode(&st, mode);
-}
-
-int fchmod(int fd, mode_t mode) {
-    struct stat st;
-    return fstat(fd, &st) < 0 ? -1 : fixed_mode(&st, mode);
-}
+/* Keep the plain names used by objects built with the portable musl headers. */
+extern int yarix_symlink(const char *, const char *);
+extern int yarix_link(const char *, const char *);
+extern int yarix_chmod(const char *, mode_t);
+extern int yarix_fchmod(int, mode_t);
+int symlink(const char *src, const char *dst) { return yarix_symlink(src, dst); }
+int link(const char *src, const char *dst) { return yarix_link(src, dst); }
+int chmod(const char *path, mode_t mode) { return yarix_chmod(path, mode); }
+int fchmod(int fd, mode_t mode) { return yarix_fchmod(fd, mode); }
 
 int strerror_r(int number, char *buffer, size_t capacity) {
     const char *message = strerror(number);

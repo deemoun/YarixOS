@@ -54,4 +54,3 @@ pub(crate) fn k_sin(x: f64, y: f64, iy: i32) -> f64 {
         x - ((z * (0.5 * y - v * r) - y) - v * S1)
     }
 }
-

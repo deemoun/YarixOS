@@ -7,7 +7,7 @@
 #define NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS 1
 #define NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS 1
 #define NANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS 0
-#define NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS 0
+#define NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS 1
 #define NANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS 0
 #define NANOPRINTF_USE_WRITEBACK_FORMAT_SPECIFIERS 0
 #include "nanoprintf.h"
@@ -123,6 +123,16 @@ static int prepare_read(FILE *f) {
 }
 int getc(FILE *f) {
     return prepare_read(f) == EOF ? EOF : buffer(f)[f->pos++];
+}
+void clearerr(FILE *f) { f->error=f->eof=0; }
+int ungetc(int c, FILE *f) {
+    if (c==EOF || !f->readable || (f->pending && flush_output(f)<0)) return EOF;
+    if (!f->pos) {
+        if (f->end) return EOF;
+        f->pos=f->end=1;
+    }
+    f->eof=0;
+    return buffer(f)[--f->pos]=(unsigned char)c;
 }
 int fgetc(FILE *f) { return getc(f); }
 size_t fread(void *dst, size_t size, size_t count, FILE *f) {

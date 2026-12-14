@@ -116,3 +116,51 @@ char *strerror(int number) {
     default: return "Unknown error";
     }
 }
+
+/* The startup vector belongs to the runtime. Keep one replacement allocation
+ * and publish only after copying, including when value aliases getenv(). As
+ * with POSIX setenv, callers must serialize environment modifications. */
+static char **owned_env;
+static int edit_env(const char *key, const char *value, int replace) {
+    if (!key || !*key || strchr(key, '=')) { errno = EINVAL; return -1; }
+    if (!replace && getenv(key)) return 0;
+    if (!value && !getenv(key)) return 0;
+    size_t n = strlen(key), count = 0, bytes = 0;
+    for (char **p = environ; p && *p; ++p) {
+        if (!strncmp(*p, key, n) && (*p)[n] == '=') continue;
+        if (__builtin_add_overflow(bytes, strlen(*p) + 1, &bytes)) goto oom;
+        ++count;
+    }
+    size_t len = value ? strlen(value) : 0;
+    if (value && __builtin_add_overflow(bytes, n + len + 2, &bytes)) goto oom;
+    size_t slots = count + (value != NULL) + 1;
+    if (slots > ((size_t)-1 - bytes) / sizeof(char *)) goto oom;
+    char **next = malloc(slots * sizeof(char *) + bytes);
+    if (!next) goto oom;
+    char *out = (char *)(next + slots);
+    size_t i = 0;
+    for (char **p = environ; p && *p; ++p) {
+        if (!strncmp(*p, key, n) && (*p)[n] == '=') continue;
+        size_t size = strlen(*p) + 1;
+        next[i++] = memcpy(out, *p, size);
+        out += size;
+    }
+    if (value) {
+        next[i++] = memcpy(out, key, n);
+        out[n] = '=';
+        memcpy(out + n + 1, value, len + 1);
+    }
+    next[i] = NULL;
+    environ = next;
+    free(owned_env);
+    owned_env = next;
+    return 0;
+oom:
+    errno = ENOMEM;
+    return -1;
+}
+int setenv(const char *key, const char *value, int replace) {
+    if (!value) { errno = EINVAL; return -1; }
+    return edit_env(key, value, replace);
+}
+int unsetenv(const char *key) { return edit_env(key, NULL, 1); }

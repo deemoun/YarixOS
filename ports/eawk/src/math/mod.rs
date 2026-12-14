@@ -1,5 +1,9 @@
 // Selected f64 routines from rust-lang/libm, libm-v0.2.8.
-macro_rules! force_eval { ($e:expr) => { core::hint::black_box($e) }; }
+macro_rules! force_eval {
+    ($e:expr) => {
+        core::hint::black_box($e)
+    };
+}
 macro_rules! i {
     ($array:expr, $index:expr) => {
         *$array.get($index).unwrap()
@@ -58,7 +62,6 @@ fn get_high_word(x: f64) -> u32 {
     (x.to_bits() >> 32) as u32
 }
 
-
 #[inline]
 fn with_set_high_word(f: f64, hi: u32) -> f64 {
     let mut tmp = f.to_bits();
@@ -74,5 +77,3 @@ fn with_set_low_word(f: f64, lo: u32) -> f64 {
     tmp |= lo as u64;
     f64::from_bits(tmp)
 }
-
-

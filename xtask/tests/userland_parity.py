@@ -17,7 +17,7 @@ def catalog(path, machine):
         name = image[names + start:names + start + length].decode()
         if name == "bin/tests":
             continue  # Installed only in guest test images.
-        if not (name.startswith(("bin/", "Applications/", "help/", "share/man/", "examples/")) or name == "etc/apps.conf"):
+        if not (name.startswith(("bin/", "lib/libyarixqt.", "Applications/", "help/", "share/man/", "examples/")) or name == "etc/apps.conf"):
             continue
         data = image[offset:offset + size]
         if name == "examples/linux/QtClock.tar.gz":
@@ -35,7 +35,7 @@ def catalog(path, machine):
                         content = None
                     members[item.name] = content
             files[name] = members
-        elif name.startswith("bin/") or "/bin/" in name or name == "examples/dbus/qt-dbus-echo":
+        elif name.startswith(("bin/", "lib/libyarixqt.")) or "/bin/" in name or name == "examples/dbus/qt-dbus-echo":
             if data[:4] != b"\x7fELF" or int.from_bytes(data[18:20], "little") != machine:
                 raise ValueError(f"{path}: wrong executable architecture for {name}")
             files[name] = None

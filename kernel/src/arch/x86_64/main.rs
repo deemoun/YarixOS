@@ -39,6 +39,8 @@ mod dispi;
 mod bootlog;
 #[path="../../linux_statx.rs"]
 mod linux_statx;
+#[path = "../../linux_tty.rs"]
+mod linux_tty;
 #[path="../../accounts.rs"] mod accounts;
 #[path="../../crash.rs"] mod crash;
 #[path="../../sandbox.rs"] mod sandbox;

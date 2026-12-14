@@ -5,9 +5,17 @@ extern "C" {
 #endif
 _Noreturn void exit(int);
 #ifdef __YARIXOS__
+#define RAND_MAX 2147483647
+int rand(void);
+void srand(unsigned);
+int mkstemp(char *);
+int mkstemps(char *, int);
 int setenv(const char *, const char *, int);
 int unsetenv(const char *);
 #define MB_CUR_MAX 4
+int wctomb(char *, wchar_t);
+size_t mbstowcs(wchar_t *, const char *, size_t);
+size_t wcstombs(char *, const wchar_t *, size_t);
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 _Noreturn void abort(void);
@@ -35,6 +43,7 @@ void *aligned_alloc(size_t, size_t);
 void *malloc(size_t);
 void *calloc(size_t, size_t);
 void *realloc(void *, size_t);
+void *reallocarray(void *, size_t, size_t);
 void free(void *);
 typedef struct { long quot, rem; } ldiv_t;
 typedef struct { long long quot, rem; } lldiv_t;

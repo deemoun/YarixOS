@@ -76,8 +76,6 @@
  *      sqrt(NaN) = NaN         ... with invalid signal for signaling NaN
  */
 
-
-
 pub fn sqrt(x: f64) -> f64 {
     // On wasm32 we know that LLVM's intrinsic will compile to an optimized
     // `f64.sqrt` native instruction, so we can leverage this for both code size
@@ -252,4 +250,3 @@ mod tests {
         }
     }
 }
-

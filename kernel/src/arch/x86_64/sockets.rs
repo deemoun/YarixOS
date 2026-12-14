@@ -4,15 +4,18 @@ use super::*;
 use crate::ethernet::{readiness, stack};
 use abi::{SockAddr, SocketInfo, net as nabi};
 use yarixos_net::{Error as NErr, IpAddr, Ipv4Addr, Kind, Shutdown, SocketAddr, SocketId, tcp};
-pub(crate) struct Socket(SocketId);
+pub(crate) struct Socket {
+    pub(super) id: SocketId,
+    pub(super) nonblocking: Cell<bool>,
+}
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = stack(|s| s.close(self.0, crate::tasks::uptime_ms() * 1_000_000));
+        let _ = stack(|s| s.close(self.id, crate::tasks::uptime_ms() * 1_000_000));
     }
 }
 impl Socket {
     pub(super) fn signals(&self) -> u32 {
-        let r = readiness(self.0);
+        let r = readiness(self.id);
         (if r.readable { signals::READABLE } else { 0 })
             | (if r.writable { signals::WRITABLE } else { 0 })
             | (if r.hangup { signals::PEER_CLOSED } else { 0 })
@@ -83,7 +86,7 @@ pub fn tcp_state(s: tcp::State) -> u32 {
     }
 }
 
-fn info(id: SocketId) -> Result<SocketInfo, i64> {
+pub(super) fn info(id: SocketId) -> Result<SocketInfo, i64> {
     let i = stack(|st| st.socket_info(id))?.map_err(map_err)?;
     let si = SocketInfo {
         kind: match i.kind {
@@ -135,12 +138,15 @@ pub(super) fn call(p: &mut ProcessState, root: &Root, f: &Frame, now: u64) -> Re
             _ => return Err(err::INVALID),
         };
         let id = stack(|st| st.socket_family(kind, v6))?.map_err(map_err)?;
-        return p.add(Object::Socket(Rc::new(Socket(id))));
+        return p.add(Object::Socket(Rc::new(Socket {
+            id,
+            nonblocking: Cell::new(false),
+        })));
     }
     let Object::Socket(sock) = p.get(a)? else {
         return Err(err::WRONG_TYPE);
     };
-    let id = sock.0;
+    let id = sock.id;
     match f.rax {
         sys::SOCKET_BIND => {
             let addr = address(b)?;
@@ -165,62 +171,17 @@ pub(super) fn call(p: &mut ProcessState, root: &Root, f: &Frame, now: u64) -> Re
                 return Err(err::LIMIT);
             }
             let (client, peer) = stack(|st| st.accept(id))?.map_err(map_err)?;
-            let child = Rc::new(Socket(client));
+            let child = Rc::new(Socket {
+                id: client,
+                nonblocking: Cell::new(false),
+            });
             if b != 0 {
                 put(root, b, &to_sockaddr(peer))?
             }
             return p.add(Object::Socket(child));
         }
         sys::SOCKET_SEND | sys::SOCKET_SENDTO | sys::SOCKET_RECV | sys::SOCKET_RECVFROM => {
-            let datagram = matches!(f.rax, sys::SOCKET_SENDTO | sys::SOCKET_RECVFROM);
-            if (if datagram { f.r8 } else { f.r10 }) != 0 {
-                return Err(err::INVALID);
-            }
-            let send = matches!(f.rax, sys::SOCKET_SENDTO | sys::SOCKET_SEND);
-            let stream = !datagram
-                && stack(|st| st.socket_info(id))?.map_err(map_err)?.kind == Some(Kind::Tcp);
-            if send && !stream && c > 65535 {
-                return Err(err::TOO_BIG);
-            }
-            let mut buf = vec![0u8; c.min(if stream { 4096 } else { 65535 })];
-            if send {
-                root.copy_in(b, &mut buf)?;
-                let dest = if datagram { Some(address(d)?) } else { None };
-                let n = stack(|st| {
-                    if let Some(to) = dest {
-                        st.send_to(id, &buf, to, now)
-                    } else {
-                        st.send(id, &buf, now)
-                    }
-                })?
-                .map_err(map_err)?;
-                return Ok(n as i64);
-            }
-            let n = if datagram {
-                let (n, m) = stack(|st| st.recv_from(id, &mut buf))?.map_err(map_err)?;
-                if d != 0 {
-                    put(
-                        root,
-                        d,
-                        &abi::DatagramInfo {
-                            from: to_sockaddr(m.from),
-                            len: m.len as u32,
-                            ttl: m.ttl,
-                            flags: if m.truncated {
-                                nabi::DGRAM_TRUNCATED
-                            } else {
-                                0
-                            },
-                            _pad: [0; 2],
-                        },
-                    )?
-                }
-                n
-            } else {
-                stack(|st| st.recv(id, &mut buf))?.map_err(map_err)?
-            };
-            root.copy_out(b, &buf[..n])?;
-            return Ok(n as i64);
+            return transfer(id, root, f, now);
         }
         sys::SOCKET_SHUTDOWN => {
             let how = match b as u32 {
@@ -241,4 +202,58 @@ pub(super) fn call(p: &mut ProcessState, root: &Root, f: &Frame, now: u64) -> Re
         _ => return Err(err::UNSUPPORTED),
     }
     Ok(0)
+}
+
+pub(super) fn transfer(id: SocketId, root: &Root, f: &Frame, now: u64) -> Result<i64, i64> {
+    let (b, c, d) = (f.rsi as usize, f.rdx as usize, f.r10 as usize);
+    let address = |ptr| from_sockaddr(&get::<SockAddr>(root, ptr)?);
+    let datagram = matches!(f.rax, sys::SOCKET_SENDTO | sys::SOCKET_RECVFROM);
+    if (if datagram { f.r8 } else { f.r10 }) != 0 {
+        return Err(err::INVALID);
+    }
+    let send = matches!(f.rax, sys::SOCKET_SENDTO | sys::SOCKET_SEND);
+    let stream =
+        !datagram && stack(|st| st.socket_info(id))?.map_err(map_err)?.kind == Some(Kind::Tcp);
+    if send && !stream && c > 65535 {
+        return Err(err::TOO_BIG);
+    }
+    let mut buf = vec![0u8; c.min(if stream { 4096 } else { 65535 })];
+    if send {
+        root.copy_in(b, &mut buf)?;
+        let dest = if datagram { Some(address(d)?) } else { None };
+        let n = stack(|st| {
+            if let Some(to) = dest {
+                st.send_to(id, &buf, to, now)
+            } else {
+                st.send(id, &buf, now)
+            }
+        })?
+        .map_err(map_err)?;
+        return Ok(n as i64);
+    }
+    let n = if datagram {
+        let (n, m) = stack(|st| st.recv_from(id, &mut buf))?.map_err(map_err)?;
+        if d != 0 {
+            put(
+                root,
+                d,
+                &abi::DatagramInfo {
+                    from: to_sockaddr(m.from),
+                    len: m.len as u32,
+                    ttl: m.ttl,
+                    flags: if m.truncated {
+                        nabi::DGRAM_TRUNCATED
+                    } else {
+                        0
+                    },
+                    _pad: [0; 2],
+                },
+            )?
+        }
+        n
+    } else {
+        stack(|st| st.recv(id, &mut buf))?.map_err(map_err)?
+    };
+    root.copy_out(b, &buf[..n])?;
+    Ok(n as i64)
 }

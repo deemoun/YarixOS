@@ -38,7 +38,9 @@ pub fn init() {
     write(0x3f9, 0);
     write(0x3fb, 3);
     write(0x3fc, 0x0b);
-    write(0x3fa, 7);
+    // Let short escape sequences arrive together. The 16550 receiver timeout
+    // still interrupts for a lone key below the eight-byte FIFO trigger.
+    write(0x3fa, 0x87);
     write(0x3f9, 1);
 }
 
