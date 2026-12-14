@@ -1,11 +1,18 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <errno.h>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"async_signal line %d errno %d\n", __LINE__, errno); return 1; } } while (0)
 static volatile sig_atomic_t received;
+static unsigned char alt[SIGSTKSZ];
 static void handler(int sig) { received = sig; }
+static void alt_handler(int sig) {
+    volatile char marker;
+    uintptr_t sp = (uintptr_t)&marker;
+    received = sp >= (uintptr_t)alt && sp < (uintptr_t)(alt + sizeof alt) ? sig : -1;
+}
 
 int main(void) {
     int ready[2], status;
@@ -14,7 +21,10 @@ int main(void) {
     CHECK(child >= 0);
     if (!child) {
         close(ready[0]);
-        CHECK(signal(SIGUSR1, handler) != SIG_ERR);
+        stack_t stack = {alt, 0, sizeof alt};
+        struct sigaction action = {alt_handler, 0, SA_ONSTACK};
+        CHECK(!sigaltstack(&stack, NULL));
+        CHECK(!sigaction(SIGUSR1, &action, NULL));
         CHECK(write(ready[1], "r", 1) == 1);
         while (!received) {}
         _exit(received == SIGUSR1 ? 44 : 45);

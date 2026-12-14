@@ -32,6 +32,14 @@ unsafe extern "C" fn clock_gettime(id: c_int, out: *mut TimeSpec) -> c_int {
             Err(e) => return super::finish(Err(super::errno(e))) as c_int,
         },
         1 => Instant::now().as_nanos(),
+        2 => match process_ns() {
+            Some(ns) => ns,
+            None => return super::finish(Err(3)) as c_int,
+        },
+        3 => match yarixos_rt::fs::raw::identity(yarixos_abi::identity::THREAD_CPU_NS, 0, 0) {
+            Ok(ns) => ns,
+            Err(e) => return super::finish(Err(super::errno(e))) as c_int,
+        },
         _ => return super::finish(Err(22)) as c_int,
     };
     // SAFETY: C supplies a writable timespec.
@@ -76,7 +84,7 @@ unsafe extern "C" fn time(out: *mut c_long) -> c_long {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn nanosleep(request: *const TimeSpec, _: *mut TimeSpec) -> c_int {
+unsafe extern "C" fn nanosleep(request: *const TimeSpec, remaining: *mut TimeSpec) -> c_int {
     // SAFETY: C supplies a readable timespec or NULL.
     let Some(request) = (unsafe { request.as_ref() }) else {
         return super::finish(Err(14)) as c_int;
@@ -84,7 +92,15 @@ unsafe extern "C" fn nanosleep(request: *const TimeSpec, _: *mut TimeSpec) -> c_
     if request.seconds < 0 || !(0..1_000_000_000).contains(&request.nanos) {
         return super::finish(Err(22)) as c_int;
     }
-    time::sleep(Duration::new(request.seconds as u64, request.nanos as u32));
+    let delay = Duration::new(request.seconds as u64, request.nanos as u32);
+    let deadline = Instant::now().as_nanos().saturating_add(delay.as_nanos().min(u64::MAX as u128) as u64);
+    if super::signals::sleep_until(deadline) {
+        if !remaining.is_null() {
+            // SAFETY: nanosleep accepts NULL or a writable timespec for the remainder.
+            unsafe { remaining.write(split(deadline.saturating_sub(Instant::now().as_nanos()))) };
+        }
+        return super::finish(Err(4)) as c_int;
+    }
     0
 }
 
@@ -138,8 +154,12 @@ extern "C" fn yarix_timezone_seconds() -> i64 {
 /// POSIX clock ticks are microseconds in the musl headers used by the SDK.
 #[unsafe(no_mangle)]
 extern "C" fn clock() -> c_long {
+    process_ns().map_or(-1, |ns| (ns / 1000) as c_long)
+}
+
+fn process_ns() -> Option<u64> {
     let pid = yarixos_rt::process::pid();
     yarixos_rt::sysinfo::processes().ok()
         .and_then(|list| list.into_iter().find(|p| p.pid == pid))
-        .map_or(-1, |p| (p.cpu_ns / 1000) as c_long)
+        .map(|p| p.cpu_ns)
 }

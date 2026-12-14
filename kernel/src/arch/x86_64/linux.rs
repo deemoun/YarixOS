@@ -1093,7 +1093,15 @@ pub(in super::super) fn call(
                     let obj=p.get(fd(source as usize)?).map_err(errno)?.clone();
                     if !matches!(obj,Object::File(..)|Object::Disk(..)|Object::Media(..)|Object::Null|Object::Console|Object::Channel(Endpoint { terminal: true, .. })) {return Err(-95)}
                     let byte=get::<u8>(r,ptr).map_err(errno)?;
+                    // The descriptor travels with the first byte. The boot CPU
+                    // executes both enqueues uninterrupted in this syscall.
+                    let n = len.min(yarixos_abi::limits::MSG_BYTES_MAX);
+                    let mut tail = Vec::new();
+                    tail.try_reserve_exact(n-1).map_err(|_| -12)?;
+                    tail.resize(n-1,0);
+                    if n > 1 { r.copy_in(ptr.checked_add(1).ok_or(-14)?, &mut tail).map_err(errno)?; }
                     ep.send(alloc::vec![byte],alloc::vec![obj]).map_err(errno)?;
+                    if n > 1 && ep.send(tail,Vec::new()).is_ok() { return Ok(Some(n as i64)); }
                 } else {
                     ep.front(|bytes,objects|{
                         if bytes.len()!=1 || objects.len()!=1 {return Err(-22)}

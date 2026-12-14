@@ -196,6 +196,13 @@ fn open_mode(path: &str, flags: i32, mode: u32) -> Result<Slot> {
             native |= flag;
         }
     }
+    if path == "/dev/zero" {
+        if flags & 0x10000 != 0 { return Err(20); }
+        if flags & 192 == 192 { return Err(17); }
+        // A VMO handle preserves the descriptor identity across dup and fork.
+        let h = yarixos_rt::vmo::Vmo::create(4096).map_err(errno)?.into_handle();
+        return Ok(Slot { file: description(h, read, write)?, cloexec: flags & 0x80000 != 0 });
+    }
     let raw = yarixos_rt::fs::raw::open_mode(path, native, mode).map_err(errno)?;
     // SAFETY: FS_OPEN transferred this fresh handle to the caller.
     let file = description(unsafe { Handle::from_raw(raw) }, read, write)?;
@@ -285,6 +292,11 @@ extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize {
         if count > isize::MAX as usize {
             return Err(22);
         }
+        if d.kind == obj::VMO {
+            // SAFETY: read requires a writable buffer of count bytes.
+            unsafe { core::ptr::write_bytes(buf, 0, count) };
+            return Ok(count as i64);
+        }
         // C permits an uninitialized output array. Only the bytes actually read
         // may be copied back; do not materialize it as an initialized Rust slice.
         let mut scratch = [0u8; 4096];
@@ -316,6 +328,7 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
         if count > isize::MAX as usize {
             return Err(22);
         }
+        if d.kind == obj::VMO { return Ok(count as i64); }
         // SAFETY: the C caller supplies a readable region of count bytes.
         let input = unsafe { core::slice::from_raw_parts(buf, count) };
         if let Some(result) = terminal::master_write(&d, input)? { return Ok(result as i64); }
@@ -330,7 +343,21 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
             Ok(n as i64)
         } else {
             mapping::sync_file(&d)?;
-            let n=sys::file_write(stream.handle().raw(), input).map_err(errno)?;
+            let raw = stream.handle().raw();
+            let mut n = sys::file_write(raw, input).map_err(errno)?;
+            // Native PC writes can stop at a page boundary. Continue only
+            // after progress on a regular file, preserving a short count
+            // when the following chunk cannot be written.
+            if d.kind == obj::FILE && n != 0 && n < count
+                && yarixos_rt::fs::raw::file_stat(raw).is_ok_and(|s| s.kind == fs::KIND_FILE)
+            {
+                while n < count {
+                    match sys::file_write(raw, &input[n..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(bytes) => n += bytes,
+                    }
+                }
+            }
             mapping::sync_file(&d)?;
             Ok(n as i64)
         }

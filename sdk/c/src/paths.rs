@@ -204,7 +204,7 @@ extern "C" fn closedir(dir: *mut Dir) -> i32 {
 extern "C" fn ftruncate(fd: i32, length: i64) -> i32 {
     finish((|| {
         let d = get(fd)?;
-        if !d.writable { return Err(9); }
+        if !d.writable { return Err(22); }
         let length = u64::try_from(length).map_err(|_| 22)?;
         fs::raw::file_truncate(d.stream.lock().handle().raw(), length).map_err(errno)?;
         Ok(0)

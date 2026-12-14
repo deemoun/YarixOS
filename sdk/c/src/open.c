@@ -201,12 +201,15 @@ char *ptsname(int fd) {
 
 // File-backed IPC uses a separate name space per account and object type.
 static int ipc_path(char *path, const char *kind, const char *name) {
-    if (!name || name[0] != '/' || !name[1] || strchr(name + 1, '/')) {
+    if (!name) { errno = EINVAL; return -1; }
+    if (*name == '/') name++;
+    else if (strcmp(kind,"shm")) { errno = EINVAL; return -1; }
+    if (!*name || strchr(name, '/')) {
         errno = EINVAL;
         return -1;
     }
-    if (strlen(name) > 128) { errno = ENAMETOOLONG; return -1; }
-    snprintf(path, 192, "/data/.%s-%u-%s", kind, (unsigned)getuid(), name + 1);
+    if (strlen(name) > 127) { errno = ENAMETOOLONG; return -1; }
+    snprintf(path, 192, "/data/.%s-%u-%s", kind, (unsigned)getuid(), name);
     return 0;
 }
 int shm_open(const char *name, int flags, mode_t mode) {
@@ -221,6 +224,7 @@ int shm_unlink(const char *name) {
 }
 int sem_unlink(const char *name) {
     char path[192];
+    if (name && !*name) { errno = ENOENT; return -1; }
     return ipc_path(path, "sem", name) ? -1 : unlink(path);
 }
 sem_t *sem_open(const char *name, int flags, ...) {
@@ -258,3 +262,5 @@ sem_t *sem_open(const char *name, int flags, ...) {
     return p == MAP_FAILED ? SEM_FAILED : p;
 }
 int sem_close(sem_t *s) { return munmap(s, sizeof *s); }
+
+#include "mqueue.inc"

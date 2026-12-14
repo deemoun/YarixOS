@@ -47,8 +47,8 @@ screen -S probe -X quit
 The serial console and desktop Terminal use a bidirectional slave for
 interactive shells. In tmux use Ctrl-B followed by D to detach, then run
 `tmux attach -t probe` for a session named probe on the default server.
-Screen can run an interactive shell, but detach may print a utmp warning
-and return -1. Reattachment can hang. Use tmux for resumable sessions.
+Phase 15 added repeated Screen reattachment with `screen -ln -r probe`.
+Named reattachments now check for a live detached session on hangup. See [Phase 15](phase15-posix.md).
 
 Numbered PTYs are kernel-managed and owner-restricted. Open the unlocked
 slave by name from a separate process, including after exec. There are

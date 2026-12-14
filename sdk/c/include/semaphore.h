@@ -9,6 +9,7 @@ typedef struct { uint32_t value; } sem_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool yarix_cancel_semaphore(uintptr_t);
 sem_t *sem_open(const char *, int, ...);
 int sem_unlink(const char *);
 int sem_close(sem_t *);
@@ -27,13 +28,13 @@ static inline int sem_init(sem_t *s, int shared, unsigned value) {
 }
 static inline int sem_destroy(sem_t *s) { (void)s; return 0; }
 static inline int sem_getvalue(sem_t *s, int *out) {
-    *out = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
+    *out = __atomic_load_n(&s->value, __ATOMIC_RELAXED) & SEM_VALUE_MAX;
     return 0;
 }
 static inline int sem_post(sem_t *s) {
     uint32_t v = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
     do {
-        if (v == SEM_VALUE_MAX) { errno = EOVERFLOW; return -1; }
+        if ((v & SEM_VALUE_MAX) == SEM_VALUE_MAX) { errno = EOVERFLOW; return -1; }
     } while (!__atomic_compare_exchange_n(&s->value, &v, v+1, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
     yarix_wake_word(&s->value, 1);
     return 0;
@@ -42,17 +43,22 @@ static inline int yarix_sem_take(sem_t *s, int block, const struct timespec *lim
     for (;;) {
         if (block) pthread_testcancel();
         uint32_t v = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
-        if (v) {
+        if (v & SEM_VALUE_MAX) {
             if (__atomic_compare_exchange_n(&s->value, &v, v-1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
                 return 0;
         } else if (!block) {
             errno = EAGAIN;
             return -1;
-        } else if (limit) {
-            int rc = yarix_timed_wait_word(&s->value, 0, CLOCK_REALTIME, limit->tv_sec, limit->tv_nsec);
-            if (rc && rc != EAGAIN) { errno = rc; return -1; }
         } else {
-            yarix_wait_word(&s->value, 0);
+            // The high bit is a cancellation generation, independent of count.
+            int rc = 0;
+            if (!yarix_cancel_semaphore((uintptr_t)&s->value)) {
+                if (limit) rc = yarix_timed_wait_word(&s->value,v,CLOCK_REALTIME,limit->tv_sec,limit->tv_nsec);
+                else yarix_wait_word(&s->value,v);
+            }
+            yarix_cancel_semaphore(0);
+            pthread_testcancel();
+            if (rc && rc != EAGAIN) { errno = rc; return -1; }
         }
     }
 }

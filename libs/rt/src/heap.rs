@@ -51,6 +51,17 @@ static HEAP: Heap = Heap {
     }),
 };
 
+/// Take the native snapshot only between allocator operations. Neither
+/// branch may allocate before releasing its own copy of the mutex.
+pub fn fork_snapshot() -> crate::Result<u64> {
+    HEAP.lock.lock();
+    let result = crate::fs::raw::identity(yarixos_abi::identity::FORK, 0, 0);
+    // SAFETY: the caller acquired this lock above. The child has a private
+    // copy, and no other thread can own the lock in either address space.
+    unsafe { HEAP.lock.unlock() };
+    result
+}
+
 static CHUNK_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LARGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 

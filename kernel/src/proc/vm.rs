@@ -328,10 +328,18 @@ impl Vm {
         crate::arch::mmu::activate_user_root(root);
     }
 
-    /// Snapshot a single-threaded native process. Invalidate writable translations
-    /// before either task resumes. No private page bytes are copied on the common path.
+    /// Revoke all private writable translations before freezing any backing.
+    /// Sibling faults and mapping changes wait on the parent VM lock until
+    /// every region has a new writable layer. The child is still unpublished.
     pub(crate) fn fork_native(&self, child: &Self) -> KResult<()> {
-        let regions = self.inner.lock().regions.clone();
+        let mut g = self.inner.lock();
+        let regions = g.regions.clone();
+        for (&base, r) in &regions {
+            if r.max_prot & (prot::SHARED | prot::WRITE) == prot::WRITE && !r.vmo.is_physical() {
+                g.unmap_pages(base, base + r.len);
+                g.regions.get_mut(&base).unwrap().resident = 0;
+            }
+        }
         for (base, r) in regions {
             if r.max_prot & prot::SHARED != 0 || r.max_prot & prot::WRITE == 0 || r.vmo.is_physical() {
                 child.map(r.vmo.clone(), r.offset, r.len, r.prot, r.max_prot, Some(base), r.stack)?;
@@ -356,8 +364,6 @@ impl Vm {
             let parent_pages = Vmo::new_anon(size)?;
             child.map(Vmo::new_anon(size)?, r.offset, r.len, r.prot, r.max_prot, Some(base), r.stack)?;
             child.inner.lock().regions.get_mut(&base).unwrap().frozen = frozen.clone();
-            let mut g = self.inner.lock();
-            g.unmap_pages(base, base + r.len);
             let mut active = Region::new(parent_pages, r.len, r.offset, r.prot, r.max_prot, r.stack);
             active.frozen = frozen;
             g.regions.insert(base, active);
@@ -496,6 +502,8 @@ impl Vm {
     #[allow(clippy::too_many_arguments)]
     fn map_with_source(&self, vmo: Arc<Vmo>, offset: usize, len: usize, p: u32,
         max_prot: u32, fixed: Option<usize>, stack: bool, source: Option<Arc<Vmo>>) -> KResult<usize> {
+        let replace = max_prot & prot::REPLACE != 0;
+        let max_prot = max_prot & !prot::REPLACE;
         check_prot(p)?;
         if p & !max_prot != 0 {
             return Err(Error::ACCESS);
@@ -524,7 +532,14 @@ impl Vm {
                     return Err(Error::INVALID);
                 }
                 if g.overlaps(a, end) {
-                    return Err(Error::ALREADY_EXISTS);
+                    if !replace { return Err(Error::ALREADY_EXISTS); }
+                    if g.regions.len() + 2 > limits::MAPPINGS_PER_PROCESS { return Err(Error::LIMIT); }
+                    g.split_at(a);
+                    g.split_at(end);
+                    while let Some((&key, _)) = g.regions.range(a..end).next() {
+                        let old = g.regions.remove(&key).unwrap();
+                        g.unmap_pages(key,key+old.len);
+                    }
                 }
                 a
             }

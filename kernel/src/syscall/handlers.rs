@@ -611,7 +611,7 @@ fn vm_map(h: u32, offset: u64, len: u64, flags: u64, addr: u64) -> SysResult {
             .map(|v| v as u64);
     }
     let flags = u32::try_from(flags).map_err(|_| Error::INVALID)?;
-    if flags & !(prot::READ | prot::WRITE | prot::EXEC | prot::FIXED | prot::SHARED) != 0 {
+    if flags & !(prot::READ | prot::WRITE | prot::EXEC | prot::FIXED | prot::SHARED | prot::REPLACE) != 0 {
         return Err(Error::INVALID);
     }
     let p = proc::current();
@@ -627,6 +627,10 @@ fn vm_map(h: u32, offset: u64, len: u64, flags: u64, addr: u64) -> SysResult {
         max |= prot::EXEC;
     }
     let fixed = (flags & prot::FIXED != 0).then_some(usize_arg(addr));
+    if flags & prot::REPLACE != 0 {
+        if fixed.is_none() || v.is_physical() { return Err(Error::INVALID); }
+        max |= prot::REPLACE;
+    }
     let a =
         p.vm.map(v, usize_arg(offset), usize_arg(len), pr, max, fixed, false)?;
     Ok(a as u64)

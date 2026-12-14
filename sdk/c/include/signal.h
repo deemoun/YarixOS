@@ -1,5 +1,16 @@
 #pragma once
+#include <stddef.h>
 #include <sys/types.h>
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE 1
+#define SIGEV_THREAD 2
+union sigval { int sival_int; void *sival_ptr; };
+struct sigevent {
+    int sigev_notify, sigev_signo;
+    union sigval sigev_value;
+    void (*sigev_notify_function)(union sigval);
+    void *sigev_notify_attributes;
+};
 #define SIGHUP 1
 #define SIGINT 2
 #define SIGQUIT 3
@@ -74,6 +85,13 @@ yarix_handler_t signal(int, yarix_handler_t);
 #define SA_NODEFER 1
 #define SA_RESETHAND 2
 #define SA_RESTART 4
+#define SA_ONSTACK 8
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define MINSIGSTKSZ 8192
+#define SIGSTKSZ 65536
+typedef struct { void *ss_sp; int ss_flags; size_t ss_size; } stack_t;
+int sigaltstack(const stack_t *, stack_t *);
 struct sigaction { yarix_handler_t sa_handler; sigset_t sa_mask; int sa_flags; };
 int sigaction(int, const struct sigaction *, struct sigaction *);
 int sigpending(sigset_t *);

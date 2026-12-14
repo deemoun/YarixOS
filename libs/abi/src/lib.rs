@@ -705,6 +705,7 @@ pub mod vm {
     pub const WRITE: u32 = 1 << 1;
     pub const EXEC: u32 = 1 << 2;
     pub const FIXED: u32 = 1 << 8;
+    pub const REPLACE: u32 = 1 << 10;
     /// Retain the same backing on native fork.
     pub const SHARED: u32 = 1 << 9;
     pub const FILE_SHARED: u64 = 0x5348_5201;
@@ -759,6 +760,17 @@ pub mod identity {
     pub const PTY_OPEN: u64 = 34;
     /// Descriptor in x, owner and group in low and high halves of y.
     pub const FCHOWN: u64 = 35;
+    /// CPU time in nanoseconds for the calling thread.
+    pub const THREAD_CPU_NS: u64 = 36;
+    pub const CALLER_TID: u64 = 37;
+    /// Non-returning userspace cancellation callback for a sibling (tid, entry).
+    pub const CANCEL_THREAD: u64 = 38;
+    /// Calling thread policy. Low byte is policy, next byte is priority.
+    pub const SCHED_GET: u64 = 39;
+    pub const SCHED_SET: u64 = 40;
+    pub fn valid_schedule(value: u64) -> bool {
+        value == 0 || (matches!(value & 255, 1 | 2) && (1..=99).contains(&(value >> 8)))
+    }
     pub const KEEP: u64 = u32::MAX as u64;
     pub const SU: u32 = 1;
     pub const PASSWD: u32 = 2;

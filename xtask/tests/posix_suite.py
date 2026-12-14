@@ -12,7 +12,7 @@ def run(arch):
     cc = root / "target/sdk" / arch / "bin/yarix-cc"
     with tempfile.TemporaryDirectory() as tmp:
         share = Path(tmp)
-        programs = ["descriptors", "stdio", "paths", "processes", "posix", "fork_exec", "async_signal", "tty_vm", "vm_link", "fs_tty", "phase14", "posixcheck"]
+        programs = ["descriptors", "stdio", "paths", "processes", "posix", "fork_exec", "async_signal", "tty_vm", "vm_link", "fs_tty", "phase15_vm", "phase15", "phase14", "posixcheck"]
         for name in programs:
             src = "ports/native10" if name == "posixcheck" else "sdk/c/tests"
             subprocess.run([cc, "-Os", "-s", root / src / (name + ".c"), "-o", share / name], check=True)
@@ -36,7 +36,7 @@ def run(arch):
             for name in programs:
                 check(f"cp /shared/{name} . && chmod 755 {name}")
                 args = " /data" if name == "paths" else ""
-                marker = (name + " PASS").encode() if name in {"posixcheck", "tty_vm", "vm_link", "fs_tty", "phase14"} else b""
+                marker = (name + " PASS").encode() if name in {"posixcheck", "tty_vm", "vm_link", "fs_tty", "phase15_vm", "phase15", "phase14"} else b""
                 check("/data/" + name + args, marker)
             send("sleep 20")
             time.sleep(0.35)

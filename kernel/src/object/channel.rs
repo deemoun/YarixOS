@@ -301,6 +301,12 @@ impl Channel {
     /// writers; on error the message is handed back untouched so the caller can restore the
     /// handles it carried.
     pub fn write(&self, msg: Message) -> Result<(), (Error, Message)> {
+        self.write_stream(msg, None).map(|_| ())
+    }
+
+    /// Keep the descriptor attached to one byte. Queue the rest under the
+    /// same lock so a concurrent writer cannot interleave the stream.
+    pub fn write_stream(&self, msg: Message, tail: Option<Message>) -> Result<usize, (Error, Message)> {
         let peer = self.peer();
         let mut q = peer.queue.lock();
         if peer.closed.load(Ordering::Acquire) {
@@ -309,19 +315,27 @@ impl Channel {
         if q.len() >= limits::CHANNEL_QUEUE_MAX {
             return Err((Error::SHOULD_WAIT, msg));
         }
-        if q.try_reserve(1).is_err() {
+        let append = tail.is_some() && q.len() + 1 < limits::CHANNEL_QUEUE_MAX;
+        if q.try_reserve(1 + usize::from(append)).is_err() {
             return Err((Error::NO_MEMORY, msg));
         }
         if msg.enter_queue() {
             peer.edges_ver.fetch_add(1, Ordering::Release);
         }
+        let mut count = msg.remaining().len();
         q.push_back(msg);
+        if let Some(rest) = tail.filter(|_| append) {
+            debug_assert!(rest.handles.is_empty());
+            count += rest.remaining().len();
+            rest.enter_queue();
+            q.push_back(rest);
+        }
         let full = q.len() >= limits::CHANNEL_QUEUE_MAX;
         peer.signals.update(0, signals::READABLE);
         if full {
             self.me().signals.update(signals::WRITABLE, 0);
         }
-        Ok(())
+        Ok(count)
     }
 
     /// Checks whether the next message fits; returns its sizes `(bytes, handles)`.

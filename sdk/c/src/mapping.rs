@@ -11,7 +11,7 @@ use yarixos_rt::{
 
 #[unsafe(no_mangle)]
 extern "C" fn mmap(
-    _hint: *mut c_void,
+    hint: *mut c_void,
     length: usize,
     prot: i32,
     flags: i32,
@@ -30,14 +30,37 @@ extern "C" fn mmap(
         {
             return Err(22);
         }
-        if flags & !(3 | ANONYMOUS) != 0 || prot & !3 != 0 {
+        if flags & !(3 | 16 | ANONYMOUS) != 0 || prot & !3 != 0 {
             return Err(95);
         }
         let capacity = length.checked_next_multiple_of(PAGE_SIZE).ok_or(75)?;
         let file_end = (offset as u64).checked_add(length as u64).ok_or(75)?;
-        let anonymous = flags & ANONYMOUS != 0;
+        let fixed = flags & 16 != 0;
+        let target = hint as usize;
+        if fixed && (target == 0 || target % PAGE_SIZE != 0 || target.checked_add(capacity).is_none()) {
+            return Err(22);
+        }
+        let zero = flags & ANONYMOUS == 0 && get(fd)?.kind == yarixos_abi::obj::VMO;
+        if zero {
+            let d = get(fd)?;
+            if !d.readable || sharing == SHARED && prot & 2 != 0 && !d.writable { return Err(13); }
+        }
+        let anonymous = flags & ANONYMOUS != 0 || zero;
+        let commit = |object: &Vmo, staged: yarixos_rt::vmo::Mapping, allowed: u32| {
+            if !fixed { return Ok(staged); }
+            let end = target + capacity;
+            let mut regions = REGIONS.lock();
+            prepare_remove(&mut regions, target, end)?;
+            // The temporary alias may itself occupy the requested address.
+            // Release it before the kernel replaces the old range in one call.
+            drop(staged);
+            let mapped = object.map_fixed(target, 0, length, allowed | yarixos_abi::vm::REPLACE)
+                .map_err(errno)?;
+            finish_remove(&mut regions, target, end);
+            Ok::<_,i32>(mapped)
+        };
         #[cfg(target_arch = "x86_64")]
-        if anonymous && sharing == PRIVATE {
+        if !fixed && anonymous && sharing == PRIVATE {
             // A zero-page mapping needs no preallocated VMO. Keep the normal
             // charged VMO path for sandbox policies.
             match sys::vm_map(0, 0, length, yarixos_abi::vm::LAZY as u32, 0) {
@@ -56,21 +79,24 @@ extern "C" fn mmap(
         let access = READ | WRITE | if sharing == SHARED { yarixos_abi::vm::SHARED } else { 0 };
         let create = || -> Result<_, i32> {
             let object = Vmo::create(capacity).map_err(errno)?;
-            let map = object.map(0, length, access).map_err(errno)?;
+            let map = object.map(0,length,access).map_err(errno)?;
             Ok((object, map))
         };
-        let (_object, map) = if !anonymous {
+        let (object, map) = if !anonymous {
             let file = get(fd)?;
             if !file.readable {
                 return Err(13);
             }
+            // A private snapshot must see dirty shared pages, including
+            // inherited aliases to an already unlinked shm object.
+            if sharing == PRIVATE { sync_file(&file)?; }
             let stat = fs::raw::file_stat(file.raw).map_err(errno)?;
             if stat.kind != fs::KIND_FILE {
                 return Err(19);
             }
             // Full pages of immutable system files use the image as a frozen
             // source. Other files retain the snapshot path below.
-            if sharing == PRIVATE && length == capacity && file_end <= stat.size {
+            if !fixed && sharing == PRIVATE && length == capacity && file_end <= stat.size {
                 match sys::vm_map(file.raw, offset as usize, length, yarixos_abi::vm::LAZY as u32, 0) {
                     Ok(base) => {
                         if prot != 3 && let Err(e) = sys::vm_protect(base, capacity, prot as u32) {
@@ -95,6 +121,7 @@ extern "C" fn mmap(
                     {
                         let delta = (offset as u64 - entry.start) as usize;
                         let allowed = if entry.read_only_cache { access & !WRITE } else { access };
+                        if fixed { break; }
                         let view = entry.vmo.map(delta, length, allowed).map_err(errno)?;
                         if prot != 3 {
                             view.protect(prot as u32).map_err(errno)?;
@@ -104,6 +131,7 @@ extern "C" fn mmap(
                     }
                 }
             }
+            drop(list);
             let handle = if sharing == SHARED {
                 match sys::shared_file_vmo(file.raw, offset as u64, length) {
                     Ok(h) => Some(h),
@@ -122,7 +150,7 @@ extern "C" fn mmap(
                     baseline.resize(length, 0);
                 }
                 let allowed = if read_only_cache { access & !WRITE } else { access };
-                let view = vmo.map(0, length, allowed).map_err(errno)?;
+                let view = vmo.map(0,length,allowed).map_err(errno)?;
                 (vmo, view)
             } else { create()? };
             // Reading directly into a private mapping dirties every zero page.
@@ -143,10 +171,11 @@ extern "C" fn mmap(
                 done += count;
             }
             if sharing == SHARED {
+                let map = commit(&object,map,if read_only_cache { access & !WRITE } else { access })?;
                 if prot != 3 {
                     map.protect(prot as u32).map_err(errno)?;
                 }
-                list.push(Shared {
+                REGIONS.lock().push(Shared {
                     id: (stat.fs_id, stat.ino),
                     views: alloc::vec![View { base: map.addr(), size: capacity, writable: file.writable }],
                     file,
@@ -162,6 +191,7 @@ extern "C" fn mmap(
         } else {
             create()?
         };
+        let map = commit(&object,map,access)?;
         if prot != (READ | WRITE) as i32 {
             map.protect(prot as u32).map_err(errno)?;
         }
@@ -182,25 +212,9 @@ extern "C" fn munmap(addr: *mut c_void, length: usize) -> i32 {
         let base = addr as usize;
         let end = base.checked_add(rounded).ok_or(22)?;
         let mut list = REGIONS.lock();
-        for i in 0..list.len() {
-            let s = &mut list[i];
-            if let Some(j) = s.views.iter().position(|v| v.base < end && base < v.base + v.size) {
-                if s.views[j].base != base || rounded != s.views[j].size {
-                    return Err(95);
-                }
-                s.sync(false)?;
-                sys::vm_unmap(base, rounded).map_err(errno)?;
-                subtract(&mut LOCKED.lock(), base, end);
-                s.views.swap_remove(j);
-                if s.views.is_empty() {
-                    list.swap_remove(i);
-                }
-                return Ok(0);
-            }
-        }
+        prepare_remove(&mut list, base, end)?;
         sys::vm_unmap(base, rounded).map_err(errno)?;
-        subtract(&mut ANON.lock(), base, end);
-        subtract(&mut LOCKED.lock(), base, end);
+        finish_remove(&mut list, base, end);
         Ok(0)
     })()) as i32
 }
@@ -280,6 +294,36 @@ struct Shared {
     views: Vec<View>,
 }
 static REGIONS: Mutex<Vec<Shared>> = Mutex::new(Vec::new());
+
+fn prepare_remove(regions: &mut [Shared], target: usize, end: usize) -> Result<(), i32> {
+    for entry in regions.iter_mut() {
+        if entry.views.iter().any(|v| v.base < end && target < v.base + v.size) {
+            entry.sync(false)?;
+            entry.views.try_reserve(1).map_err(|_| 12)?;
+        }
+    }
+    Ok(())
+}
+
+fn finish_remove(regions: &mut Vec<Shared>, target: usize, end: usize) {
+    for entry in regions.iter_mut() {
+        for i in (0..entry.views.len()).rev() {
+            let v = &entry.views[i];
+            let last = v.base + v.size;
+            if last <= target || v.base >= end { continue; }
+            let v = entry.views.swap_remove(i);
+            if v.base < target {
+                entry.views.push(View { size: target - v.base, ..v });
+            }
+            if end < last {
+                entry.views.push(View { base: end, size: last-end, writable: v.writable });
+            }
+        }
+    }
+    regions.retain(|entry| !entry.views.is_empty());
+    subtract(&mut ANON.lock(),target,end);
+    subtract(&mut LOCKED.lock(),target,end);
+}
 
 impl Shared {
     fn sync(&mut self, durable: bool) -> Result<(), i32> {
@@ -375,9 +419,18 @@ extern "C" fn msync(addr: usize, len: usize, flags: i32) -> i32 {
                 s.views
                     .iter()
                     .any(|v| v.base <= addr && end <= v.base + v.size)
-            })
-            .ok_or(12)?;
-        entry.sync(flags & 4 != 0)?;
+            });
+        if let Some(entry) = entry {
+            entry.sync(flags & 4 != 0)?;
+        } else {
+            // MAP_PRIVATE and anonymous pages have no file to flush.
+            // Reject holes and ranges straddling a shared view.
+            if list.iter().any(|s| s.views.iter().any(|v| v.base < end && addr < v.base + v.size)) {
+                return Err(12);
+            }
+            let (_, rounded) = bounds(addr,len)?;
+            advise(addr,rounded,yarixos_abi::vm::CHECK_RANGE).map_err(|_| 12)?;
+        }
         Ok(0)
     })()) as i32
 }
@@ -406,6 +459,13 @@ extern "C" fn mprotect(addr: usize, len: usize, prot: i32) -> i32 {
 type Ranges = Vec<(usize, usize)>;
 static LOCKED: Mutex<Ranges> = Mutex::new(Vec::new());
 static ANON: Mutex<Ranges> = Mutex::new(Vec::new());
+
+pub(super) fn snapshot() -> Result<u64, i32> {
+    let _regions = REGIONS.try_lock().ok_or(11)?;
+    let _anon = ANON.try_lock().ok_or(11)?;
+    let _locked = LOCKED.try_lock().ok_or(11)?;
+    yarixos_rt::heap::fork_snapshot().map_err(errno)
+}
 
 pub(super) fn after_fork() {
     LOCKED.lock().clear();

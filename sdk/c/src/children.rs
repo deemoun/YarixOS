@@ -317,18 +317,48 @@ extern "C" fn yarix_spawn(
     spawn_impl(pid, path, actions, argv, envp, cwd, detached, None, false)
 }
 
+type ForkHook = Option<extern "C" fn()>;
+static HOOKS: yarixos_rt::sync::Mutex<Vec<[ForkHook; 3]>> =
+    yarixos_rt::sync::Mutex::new(Vec::new());
+
+#[unsafe(no_mangle)]
+extern "C" fn pthread_atfork(prepare: ForkHook, parent: ForkHook, child: ForkHook) -> i32 {
+    let mut hooks = HOOKS.lock();
+    if hooks.try_reserve(1).is_err() { return 12; }
+    hooks.push([prepare, parent, child]);
+    0
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn fork() -> i32 {
+    // Callbacks can register further hooks. Never hold the registry across one.
+    let hooks = HOOKS.lock().clone();
+    for hook in hooks.iter().rev().filter_map(|h| h[0]) { hook(); }
+    let pid = fork_inner();
+    let saved = super::__yarix_errno();
+    // SAFETY: the runtime owns a stable errno slot for the calling thread.
+    let error = unsafe { *saved };
+    for hook in hooks.iter().filter_map(|h| h[if pid == 0 { 2 } else { 1 }]) { hook(); }
+    if pid < 0 {
+        // SAFETY: restore the same thread's slot after parent callbacks.
+        unsafe { *saved = error };
+    }
+    pid
+}
+
+fn fork_inner() -> i32 {
     finish((|| {
         let mut children = CHILDREN.lock();
         if children.len() >= limits::WAIT_MANY_MAX { return Err(11); }
-        let h = yarixos_rt::fs::raw::identity(yarixos_abi::identity::FORK, 0, 0).map_err(errno)?;
+        let h = {
+            let _table = TABLE.try_lock().ok_or(11)?;
+            let _hooks = HOOKS.try_lock().ok_or(11)?;
+            super::posix_threads::snapshot()?
+        };
         if h == 0 {
             children.clear();
             super::mapping::after_fork();
-            let mask = super::signals::mask();
-            super::signals::cleanup();
-            super::signals::inherit(mask);
+            super::signals::after_fork();
             return Ok(0);
         }
         // SAFETY: only the parent receives an owned nonzero process handle.

@@ -17,6 +17,7 @@ ssize_t write(int fd, const void *buffer, size_t count);
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);
 off_t lseek(int fd, off_t offset, int whence);
+unsigned sleep(unsigned);
 int close(int fd);
 int dup(int fd);
 int dup2(int fd, int target);

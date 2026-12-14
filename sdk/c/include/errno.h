@@ -48,3 +48,4 @@ int *__yarix_errno(void);
 #define EWOULDBLOCK EAGAIN
 #define ENOSYS 38
 #define ELOOP 40
+#define EMSGSIZE 90

@@ -488,6 +488,31 @@ impl Db {
         child.wait().map(|v| v as i32).map_err(|_| "wait failed")
     }
 }
+// Screen signals its attaching client with SIGHUP on detach. LinuxRun
+// reports that signal as -1. Recognize only an exact named session with
+// a live server and its private marker back in detached mode.
+fn screen_detached(args: &[&str]) -> bool {
+    let name = match args {
+        ["-r", name] | ["-ln", "-r", name] => *name,
+        _ => return false,
+    };
+    let Ok(uid) = fs::raw::identity(identity::UID, 0, 0) else { return false };
+    let path = format!("/data/screen-{uid}");
+    let Ok(entries) = fs::read_dir(&path) else { return false };
+    entries.flatten().any(|entry| {
+        let Some((pid, session)) = entry.name.split_once('.') else { return false };
+        let Ok(pid) = pid.parse::<u64>() else { return false };
+        // PC LinuxRun getpid returns the scheduler ID. Native process
+        // numbers exclude the five reserved scheduler slots.
+        #[cfg(target_arch = "x86_64")]
+        let Some(pid) = pid.checked_sub(5) else { return false };
+        session == name && pid > 0 &&
+            fs::metadata(&format!("{path}/{}", entry.name)).is_ok_and(|m|
+                m.is_file() && m.uid == uid as u32 && m.mode & 0o777 == 0o600) &&
+            fs::raw::identity(identity::SIGNAL, pid, 0).is_ok()
+    })
+}
+
 // Only these immutable base-image programs run like ordinary shell commands.
 // Neither a cached manifest nor its package name can select this launch path.
 fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
@@ -556,8 +581,12 @@ fn workbench(pkg: &Package, args: &[&str]) -> R<i32> {
             cmd = cmd.handle(tty.into_handle());
         }
     }
-    cmd.spawn().and_then(|child| child.wait()).map(|v| v as i32)
-        .map_err(|_| "system command failed")
+    let status = cmd.spawn().and_then(|child| child.wait())
+        .map_err(|_| "system command failed")? as i32;
+    if status == -1 && pkg.path == "/linux/workbench/libexec/screen" && screen_detached(args) {
+        return Ok(0);
+    }
+    Ok(status)
 }
 // Keep the shell alive on Ctrl-C. Forward window changes to LinuxRun
 // and target only a foreground group separate from Bash and its launcher.

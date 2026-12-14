@@ -97,6 +97,26 @@ pub(super) struct ProcessState {
     exit: Rc<Cell<Option<i64>>>,
 }
 impl ProcessState {
+    // Callers reserve room for a split before changing any translations.
+    fn remove_mappings(&mut self, root: &memory::Root, start: usize, end: usize) {
+        for i in (0..self.mappings.len()).rev() {
+            let (base, _, _, size, _) = self.mappings[i];
+            let lo = start.max(base);
+            let hi = end.min(base + size);
+            if lo >= hi { continue; }
+            let (_, pages, offset, _, writable) = self.mappings.swap_remove(i);
+            for va in (lo..hi).step_by(4096) {
+                if pages.is_empty() { root.release_private(va); }
+                else { root.unmap_vmo(va, pages[(offset + va - base) / 4096].0); }
+            }
+            if base < lo { self.mappings.push((base,pages.clone(),offset,lo-base,writable)); }
+            if hi < base+size { self.mappings.push((hi,pages,offset+hi-base,base+size-hi,writable)); }
+            if abi::vm::dso_slot(base) && lo == base && hi == base+size {
+                self.dso_slots &= !(1 << ((base-abi::vm::DSO_START)/abi::vm::DSO_STEP));
+            }
+        }
+    }
+
     pub(super) fn new(handles: Vec<Object>) -> Self {
         Self {
             sandbox: Default::default(),
@@ -202,6 +222,7 @@ fn worker_thread(current: &Thread, id: usize, frame: Frame) -> Arc<Thread> {
                 clear_tid: Default::default(),
                 poll_deadline: Default::default(),
                 signal_mask: Cell::new(current.signal_mask.get()),
+                cancel_entry: Default::default(),
                 errno_cell: Default::default(),
                 cpu_ticks: AtomicU64::new(0),
                 pid: current.pid,
@@ -212,6 +233,7 @@ fn worker_thread(current: &Thread, id: usize, frame: Frame) -> Arc<Thread> {
                 futex: Cell::new(None),
                 terminated: Default::default(),
                 fp: UnsafeCell::new(FpState::initial()),
+                schedule: AtomicU64::new(0),
                 vruntime: AtomicU64::new(current.vruntime.load(Ordering::Relaxed)),
                 context: UnsafeCell::new(frame),
             })
@@ -234,6 +256,13 @@ pub(super) fn exit_worker(t: &Thread, addr: usize, len: usize) {
 pub(super) fn deliver(task: &Thread, f: &mut Frame, fp: &FpState) {
     // SAFETY: selected thread is quiescent and runs only after this interrupt returns.
     let p = unsafe { &mut *task.process.get() };
+    let cancel = task.cancel_entry.replace(0);
+    if cancel != 0 {
+        f.rip = cancel as u64;
+        f.flags &= !(1 << 10);
+        f.rsp = (f.rsp.saturating_sub(144) & !15) + 8;
+        return;
+    }
     let bits = p.pending.get();
     if bits == 0 || task.id != task.pid || p.interrupted.is_some() || p.signal_entry == 0 { return; }
     let sig = bits.trailing_zeros();
@@ -393,7 +422,7 @@ pub(super) fn wake(s: &mut Scheduler) {
             !s.file_locks.iter().any(|(key, owner, ex)| *key == ino && (*ex || exclusive)
                 && owner.strong_count() != 0)
         });
-        if interrupted || lock_ready || p.lx.wait_ready() || s.parked[i]
+        if s.parked[i].cancel_entry.get() != 0 || interrupted || lock_ready || p.lx.wait_ready() || s.parked[i]
             .waiting
             .borrow()
             .iter()
@@ -1107,6 +1136,19 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             match a as u64 {
                 UID => p.uid as i64,
                 PID => (current.pid - 5) as i64,
+                SCHED_GET => current.schedule.load(Ordering::Relaxed) as i64,
+                SCHED_SET if valid_schedule(b as u64) => {
+                    if b != 0 && (p.uid != 0 || p.sandbox.bits() != 0) { return Err(err::ACCESS); }
+                    current.schedule.swap(b as u64, Ordering::Relaxed) as i64
+                }
+                CALLER_TID => (current.id - 5) as i64,
+                CANCEL_THREAD if (abi::limits::USER_MIN..(1usize << 47)).contains(&c) => {
+                    let target = p.main.iter().chain(p.workers.iter()).filter_map(|w| w.upgrade())
+                        .find(|task| task.id - 5 == b).ok_or(err::NOT_FOUND)?;
+                    target.cancel_entry.set(c);
+                    0
+                }
+                THREAD_CPU_NS => (current.cpu_ticks.load(Ordering::Relaxed) * 10_000_000) as i64,
                 SIGNAL_ENTRY if b < (1 << 47) => {
                     p.notify_child = c & (1 << 17) != 0;
                     p.signal_entry = b as u64;
@@ -1129,7 +1171,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     } else { 0 }
                 }
                 FORK => {
-                    if p.sandbox.bits() != 0 || p.workers.iter().any(|w| w.strong_count() != 0)
+                    if p.sandbox.bits() != 0
                         || p.auth != 0 || p.display_client || current.id != current.pid {
                         return Err(err::UNSUPPORTED);
                     }
@@ -1710,7 +1752,8 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             } else { return Err(err::WRONG_TYPE); };
             let shared = !lazy && d & abi::vm::SHARED as usize != 0;
             let fixed = !lazy && d & abi::vm::FIXED as usize != 0;
-            let d = if lazy { 3 } else { d & !((abi::vm::FIXED | abi::vm::SHARED) as usize) };
+            let replace = fixed && d & abi::vm::REPLACE as usize != 0;
+            let d = if lazy { 3 } else { d & !((abi::vm::FIXED | abi::vm::SHARED | abi::vm::REPLACE) as usize) };
             if !b.is_multiple_of(4096)
                 || c == 0
                 || c > MAX_HEAP
@@ -1726,6 +1769,13 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             let mut start = if fixed { f.r8 as usize } else { HEAP };
             if !start.is_multiple_of(4096) || start < HEAP || start > HEAP + MAX_HEAP * 4 - len {
                 return Err(err::INVALID);
+            }
+            if replace {
+                // The interrupt gate serializes page-table and range updates.
+                // Reserve split records before removing any translation.
+                let end = start + len;
+                p.mappings.try_reserve(3).map_err(|_| err::NO_MEMORY)?;
+                p.remove_mappings(root, start, end);
             }
             p.mappings.sort_by_key(|v| v.0);
             for (addr, _, _, size, _) in &p.mappings {
@@ -1811,29 +1861,10 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 return Err(err::INVALID);
             }
             let end = a.checked_add(b).ok_or(err::INVALID)?;
-            let i = p
-                .mappings
-                .iter()
-                .position(|(base, _, _, len, _)| *base <= a && end <= base + len)
-                .ok_or(err::INVALID)?;
-            let (base, frames, offset, len, writable) = p.mappings.swap_remove(i);
-            if abi::vm::dso_slot(a) {
-                p.dso_slots &= !(1 << ((a-abi::vm::DSO_START)/abi::vm::DSO_STEP));
-            }
-            for va in (a..end).step_by(4096) {
-                if frames.is_empty() { root.release_private(va); }
-                else { root.unmap_vmo(va, frames[(offset + va - base) / 4096].0); }
-            }
-            if base < a {
-                p.mappings.push((base, frames.clone(), offset, a - base, writable));
-            }
-            if end < base + len {
-                p.mappings
-                    .push((end, frames, offset + end - base, base + len - end, writable));
-            } else if Rc::strong_count(&frames) == 1 && matches!(frames.as_ref(), Frames::Shared(_)) {
-                drop(frames);
-                s.file_pages.retain(|_, page| page.strong_count() != 0);
-            }
+            if a < HEAP || end > HEAP + MAX_HEAP * 4 { return Err(err::INVALID); }
+            p.mappings.try_reserve(1).map_err(|_| err::NO_MEMORY)?;
+            p.remove_mappings(root, a, end);
+            s.file_pages.retain(|_, page| page.strong_count() != 0);
             0
         }
         sys::INPUT_READ => {

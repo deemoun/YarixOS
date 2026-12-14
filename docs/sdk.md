@@ -536,8 +536,9 @@ to exercise these paths.
   External handlers run via a user trampoline with a kernel-owned return
   frame. Repeated pending signals can coalesce. Use only async-signal-safe
   operations in handlers. Delivery during blocked I/O, nested signals and
-  thread selection are limited. Real-time signal queues and interval timers
-  are outside the supported subset. See [async_signal.c](../sdk/c/tests/async_signal.c).
+  thread selection are limited. Real-time signal queues remain unsupported.
+  See [Phase 15](phase15-posix.md) for interval timers, signal stacks,
+  thread scheduling, message queues and fixed mappings. See [async_signal.c](../sdk/c/tests/async_signal.c).
 - clock_nanosleep accepts relative and absolute monotonic or realtime
   deadlines. Realtime deadlines are converted once to a relative interval.
 

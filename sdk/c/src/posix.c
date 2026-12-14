@@ -206,3 +206,5 @@ int mkstemps(char *pattern, int suffix) {
     errno = EEXIST;
     return -1;
 }
+
+#include "timers.inc"

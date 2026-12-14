@@ -1,16 +1,40 @@
 //! Joinable C workers. Keep the native handle until exactly one join or detach.
 use alloc::collections::BTreeMap;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+static FINISHED: AtomicU32 = AtomicU32::new(0);
 use yarixos_rt::{sync::Mutex, thread};
 
 #[derive(Default)]
 struct Cancellation {
+    cleanup: alloc::vec::Vec<(extern "C" fn(usize), usize)>,
+    condition: usize,
+    semaphore: bool,
+    tid: u64,
+    asynchronous: bool,
     pending: bool,
     disabled: bool,
     exit: Option<thread::ThreadExit<usize>>,
 }
 static CANCEL: Mutex<BTreeMap<usize, Cancellation>> = Mutex::new(BTreeMap::new());
+
+// Do not inherit runtime mutexes owned by a vanished sibling. Contention
+// returns EAGAIN instead of introducing a new blocking lock order.
+pub(super) fn snapshot() -> Result<u64, i32> {
+    let local = super::__yarix_errno() as usize;
+    let mut workers = WORKERS.try_lock().ok_or(11)?;
+    let mut ids = IDENTITIES.try_lock().ok_or(11)?;
+    let mut cancel = CANCEL.try_lock().ok_or(11)?;
+    let _keys = KEYS.try_lock().ok_or(11)?;
+    let h = super::signals::snapshot()?;
+    if h == 0 {
+        ids.retain(|&key, _| key == local);
+        let id = ids.get(&local).copied().unwrap_or(local);
+        cancel.retain(|&key, _| key == id);
+        workers.clear();
+    }
+    Ok(h)
+}
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static WORKERS: Mutex<BTreeMap<usize, thread::JoinHandle<usize>>> = Mutex::new(BTreeMap::new());
@@ -30,7 +54,7 @@ unsafe extern "C" fn yarix_pthread_create(
     stack: usize,
     detached: bool,
 ) -> i32 {
-    let id = NEXT.fetch_add(2, Ordering::Relaxed);
+    let id = NEXT.fetch_add(4, Ordering::Relaxed) | (usize::from(detached) << 1);
     let mut builder = thread::Builder::new();
     if stack != 0 {
         if stack > isize::MAX as usize {
@@ -64,12 +88,65 @@ unsafe extern "C" fn yarix_pthread_create(
     }
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn yarix_cleanup_push(callback: extern "C" fn(usize), arg: usize) {
+    let id = yarix_pthread_self();
+    CANCEL.lock().entry(id).or_default().cleanup.push((callback, arg));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_cleanup_pop(run: i32) {
+    let id = yarix_pthread_self();
+    let item = CANCEL.lock().get_mut(&id).and_then(|c| c.cleanup.pop());
+    if let Some((callback, arg)) = item.filter(|_| run != 0) {
+        callback(arg);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_pthread_exit(value: usize) -> ! {
+    let id = yarix_pthread_self();
+    loop {
+        let item = CANCEL.lock().get_mut(&id).and_then(|c| {
+            c.disabled = true;
+            c.cleanup.pop()
+        });
+        let Some((callback, arg)) = item else { break };
+        callback(arg);
+    }
+    if id & 1 == 0 {
+        destroy_thread_values(id);
+        CANCEL.lock().remove(&id);
+        #[cfg(target_arch = "aarch64")]
+        yarixos_rt::sys::thread_exit(0, 0, 0);
+        // The PC process leader owns the address space. Keep it parked
+        // until every C worker (including detached ones) finishes cleanup.
+        #[cfg(target_arch = "x86_64")]
+        loop {
+            let seq = FINISHED.load(Ordering::Acquire);
+            if !CANCEL.lock().keys().any(|key| key & 1 != 0) {
+                yarixos_rt::process::exit(0);
+            }
+            let _ = yarixos_rt::sys::futex_wait(FINISHED.as_ptr(), seq, yarixos_abi::DEADLINE_INFINITE);
+        }
+    }
+    finish_worker(id, value)
+}
+
 fn finish_worker(id: usize, value: usize) -> ! {
-    let exit = CANCEL.lock().remove(&id).and_then(|c| c.exit).unwrap();
+    let exit = {
+        let mut map = CANCEL.lock();
+        let state = map.get_mut(&id).unwrap();
+        state.disabled = true;
+        state.exit.take().unwrap()
+    };
     destroy_thread_values(id);
     super::dynamic::clear_error();
     super::signals::cleanup();
     IDENTITIES.lock().remove(&(super::__yarix_errno() as usize));
+    CANCEL.lock().remove(&id);
+    FINISHED.fetch_add(1, Ordering::Release);
+    let _ = yarixos_rt::sys::futex_wake(FINISHED.as_ptr(), i32::MAX as u32);
     // SAFETY: this function is only reached with the current worker's own ID.
     unsafe { exit.finish(value) }
 }
@@ -78,8 +155,49 @@ fn finish_worker(id: usize, value: usize) -> ! {
 extern "C" fn yarix_pthread_cancel(id: usize) -> i32 {
     let mut map = CANCEL.lock();
     let Some(c) = map.get_mut(&id) else { return 3 };
+    if c.pending { return 0; }
     c.pending = true;
+    if c.asynchronous && !c.disabled && c.condition == 0 {
+        let tid = c.tid;
+        drop(map);
+        if id == yarix_pthread_self() { cancel_now(); }
+        return yarixos_rt::fs::raw::identity(yarixos_abi::identity::CANCEL_THREAD, tid,
+            cancel_now as *const () as u64).map_or_else(super::errno, |_| 0);
+    }
+    if !c.disabled && c.condition != 0 {
+        let word = c.condition as *const core::sync::atomic::AtomicU32;
+        // SAFETY: registration holds the caller's live condition word until
+        // unregister takes this same lock. A changed sequence prevents a
+        // missed wake if the target has not entered futex_wait yet.
+        unsafe {
+            if c.semaphore {
+                (*word).fetch_xor(1 << 31, Ordering::Release);
+            } else {
+                (*word).fetch_add(1, Ordering::Release);
+            }
+        }
+        let _ = yarixos_rt::sys::futex_wake(word.cast(), i32::MAX as u32);
+    }
     0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_cancel_condition(address: usize) -> bool {
+    register_wait(address, false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_cancel_semaphore(address: usize) -> bool {
+    register_wait(address, true)
+}
+
+fn register_wait(address: usize, semaphore: bool) -> bool {
+    let id = yarix_pthread_self();
+    let mut map = CANCEL.lock();
+    let state = map.entry(id).or_default();
+    state.condition = address;
+    state.semaphore = semaphore;
+    state.pending && !state.disabled
 }
 
 #[unsafe(no_mangle)]
@@ -87,9 +205,36 @@ extern "C" fn yarix_pthread_setcancelstate(state: i32, old: Option<&mut i32>) ->
     if !matches!(state, 0 | 1) { return 22; }
     let id = yarix_pthread_self();
     let mut map = CANCEL.lock();
-    let Some(c) = map.get_mut(&id) else { return 95 };
+    let c = map.entry(id).or_default();
     if let Some(previous) = old { *previous = c.disabled as i32; }
     c.disabled = state == 1;
+    let ready = !c.disabled && c.asynchronous && c.pending;
+    drop(map);
+    if ready { cancel_now(); }
+    0
+}
+
+extern "C" fn cancel_now() -> ! {
+    yarix_pthread_exit(usize::MAX)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_pthread_setcanceltype(kind: i32, old: Option<&mut i32>) -> i32 {
+    if !matches!(kind, 0 | 1) { return 22; }
+    let id = yarix_pthread_self();
+    let mut map = CANCEL.lock();
+    let c = map.entry(id).or_default();
+    if kind == 1 {
+        match yarixos_rt::fs::raw::identity(yarixos_abi::identity::CALLER_TID,0,0) {
+            Ok(tid) => c.tid = tid,
+            Err(e) => return super::errno(e),
+        }
+    }
+    if let Some(out) = old { *out = c.asynchronous as i32; }
+    c.asynchronous = kind == 1;
+    let ready = c.asynchronous && !c.disabled && c.pending;
+    drop(map);
+    if ready { cancel_now(); }
     0
 }
 
@@ -97,7 +242,7 @@ extern "C" fn yarix_pthread_setcancelstate(state: i32, old: Option<&mut i32>) ->
 extern "C" fn yarix_pthread_testcancel() {
     let id = yarix_pthread_self();
     let canceled = CANCEL.lock().get(&id).is_some_and(|c| c.pending && !c.disabled);
-    if canceled { finish_worker(id, usize::MAX); }
+    if canceled { yarix_pthread_exit(usize::MAX); }
 }
 
 #[unsafe(no_mangle)]
@@ -105,8 +250,19 @@ extern "C" fn yarix_pthread_join(id: usize, value: Option<&mut usize>) -> i32 {
     if id == yarix_pthread_self() {
         return 35;
     }
+    // Leave ownership in the table until completion. A canceled joiner
+    // must allow another thread to collect the worker.
+    loop {
+        yarix_pthread_testcancel();
+        let seq = FINISHED.load(Ordering::Acquire);
+        if !WORKERS.lock().contains_key(&id) || !CANCEL.lock().contains_key(&id) { break; }
+        if !register_wait(FINISHED.as_ptr() as usize, false) {
+            let _ = yarixos_rt::sys::futex_wait(FINISHED.as_ptr(), seq, yarixos_abi::DEADLINE_INFINITE);
+        }
+        register_wait(0, false);
+    }
     let Some(handle) = WORKERS.lock().remove(&id) else {
-        return 3;
+        return if (id & 3 == 3 && id < NEXT.load(Ordering::Relaxed)) || CANCEL.lock().contains_key(&id) { 22 } else { 3 };
     };
     match handle.join() {
         Ok(result) => {
@@ -123,6 +279,8 @@ extern "C" fn yarix_pthread_join(id: usize, value: Option<&mut usize>) -> i32 {
 extern "C" fn yarix_pthread_detach(id: usize) -> i32 {
     if WORKERS.lock().remove(&id).is_some() {
         0
+    } else if (id & 3 == 3 && id < NEXT.load(Ordering::Relaxed)) || CANCEL.lock().contains_key(&id) {
+        22
     } else {
         3
     }
@@ -239,4 +397,15 @@ extern "C" fn yarix_stack_guard() -> usize {
         return usize::from_ne_bytes([0, 0, 0, 0, 0, 0xff, 0x0a, 0]);
     }
     usize::from_ne_bytes(bytes)
+}
+
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_sched_policy(set: bool, value: u64) -> i32 {
+    use yarixos_abi::identity::{SCHED_GET,SCHED_SET};
+    match yarixos_rt::fs::raw::identity(if set { SCHED_SET } else { SCHED_GET },value,0) {
+        Ok(mode) => mode as i32,
+        Err(yarixos_rt::Error::ACCESS) => super::finish(Err(1)) as i32,
+        Err(e) => super::finish(Err(super::errno(e))) as i32,
+    }
 }

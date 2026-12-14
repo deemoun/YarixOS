@@ -930,8 +930,15 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
                 copy_from_user(&mut byte,ptr)?;
                 let mut msg=Message::new(byte,alloc::vec![entry],Some(p.charge.clone()))?;
                 msg.charge_handles(1)?;
-                ch.write(msg).map_err(|(e,_)|e)?;
-                return Ok(1)
+                let tail = if len > 1 {
+                    let n = len.min(yarixos_abi::limits::MSG_BYTES_MAX) - 1;
+                    let mut data = alloc::vec::Vec::new();
+                    data.try_reserve_exact(n).map_err(|_| Error::NO_MEMORY)?;
+                    data.resize(n, 0);
+                    copy_from_user(&mut data, ptr.checked_add(1).ok_or(Error::FAULT)?)?;
+                    Some(Message::new(data, alloc::vec![], Some(p.charge.clone()))?)
+                } else { None };
+                return ch.write_stream(msg, tail).map(|n| n as u64).map_err(|(e,_)| e)
             }
             if !send && matches!(*ch.local.lock(),Some(Local::Connected(_))) {
                 match ch.read_if(|bytes,handles| if bytes==1 && handles==1 {Ok(())} else {Err(Error::WRONG_TYPE)}) {

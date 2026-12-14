@@ -19,6 +19,13 @@ fn vrun(t: &Thread) -> u64 {
     t.vruntime.load(Ordering::Relaxed)
 }
 
+pub fn policy(t: &Thread) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    { t.schedule.load(Ordering::Relaxed) }
+    #[cfg(target_arch = "aarch64")]
+    { t.user().map_or(0, |u| u.schedule.load(Ordering::Relaxed)) }
+}
+
 impl RunQueue {
     pub const fn new() -> Self {
         Self {
@@ -52,11 +59,21 @@ impl RunQueue {
 
     /// Inserts `t` after every queued thread whose virtual runtime is not larger.
     pub fn insert(&mut self, t: Arc<Thread>) {
+        self.requeue(t, false)
+    }
+
+    pub fn requeue(&mut self, t: Arc<Thread>, preempted: bool) {
+        let mode = policy(&t);
+        let priority = mode >> 8;
+        let fifo = preempted && mode & 255 == 1;
         let v = vrun(&t);
         let at = self
             .q
             .iter()
-            .rposition(|x| vrun(x) <= v)
+            .rposition(|x| {
+                let other = policy(x) >> 8;
+                other > priority || (other == priority && if priority == 0 { vrun(x) <= v } else { !fifo })
+            })
             .map_or(0, |i| i + 1);
         if !t.is_pinned() {
             self.movable += 1;
@@ -68,7 +85,7 @@ impl RunQueue {
     /// thread with less virtual runtime or forgive the waking task's debt.
     #[cfg(target_arch = "x86_64")]
     pub fn insert_due(&mut self, t: Arc<Thread>) {
-        if self.front().is_some_and(|first| vrun(first) == vrun(&t)) {
+        if policy(&t) == 0 && self.front().is_some_and(|first| policy(first) == 0 && vrun(first) == vrun(&t)) {
             if !t.is_pinned() {
                 self.movable += 1;
             }

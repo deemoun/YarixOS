@@ -68,6 +68,15 @@ def exercise(arch, https, image):
             command("""bash -c 'screen -S probe -X stuff "echo screen-ok >/data/sc-result$(printf "\\r")"'""")
             time.sleep(0.5)
             command("cat /data/sc-result", b"screen-ok")
+            for digit in (7, 8):
+                send(b"screen -ln -r probe; echo detach-$?-done-$((5+8))\n")
+                wait_for(guest, b"bash-5.2")
+                send(f"echo resumed-$((50+{digit}))\r".encode())
+                wait_for(guest, f"resumed-{50+digit}".encode())
+                send(b"\x01d")
+                result = wait_for(guest, b"done-13")
+                if b"detached" not in result or b"detach-0-done-13" not in result:
+                    raise RuntimeError(result[-800:])
             command("screen -S probe -X quit")
             time.sleep(0.25)
             command("screen -ls", b"No Sockets found", 1)

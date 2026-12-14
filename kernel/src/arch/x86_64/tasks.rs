@@ -41,11 +41,13 @@ pub struct Thread {
     clear_tid: core::cell::Cell<usize>,
     poll_deadline: core::cell::Cell<Option<u64>>,
     signal_mask: core::cell::Cell<u64>,
+    cancel_entry: core::cell::Cell<usize>,
     errno_cell: core::cell::Cell<usize>,
     name: [u8;32],
     cpu_ticks: AtomicU64,
     pid: usize,
     fp: UnsafeCell<FpState>,
+    pub schedule: AtomicU64,
     pub vruntime: AtomicU64,
     root: alloc::rc::Rc<Root>,
     context: UnsafeCell<Frame>,
@@ -282,6 +284,7 @@ fn make_thread(id:usize,args:&[u8], handles:Vec<Object>,root:alloc::rc::Rc<Root>
         clear_tid: Default::default(),
         poll_deadline: Default::default(),
         signal_mask: Default::default(),
+        cancel_entry: Default::default(),
         errno_cell: Default::default(),
         cpu_ticks: AtomicU64::new(0),
         name: {
@@ -296,6 +299,7 @@ fn make_thread(id:usize,args:&[u8], handles:Vec<Object>,root:alloc::rc::Rc<Root>
         fp: UnsafeCell::new(FpState::initial()),
         id,
         root,
+        schedule: AtomicU64::new(0),
         vruntime: AtomicU64::new(0),
         context: UnsafeCell::new(frame),
     })
@@ -450,6 +454,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             s.file_pages.retain(|_, page| page.strong_count() != 0);
         }
     }
+    let mut yielded = false;
     let mut exited = false;
     let mut parked = false;
     // SAFETY: the boot CPU exclusively owns the running process during a trap.
@@ -570,6 +575,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             }
             yarixos_abi::sys::THREAD_YIELD => {
                 f.rax = 0;
+                yielded = true;
             }
             yarixos_abi::sys::PROCESS_EXIT => {
                 crate::warn!("process {} exit {}", s.current.id, f.rdi);
@@ -707,7 +713,7 @@ extern "sysv64" fn native_trap(f: &mut Frame, fp: &mut FpState) -> usize {
             *s.current.fp.get() = *fp;
         };
         if !parked {
-            s.queue.insert(s.current.clone());
+            s.queue.requeue(s.current.clone(), !yielded);
         }
     }
     if s.current.id < 6 && s.exited == 4 && s.faulted && s.queue.is_empty() {

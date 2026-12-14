@@ -34,11 +34,13 @@ typedef int pthread_mutexattr_t, pthread_condattr_t;
 int pthread_cancel(pthread_t) __asm__("yarix_pthread_cancel");
 int pthread_setcancelstate(int,int *) __asm__("yarix_pthread_setcancelstate");
 void pthread_testcancel(void) __asm__("yarix_pthread_testcancel");
-static inline int pthread_setcanceltype(int type,int *old) {
-    if (type!=PTHREAD_CANCEL_DEFERRED) return type==PTHREAD_CANCEL_ASYNCHRONOUS ? ENOTSUP : EINVAL;
-    if (old) *old=PTHREAD_CANCEL_DEFERRED;
-    return 0;
-}
+int pthread_setcanceltype(int,int *) __asm__("yarix_pthread_setcanceltype");
+void yarix_cleanup_push(void (*)(void *), void *);
+void yarix_cleanup_pop(int);
+#define pthread_cleanup_push(fn,arg) do { yarix_cleanup_push((fn),(arg));
+#define pthread_cleanup_pop(run) yarix_cleanup_pop(run); } while (0)
+void pthread_exit(void *) __asm__("yarix_pthread_exit") __attribute__((noreturn));
+int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
 extern int yarix_pthread_create(pthread_t *, void *(*)(void *), uintptr_t, size_t, bool);
 extern int yarix_pthread_join(pthread_t, uintptr_t *);
 extern void yarix_wait_word(const uint32_t *, uint32_t);
@@ -166,28 +168,47 @@ static inline int pthread_cond_broadcast(pthread_cond_t *c) {
     yarix_wake_word(c,INT32_MAX);
     return 0;
 }
+extern bool yarix_cancel_condition(uintptr_t);
 static inline int pthread_cond_timedwait(pthread_cond_t *c,pthread_mutex_t *m,const struct timespec *t) {
     uint32_t seq=__atomic_load_n(c,__ATOMIC_ACQUIRE);
+    if (yarix_cancel_condition((uintptr_t)c)) {
+        yarix_cancel_condition(0);
+        pthread_testcancel();
+    }
     pthread_mutex_unlock(m);
     int rc=0;
     if (t) rc=yarix_timed_wait_word(c,seq,CLOCK_REALTIME,t->tv_sec,t->tv_nsec);
     else yarix_wait_word(c,seq);
+    yarix_cancel_condition(0);
     pthread_mutex_lock(m);
+    pthread_testcancel();
     return rc;
 }
 static inline int pthread_cond_wait(pthread_cond_t *c,pthread_mutex_t *m) {
     return pthread_cond_timedwait(c,m,NULL);
 }
+static inline void yarix_once_reset(void *arg) {
+    pthread_once_t *once = (pthread_once_t *)arg;
+    __atomic_store_n(once,0,__ATOMIC_RELEASE);
+    yarix_wake_word(once,INT32_MAX);
+}
 static inline int pthread_once(pthread_once_t *once,void (*fn)(void)) {
-    uint32_t zero=0;
-    if (__atomic_compare_exchange_n(once,&zero,1,false,__ATOMIC_ACQUIRE,__ATOMIC_ACQUIRE)) {
+    for (;;) {
+        uint32_t state=__atomic_load_n(once,__ATOMIC_ACQUIRE);
+        if (state==2) return 0;
+        if (state==1) {
+            yarix_wait_word(once,1);
+            continue;
+        }
+        if (!__atomic_compare_exchange_n(once,&state,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))
+            continue;
+        pthread_cleanup_push(yarix_once_reset,once);
         fn();
+        pthread_cleanup_pop(0);
         __atomic_store_n(once,2,__ATOMIC_RELEASE);
         yarix_wake_word(once,INT32_MAX);
-    } else {
-        while (__atomic_load_n(once,__ATOMIC_ACQUIRE)!=2) yarix_wait_word(once,1);
+        return 0;
     }
-    return 0;
 }
 typedef struct { pthread_mutex_t lock; pthread_cond_t cond; unsigned count, waiting, generation; } pthread_barrier_t;
 typedef int pthread_barrierattr_t;

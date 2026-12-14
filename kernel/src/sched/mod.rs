@@ -467,13 +467,24 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
             expired = now >= s.slice_start.load(Ordering::Relaxed) + slice;
             // The front is never above the buddy: this covers a buddy that is due too.
             let beaten = rq.front().is_some_and(|f| vruntime(f) + gran < live);
-            yielding || expired || beaten || handoff
+            let priority = rq::policy(prev) >> 8;
+            let waiting = rq.front().map_or(0, |t| rq::policy(t) >> 8);
+            waiting > priority || (waiting == priority && (yielding || match rq::policy(prev) & 255 {
+                1 => false,
+                2 => expired,
+                _ => expired || beaten || handoff,
+            }))
         };
         if !switch {
             // Keep running; arm the slice timer only if someone is waiting, and for the moment
             // the buddy is due if that comes first (`live` advances with the counter).
-            let end = if rq.is_empty() {
+            let mode = rq::policy(prev);
+            let end = if rq.is_empty() || mode & 255 == 1 {
                 0
+            } else if mode & 255 == 2 {
+                if rq.front().is_some_and(|t| rq::policy(t) >> 8 == mode >> 8) {
+                    s.slice_start.load(Ordering::Relaxed) + slice
+                } else { 0 }
             } else {
                 let end = s.slice_start.load(Ordering::Relaxed) + slice;
                 match buddy_v {
@@ -525,14 +536,14 @@ unsafe fn schedule_locked(cpu: &'static PerCpu, yielding: bool) {
                 prev.vruntime.store(v, Ordering::Relaxed);
             }
             // SAFETY: move `current`'s reference into the queue.
-            rq.insert(unsafe { Arc::from_raw(prev_ptr) });
+            rq.requeue(unsafe { Arc::from_raw(prev_ptr) }, !yielding);
         }
     } else {
         // Blocked or exited: keep it alive until the switch is complete.
         s.reap.store(prev_ptr, Ordering::Relaxed);
     }
 
-    let next = if pick_buddy {
+    let next = if pick_buddy && rq.front().is_none_or(|t| rq::policy(t) == 0) {
         rq.take(buddy_ptr)
     } else {
         rq.pop_front()

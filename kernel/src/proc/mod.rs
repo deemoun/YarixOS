@@ -374,7 +374,7 @@ impl Process {
     }
 
     pub(crate) fn native_fork(self: &Arc<Self>, mut frame: TrapFrame) -> KResult<u64> {
-        if self.thread_count() != 1 || self.sandbox.bits() != 0 {
+        if self.sandbox.bits() != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let child = Self::new(self.name().as_bytes(), self.pid())?;
@@ -420,6 +420,8 @@ impl Process {
             thread: SpinLock::new(Weak::new()),
             signals: SignalState::new(0),
             exit_code: AtomicI64::new(0),
+            schedule: AtomicU64::new(0),
+            cancel_entry: AtomicU64::new(0),
             exit_requested: AtomicBool::new(false),
             start: SpinLock::new(Some(start)),
             linux_clear_tid: AtomicU64::new(clear),
@@ -626,6 +628,8 @@ pub struct UserThread {
     thread: SpinLock<Weak<Thread>>,
     signals: SignalState,
     exit_code: AtomicI64,
+    pub(crate) schedule: AtomicU64,
+    cancel_entry: AtomicU64,
     exit_requested: AtomicBool,
     /// Initial (entry, sp, arg), consumed when the thread first enters EL0.
     start: SpinLock<Option<UserStart>>,
@@ -642,6 +646,13 @@ pub struct UserThread {
 impl UserThread {
     pub fn tid(&self) -> u64 {
         self.koid
+    }
+
+    pub(crate) fn cancel_to(&self, entry: u64) -> KResult<()> {
+        let thread = self.thread.lock().upgrade().ok_or(Error::NOT_FOUND)?;
+        self.cancel_entry.store(entry, Ordering::Release);
+        sched::kick(&thread);
+        Ok(())
     }
 
     pub fn has_exited(&self) -> bool {
@@ -858,6 +869,11 @@ pub fn return_to_user_hook(tf: &mut TrapFrame) {
             tf.sp_el0 = tf.sp_el0.saturating_sub(128) & !15;
         }
     }
+    let cancel = ut.cancel_entry.swap(0, Ordering::AcqRel);
+    if cancel != 0 {
+        tf.elr = cancel;
+        tf.sp_el0 = tf.sp_el0.saturating_sub(128) & !15;
+    }
     let leave = ut.process.is_killed() || ut.exit_requested.load(Ordering::Acquire);
     drop(t);
     if leave {
@@ -869,7 +885,7 @@ pub fn return_to_user_hook(tf: &mut TrapFrame) {
 pub fn current_should_stop() -> bool {
     let t = sched::current();
     t.user()
-        .is_some_and(|ut| ut.process.is_killed() || ut.exit_requested.load(Ordering::Acquire))
+        .is_some_and(|ut| ut.process.is_killed() || ut.cancel_entry.load(Ordering::Acquire) != 0 || ut.exit_requested.load(Ordering::Acquire))
 }
 
 /// Fault reports logged per second at most: a process spawning crashing children in a loop
