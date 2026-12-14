@@ -4,8 +4,9 @@ static DEFERRED: AtomicU32 = AtomicU32::new(0);
 
 fn register() {
     STATES.lock().entry(local()).or_default();
+    let notify = if HANDLERS.lock()[17].handler > 1 { 1 << 17 } else { 0 };
     let _ = yarixos_rt::fs::raw::identity(yarixos_abi::identity::SIGNAL_ENTRY,
-        trampoline as *const () as u64, 0);
+        trampoline as *const () as u64, notify);
 }
 
 extern "C" fn trampoline(sig: i32) -> ! {
@@ -31,7 +32,7 @@ use super::finish;
 use alloc::collections::BTreeMap;
 use yarixos_rt::sync::Mutex;
 
-const MASK: u32 = (1 << 1) | (1 << 2) | (1 << 10) | (1 << 12) | (1 << 15) | (1 << 18);
+const MASK: u32 = (1 << 1) | (1 << 2) | (1 << 10) | (1 << 12) | (1 << 15) | (1 << 18) | (1 << 13) | (1 << 17) | (1 << 20) | (1 << 28);
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct Action {
@@ -40,11 +41,12 @@ struct Action {
     flags: i32,
 }
 const DEFAULT: Action = Action { handler: 0, mask: 0, flags: 0 };
-static HANDLERS: Mutex<[Action; 19]> = Mutex::new([DEFAULT; 19]);
+static HANDLERS: Mutex<[Action; 29]> = Mutex::new([DEFAULT; 29]);
 #[derive(Default)]
 struct State {
     blocked: u32,
     pending: u32,
+    restart: bool,
 }
 static STATES: Mutex<BTreeMap<usize, State>> = Mutex::new(BTreeMap::new());
 fn local() -> usize {
@@ -100,12 +102,11 @@ extern "C" fn sigpending(out: Option<&mut u32>) -> i32 {
 
 #[unsafe(no_mangle)]
 extern "C" fn sigaction(sig: i32, new: Option<&Action>, old: Option<&mut Action>) -> i32 {
-    if !matches!(sig, 1 | 2 | 10 | 12 | 15 | 18)
-        || new.is_some_and(|a| a.handler == usize::MAX || a.flags & !3 != 0)
+    if !matches!(sig, 1 | 2 | 10 | 12 | 13 | 15 | 17 | 18 | 20 | 28)
+        || new.is_some_and(|a| a.handler == usize::MAX || a.flags & !7 != 0)
     {
         return finish(Err(22)) as i32;
     }
-    if new.is_some() { register(); }
     let mut actions = HANDLERS.lock();
     if let Some(out) = old { *out = actions[sig as usize]; }
     if let Some(a) = new {
@@ -117,6 +118,7 @@ extern "C" fn sigaction(sig: i32, new: Option<&Action>, old: Option<&mut Action>
         }
     }
     drop(actions);
+    if new.is_some() { register(); }
     drain();
     0
 }
@@ -124,7 +126,7 @@ extern "C" fn sigaction(sig: i32, new: Option<&Action>, old: Option<&mut Action>
 pub(super) fn deliver(sig: i32) {
     let mut actions = HANDLERS.lock();
     let Action { handler, mask, flags } = actions[sig as usize];
-    if handler == 1 || (sig == 18 && handler == 0) {
+    if handler == 1 || (matches!(sig, 17 | 18 | 28) && handler == 0) {
         return;
     }
     let bit = 1 << sig;
@@ -141,13 +143,30 @@ pub(super) fn deliver(sig: i32) {
         if flags & 2 != 0 { actions[sig as usize] = DEFAULT; }
     }
     drop(actions);
+    if sig == 20 && handler == 0 {
+        let _ = super::paths::kill(super::paths::getpid(), 19);
+        update(2, saved);
+        return;
+    }
     if handler == 0 {
         yarixos_rt::process::exit(-(sig as i64));
     }
     // SAFETY: signal() takes a C function pointer or the two sentinels handled above.
     let call: extern "C" fn(i32) = unsafe { core::mem::transmute(handler) };
     call(sig);
+    STATES.lock().entry(local()).or_default().restart = flags & 4 != 0;
     update(2, saved);
+}
+
+/// Retry only a zero-progress EINTR with a restartable handler on this thread.
+pub(super) fn restartable<T>(mut operation: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
+    loop {
+        if let Some(state) = STATES.lock().get_mut(&local()) { state.restart = false; }
+        let result = operation();
+        if !matches!(result, Err(4)) || !STATES.lock().get(&local()).is_some_and(|s| s.restart) {
+            return result;
+        }
+    }
 }
 
 fn update(how: i32, bits: u32) {

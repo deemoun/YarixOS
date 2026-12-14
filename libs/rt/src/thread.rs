@@ -84,6 +84,19 @@ impl Builder {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
+        self.spawn_with_exit(move |exit| {
+            // SAFETY: the new thread owns its completion token.
+            unsafe { exit.finish(f()) }
+        })
+    }
+
+    /// C workers may return from a deferred cancellation point. Transfer
+    /// their result packet and stack ownership to the worker exactly once.
+    pub fn spawn_with_exit<F, T>(self, f: F) -> Result<JoinHandle<T>>
+    where
+        F: FnOnce(ThreadExit<T>) -> core::convert::Infallible + Send + 'static,
+        T: Send + 'static,
+    {
         let size = self.stack_size;
         let vmo = sys::vmo_create(size)?;
         let stack = sys::vm_map(vmo, 0, size, vm::READ | vm::WRITE, 0);
@@ -127,9 +140,25 @@ struct Start<F, T> {
     size: usize,
 }
 
+pub struct ThreadExit<T> {
+    packet: Arc<Packet<T>>,
+    stack: usize,
+    size: usize,
+}
+
+impl<T> ThreadExit<T> {
+    /// # Safety
+    /// Only the thread that received this token may finish its own stack.
+    pub unsafe fn finish(self, value: T) -> ! {
+        *self.packet.result.lock() = Some(value);
+        drop(self.packet);
+        sys::thread_exit(0, self.stack, self.size)
+    }
+}
+
 extern "C" fn trampoline<F, T>(arg: *mut Start<F, T>) -> !
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(ThreadExit<T>) -> core::convert::Infallible + Send + 'static,
     T: Send + 'static,
 {
     // SAFETY: `arg` is the box leaked by `Builder::spawn` for this thread only.
@@ -144,11 +173,7 @@ where
     let mut errno = 0;
     #[cfg(all(feature = "c-sdk", target_os = "none"))]
     crate::start::install_errno(&mut errno);
-    let r = f();
-    *packet.result.lock() = Some(r);
-    drop(packet);
-    // The kernel unmaps our stack once we are off it.
-    sys::thread_exit(0, stack, size)
+    match f(ThreadExit { packet, stack, size }) {}
 }
 
 /// Spawns a thread running `f`.

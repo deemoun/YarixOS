@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,6 +7,7 @@
 
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
 int main(void) {
+    CHECK(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
     char buf[] = "ABCDEFG";
     CHECK(sprintf(buf + 1, "%s", "ok") == 2 && !strcmp(buf + 1, "ok"));
     CHECK(buf[0] == 'A' && buf[4] == 'E');

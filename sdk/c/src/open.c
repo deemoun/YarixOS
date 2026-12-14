@@ -177,3 +177,84 @@ pid_t forkpty(int *master, char *name, const struct termios *modes, const struct
     *master = m;
     return child;
 }
+
+#include <stdio.h>
+#include <sys/mman.h>
+#include <semaphore.h>
+
+extern int yarix_pts(int, int);
+int posix_openpt(int flags) { return open("/dev/ptmx", flags); }
+int grantpt(int fd) { return yarix_pts(fd, 0) < 0 ? -1 : 0; }
+int unlockpt(int fd) { return yarix_pts(fd, 1) < 0 ? -1 : 0; }
+int ptsname_r(int fd, char *buf, size_t len) {
+    int n = yarix_pts(fd, 0);
+    if (n < 0) return errno;
+    if (!buf) return EINVAL;
+    return snprintf(buf, len, "/dev/pts/%d", n) >= (int)len ? ERANGE : 0;
+}
+char *ptsname(int fd) {
+    static char buf[32];
+    int rc = ptsname_r(fd, buf, sizeof buf);
+    if (rc) { errno = rc; return NULL; }
+    return buf;
+}
+
+// File-backed IPC uses a separate name space per account and object type.
+static int ipc_path(char *path, const char *kind, const char *name) {
+    if (!name || name[0] != '/' || !name[1] || strchr(name + 1, '/')) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (strlen(name) > 128) { errno = ENAMETOOLONG; return -1; }
+    snprintf(path, 192, "/data/.%s-%u-%s", kind, (unsigned)getuid(), name + 1);
+    return 0;
+}
+int shm_open(const char *name, int flags, mode_t mode) {
+    char path[192];
+    if (ipc_path(path, "shm", name)) return -1;
+    if (flags & ~(O_CREAT|O_EXCL|O_TRUNC|O_RDWR|O_CLOEXEC)) { errno=EINVAL; return -1; }
+    return open(path, flags | O_CLOEXEC, mode);
+}
+int shm_unlink(const char *name) {
+    char path[192];
+    return ipc_path(path, "shm", name) ? -1 : unlink(path);
+}
+int sem_unlink(const char *name) {
+    char path[192];
+    return ipc_path(path, "sem", name) ? -1 : unlink(path);
+}
+sem_t *sem_open(const char *name, int flags, ...) {
+    char path[192];
+    if (ipc_path(path, "sem", name)) return SEM_FAILED;
+    if (flags & ~(O_CREAT|O_EXCL)) { errno=EINVAL; return SEM_FAILED; }
+    int fd = -1;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode_t mode = va_arg(ap, mode_t);
+        unsigned value = va_arg(ap, unsigned);
+        va_end(ap);
+        if (value > SEM_VALUE_MAX) { errno=EINVAL; return SEM_FAILED; }
+        fd = open(path, O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC, mode);
+        if (fd < 0 && ((flags & O_EXCL) || errno != EEXIST)) return SEM_FAILED;
+        if (fd >= 0 && write(fd, &value, sizeof value) != sizeof value) {
+            int e = errno;
+            close(fd);
+            unlink(path);
+            errno = e;
+            return SEM_FAILED;
+        }
+    }
+    if (fd < 0) fd = open(path, O_RDWR|O_CLOEXEC);
+    if (fd < 0) return SEM_FAILED;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size != sizeof(sem_t)) {
+        close(fd);
+        errno=EAGAIN;
+        return SEM_FAILED;
+    }
+    void *p = mmap(NULL, sizeof(sem_t), PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    return p == MAP_FAILED ? SEM_FAILED : p;
+}
+int sem_close(sem_t *s) { return munmap(s, sizeof *s); }

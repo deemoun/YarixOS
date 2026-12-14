@@ -30,12 +30,17 @@ debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
 ### Native POSIX subset
 
 - Include `pthread.h` for create, join, detach, identity, thread-specific
-  keys, stack size, normal mutexes, once initialization and condition
-  variables. Timed condition waits use absolute CLOCK_REALTIME. Contended
-  waits sleep on kernel futexes. Recursive and process-shared locks,
-  cancellation and asynchronous external handlers are unsupported.
-- `semaphore.h` provides unnamed, process-local semaphores with blocking,
-  timed and nonblocking waits. `sem_init` rejects process sharing.
+  keys, stack size, normal, recursive and error-checking mutexes, once
+  initialization and condition variables. Timed locks and condition waits
+  use absolute CLOCK_REALTIME. Rebuild consumers for the new mutex layout.
+  Worker cancellation is deferred to explicit checkpoints and semaphore wait
+  loops. See [Phase 14](phase14-posix.md) for cancellation limits.
+- Place process-shared mutexes, conditions and unnamed semaphores in a
+  MAP_SHARED mapping. Use shm_open/shm_unlink for named storage, and
+  sem_open/sem_close/sem_unlink for named semaphores.
+- posix_openpt opens /dev/ptmx. Use grantpt, unlockpt and ptsname_r
+  before opening /dev/pts/N in the same descriptor table. /dev/tty
+  resolves an attached controlling PTY.
 - `openpty` in `pty.h` allocates a raw, anonymous, bidirectional pair.
   Pass NULL for the name. The pair shares window size and terminal flags.
   Use forkpty or login_tty to start a controlling session. The native SDK
@@ -50,7 +55,7 @@ debug info when YARIX_ARCH is set. Set YARIX_DEBUG=1 to keep it.
   `execvp` and `_exit`. Use `posix_spawn` for direct launches from threaded
   applications. `wait` and `waitpid` collect direct children once.
 - `time.h` exposes clocks, time and nanosleep. `signal.h` exposes
-  kill, killpg and raise for signal 0, HUP, INT, KILL, USR1, USR2, TERM, STOP and CONT.
+  kill, killpg and raise for signal 0, HUP, INT, KILL, USR1, USR2, PIPE, TERM, CHLD, STOP, TSTP, WINCH and CONT.
   Use kill(0, sig) for the current group. kill(-1, sig) is unsupported.
   Use WIFSIGNALED and WTERMSIG with waitpid. Native identity follows
   the guest user, with primary GID equal to UID.

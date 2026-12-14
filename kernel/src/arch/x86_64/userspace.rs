@@ -50,6 +50,7 @@ pub(super) struct ProcessState {
     stopped: Cell<bool>,
     pending: Cell<u32>,
     before_exec: bool,
+    notify_child: bool,
     signal_entry: u64,
     interrupted: Option<alloc::boxed::Box<(Frame, FpState)>>,
     pub(super) nice: u64,
@@ -73,7 +74,7 @@ impl ProcessState {
             sandbox: Default::default(),
             linux: false, lx: Default::default(),
             event: Default::default(), stopped: Cell::new(false), pending: Cell::new(0),
-            before_exec: false, signal_entry: 0, interrupted: None,
+            before_exec: false, notify_child: false, signal_entry: 0, interrupted: None,
             parent:0,sid:1,pgid:Rc::new(Cell::new(1)),nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
             display_client: false,
@@ -217,7 +218,7 @@ pub(super) fn deliver(task: &Thread, f: &mut Frame, fp: &FpState) {
 }
 
 fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
         return Err(err::INVALID);
     }
     let id = pid.checked_add(5).ok_or(err::INVALID)?;
@@ -240,7 +241,8 @@ fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64
         if id <= 6 || state.auth != 0 || state.display_client {
             return Err(err::ACCESS);
         }
-        if sig == 19 {
+        if matches!(sig, 17 | 28) && state.signal_entry == 0 { return Ok(()); }
+        if sig == 19 || (sig == 20 && state.signal_entry == 0) {
             if !state.stopped.replace(true) {
                 state.event.set(signals::STOPPED);
                 let tasks: Vec<_> = s.queue.iter().filter(|v| v.pid == id).cloned().collect();
@@ -279,6 +281,15 @@ fn stop_group(s: &mut Scheduler, t: &Thread, code: i64) {
     let _=crate::audio::finish(t.id); crate::hda::cancel(t.id);
     state.lx.detach();
     state.exit.set(Some(code));
+    if let Some(parent) = s.queue.iter().chain(s.parked.iter())
+        .find(|p| p.pid == p.id && p.pid == state.parent as usize + 5 && p.pid != s.current.pid)
+    {
+        // SAFETY: the parent is off CPU during this scheduler operation.
+        let process = unsafe { &*parent.process.get() };
+        if process.notify_child && process.signal_entry != 0 {
+            process.pending.set(process.pending.get() | (1 << 17));
+        }
+    }
     for worker in state.workers.iter().filter_map(|w| w.upgrade()) {
         let _=crate::audio::finish(worker.id); crate::hda::cancel(worker.id);
         worker.terminated.set(true);
@@ -830,7 +841,8 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if a % 4 != 0 {
                 return Err(err::INVALID);
             }
-            if current.futex.get() == Some(a) {
+            let key = root.futex_key(a);
+            if current.futex.get().is_some_and(|v| v != usize::MAX) {
                 current.futex.set(None);
                 return Err(err::TIMED_OUT);
             }
@@ -844,13 +856,15 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             if c as u64 <= s.ticks * 10_000_000 {
                 return Err(err::TIMED_OUT);
             }
-            current.futex.set(Some(a));
+            current.futex.set(Some(key));
             current.waiting.borrow_mut().clear();
             current.deadline.set(c as _);
             s.parked.push(current.clone());
             return Ok(None);
         }
         sys::FUTEX_WAKE => {
+            if a >= 1 << 47 { return Err(err::INVALID); }
+            let key = root.futex_key(a);
             if a % 4 != 0 {
                 return Err(err::INVALID);
             }
@@ -859,7 +873,8 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 if n == b {
                     break;
                 }
-                if s.parked[i].pid == current.pid && s.parked[i].futex.get() == Some(a) {
+                if (s.parked[i].pid == current.pid || key >> 63 != 0)
+                    && s.parked[i].futex.get() == Some(key) {
                     let t = s.parked.swap_remove(i);
                     t.futex.set(Some(usize::MAX));
                     s.enqueue_woken(t);
@@ -1035,6 +1050,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 UID => p.uid as i64,
                 PID => (current.pid - 5) as i64,
                 SIGNAL_ENTRY if b < (1 << 47) => {
+                    p.notify_child = c & (1 << 17) != 0;
                     p.signal_entry = b as u64;
                     0
                 }
@@ -1087,6 +1103,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     cs.uid = p.uid;
                     cs.dso_slots = p.dso_slots;
                     cs.before_exec = true;
+                    cs.notify_child = p.notify_child;
                     cs.signal_entry = p.signal_entry;
                     cs.handles = p.handles.clone();
                     cs.mappings = p.mappings.clone();
@@ -1115,7 +1132,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     ch.tty.as_ref().ok_or(err::WRONG_TYPE)?.control(a as u64, c as u64,
                         (current.pid - 5) as u64, p.sid, p.pgid.get(), group_exists)? as i64
                 }
-                PPID => p.parent as i64,
+                PPID => if p.parent == 0 || peers().any(|(id, _)| id as u64 == p.parent) {
+                    p.parent as i64
+                } else { 1 },
                 CHILD_PGID => match p.get(b)? {
                     Object::Child(_, _, _, group, _) => group.get() as i64,
                     _ => return Err(err::INVALID),

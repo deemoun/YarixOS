@@ -5,12 +5,88 @@ use yarixos_abi::identity as id;
 
 pub(super) struct Pty {
     pub master: bool,
+    mux: Option<Box<Multiplexer>>,
+    // Keep the canonical slave reachable while a restricted alias is open.
+    origin: Option<Fd>,
     input: Mutex<(Vec<u8>, bool)>,
 }
 impl Pty {
     pub fn new(master: bool) -> Box<Self> {
-        Box::new(Self { master, input: Mutex::new((Vec::new(), false)) })
+        Box::new(Self { master, mux: None, origin: None, input: Mutex::new((Vec::new(), false)) })
     }
+}
+
+// A master capability owns its unopened slave. The first successful
+// open transfers that reference, so closing the slave still produces EOF.
+struct Multiplexer {
+    number: u32,
+    unlocked: core::sync::atomic::AtomicBool,
+    slave: Mutex<Option<Fd>>,
+    weak: alloc::sync::Weak<Description>,
+}
+static NEXT_PTY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+fn endpoint(ch: yarixos_rt::channel::Channel, master: bool) -> Result<Slot> {
+    let mut file = description(ch.into_handle(), true, true)?;
+    Arc::get_mut(&mut file).ok_or(5)?.pty = Some(Pty::new(master));
+    Ok(Slot::new(file))
+}
+
+pub(super) fn device(path: &str, flags: i32, slots: &[Option<Slot>]) -> Result<Slot> {
+    use core::sync::atomic::Ordering;
+    if flags & !(3 | 256 | 2048 | 0x80000) != 0 || flags & 3 == 3 { return Err(22); }
+    let file = if path == "/dev/ptmx" {
+        if flags & 3 != 2 { return Err(22); }
+        let (a, b) = yarixos_rt::channel::Channel::terminal_pair().map_err(errno)?;
+        let mut master = endpoint(a, true)?.file;
+        let slave = endpoint(b, false)?.file;
+        let pair = Box::new(Multiplexer {
+            number: NEXT_PTY.fetch_add(1, Ordering::Relaxed),
+            unlocked: false.into(),
+            weak: Arc::downgrade(&slave),
+            slave: Mutex::new(Some(slave)),
+        });
+        Arc::get_mut(&mut master).ok_or(5)?.pty.as_mut().ok_or(5)?.mux = Some(pair);
+        control(&master, id::TTY_RESIZE, 24 | (80 << 16))?;
+        master.status.store(2 | (flags & 2048), Ordering::Relaxed);
+        master
+    } else {
+        let source = if path == "/dev/tty" {
+            let sid = yarixos_rt::fs::raw::identity(id::GETSID, 0, 0).map_err(errno)?;
+            slots.iter().flatten().map(|s| &s.file).find(|d| {
+                d.pty.as_ref().is_some_and(|p| !p.master) && control(d, id::TTY_SESSION, 0) == Ok(sid)
+            }).cloned().ok_or(6)?
+        } else {
+            let number = path.strip_prefix("/dev/pts/").ok_or(2)?.parse::<u32>().map_err(|_| 2)?;
+            let mux = slots.iter().flatten().filter_map(|s| s.file.pty.as_ref()?.mux.as_ref())
+                .find(|m| m.number == number).ok_or(2)?;
+            if !mux.unlocked.load(Ordering::Acquire) { return Err(13); }
+            mux.slave.lock().take().or_else(|| mux.weak.upgrade()).ok_or(2)?
+        };
+        let source = source.pty.as_ref().and_then(|p| p.origin.clone()).unwrap_or(source);
+        if flags & 3 == 2 && flags & 2048 == 0 && source.status.load(Ordering::Relaxed) & 2048 == 0 {
+            source
+        } else {
+            let handle = source.stream.lock().handle().duplicate(yarixos_abi::rights::SAME).map_err(errno)?;
+            let mut fd = description(handle, flags & 3 != 1, flags & 3 != 0)?;
+            let mut slave = Pty::new(false);
+            slave.origin = Some(source);
+            Arc::get_mut(&mut fd).ok_or(5)?.pty = Some(slave);
+            fd.status.store(flags & (3 | 2048), Ordering::Relaxed);
+            fd
+        }
+    };
+    Ok(Slot { file, cloexec: flags & 0x80000 != 0 })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_pts(fd: i32, unlock: i32) -> i32 {
+    finish((|| {
+        let file = get(fd)?;
+        let mux = file.pty.as_ref().and_then(|p| p.mux.as_ref()).ok_or(25)?;
+        if unlock != 0 { mux.unlocked.store(true, core::sync::atomic::Ordering::Release); }
+        Ok(mux.number as i64)
+    })()) as i32
 }
 
 fn control(d: &Fd, op: u64, value: u64) -> Result<u64> {
@@ -41,7 +117,16 @@ extern "C" fn yarix_claim_tty(fd: i32) -> i32 { tty_op(fd, id::TTY_CLAIM, 0) }
 #[unsafe(no_mangle)]
 extern "C" fn yarix_setsize(fd: i32, size: Option<&Size>) -> i32 {
     let Some(size) = size else { return finish(Err(14)) as i32; };
-    tty_op(fd, id::TTY_RESIZE, size.encode() as u64)
+    let previous = get(fd).and_then(|d| control(&d, id::TTY_SIZE, 0)).ok();
+    let bits = size.encode() as u64;
+    let rc = tty_op(fd, id::TTY_RESIZE, bits);
+    if rc == 0 && previous != Some(bits) {
+        if let Ok(group) = get(fd).and_then(|d| control(&d, id::TTY_GROUP, 0))
+            && group != 0 {
+            let _ = super::paths::killpg(group as i32, 28);
+        }
+    }
+    rc
 }
 
 pub(super) fn master_write(d: &Fd, input: &[u8]) -> Result<Option<usize>> {
@@ -53,7 +138,7 @@ pub(super) fn master_write(d: &Fd, input: &[u8]) -> Result<Option<usize>> {
     for (i, &key) in input.iter().enumerate() {
         if !matches!(key, 3 | 26) { continue; }
         if start < i { d.stream.lock().write(&input[start..i]).map_err(errno)?; }
-        if super::paths::killpg(group, if key == 3 { 2 } else { 19 }) != 0 { return Err(3); }
+        if super::paths::killpg(group, if key == 3 { 2 } else { 20 }) != 0 { return Err(3); }
         start = i + 1;
     }
     if start < input.len() { d.stream.lock().write(&input[start..]).map_err(errno)?; }
@@ -467,11 +552,6 @@ extern "C" fn openpty(
         }
         let size = size.copied().unwrap_or(Size { rows: 24, cols: 80, x: 0, y: 0 });
         let (a, b) = yarixos_rt::channel::Channel::terminal_pair().map_err(errno)?;
-        let endpoint = |ch: yarixos_rt::channel::Channel, master| -> Result<Slot> {
-            let mut fd = description(ch.into_handle(), true, true)?;
-            Arc::get_mut(&mut fd).ok_or(5)?.pty = Some(Pty::new(master));
-            Ok(Slot::new(fd))
-        };
         let pair = (endpoint(a, true)?, endpoint(b, false)?);
         control(&pair.0.file, id::TTY_RESIZE, size.encode() as u64)?;
         control(&pair.0.file, id::TTY_SET_MODES, modes.unwrap_or(&RAW).local as u64)?;

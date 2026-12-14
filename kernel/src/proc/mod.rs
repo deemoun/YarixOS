@@ -125,6 +125,7 @@ pub struct Process {
     pgid: AtomicU64,
     pub(crate) sid: AtomicU64,
     pub(crate) before_exec: AtomicBool,
+    pub(crate) notify_child: AtomicBool,
     pub(crate) signal_entry: AtomicU64,
     pending: AtomicU64,
     stopped: AtomicBool,
@@ -183,6 +184,7 @@ impl Process {
             pgid: AtomicU64::new(group),
             sid: AtomicU64::new(find(parent).map_or(pid, |p| p.sid.load(Ordering::Acquire))),
             before_exec: AtomicBool::new(false),
+            notify_child: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             pending: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
@@ -271,6 +273,15 @@ impl Process {
     }
 
     pub fn parent_pid(&self) -> u64 { self.parent }
+
+    /// Report init for an orphan. Keep the original parent for authorization.
+    pub fn visible_parent(&self) -> u64 {
+        if self.parent == 0 || find(self.parent).is_some_and(|p| !p.is_terminated()) {
+            self.parent
+        } else {
+            1
+        }
+    }
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
@@ -369,6 +380,7 @@ impl Process {
         let child = Self::new(self.name().as_bytes(), self.pid())?;
         *child.handles.lock() = self.handles.lock().clone();
         child.before_exec.store(true, Ordering::Release);
+        child.notify_child.store(self.notify_child.load(Ordering::Acquire), Ordering::Release);
         child.signal_entry.store(self.signal_entry.load(Ordering::Acquire), Ordering::Release);
         child.mask.store(self.mask.load(Ordering::Relaxed), Ordering::Relaxed);
         self.vm.fork_native(&child.vm)?;
@@ -522,6 +534,15 @@ impl Process {
             self.exit.lock().code.unwrap_or(0)
         );
         self.signals.update(0, signals::TERMINATED);
+        if let Some(parent) = find(self.parent)
+            && parent.notify_child.load(Ordering::Acquire)
+            && parent.signal_entry.load(Ordering::Acquire) != 0
+        {
+            parent.pending.fetch_or(1 << 17, Ordering::Release);
+            for thread in parent.threads() {
+                if let Some(task) = thread.thread.lock().upgrade() { sched::kick(&task); }
+            }
+        }
         if let Some(linux) = &self.linux { linux.exec_or_exit.update(0, 1); }
     }
 
@@ -1067,7 +1088,7 @@ pub fn caller_mask() -> u32 {
 
 /// Native default signal actions. A zero signal only probes access.
 pub fn signal(pid: u64, sig: u64) -> KResult<()> {
-    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 15 | 18 | 19) {
+    if !matches!(sig, 0 | 1 | 2 | 9 | 10 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 28) {
         return Err(Error::INVALID);
     }
     let target = find(pid).filter(|t| !t.is_terminated()).ok_or(Error::NOT_FOUND)?;
@@ -1079,7 +1100,10 @@ pub fn signal(pid: u64, sig: u64) -> KResult<()> {
         if target.parent_pid() == 0 || target.auth.load(Ordering::Acquire) != 0 {
             return Err(Error::ACCESS);
         }
-        if sig == 19 {
+        if matches!(sig, 17 | 28) && target.signal_entry.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        if sig == 19 || (sig == 20 && target.signal_entry.load(Ordering::Acquire) == 0) {
             if !target.stopped.swap(true, Ordering::AcqRel) {
                 target.resume.update(1, 0);
                 target.signals.update(signals::CONTINUED, signals::STOPPED);

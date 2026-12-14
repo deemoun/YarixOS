@@ -731,6 +731,15 @@ impl Shell {
             } else {
                 None
             };
+            // A nested job-control shell owns its foreground process group.
+            if !stopped && self.term.suspend
+                && let [Some(child)] = kids
+                && let Some(ctl) = child.control()
+                && ctl.catches_suspend() && ctl.suspend().is_ok()
+            {
+                self.term.suspend = false;
+                continue;
+            }
             if self.mode == Mode::Interactive && (stopped || self.term.suspend) {
                 self.term.suspend = false;
                 let procs: Vec<_> = kids.iter_mut().filter_map(Option::take).collect();

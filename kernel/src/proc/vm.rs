@@ -448,6 +448,18 @@ impl Vm {
         m
     }
 
+    /// Shared aliases use the same word even at different virtual addresses.
+    pub(crate) fn futex_key(&self, pid: u64, addr: usize) -> (u64, usize) {
+        use crate::object::KernelObject;
+        let regions = self.inner.lock();
+        if let Some((start, r)) = regions.find(addr)
+            && r.max_prot & prot::SHARED != 0 && r.prot & prot::READ != 0
+        {
+            return (r.vmo.koid() | (1 << 63), r.offset + (addr - start));
+        }
+        (pid, addr)
+    }
+
     pub fn region_count(&self) -> usize {
         self.inner.lock().regions.len()
     }

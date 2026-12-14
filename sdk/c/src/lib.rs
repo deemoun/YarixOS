@@ -230,7 +230,9 @@ extern "C" fn yarix_open_mode(path: *const c_char, flags: i32, mode: u32) -> i32
         let path = unsafe { paths::path(path)? };
         let mut table = TABLE.lock();
         let slot = vacant(&*table)?;
-        table[slot] = Some(open_mode(path, flags, mode)?);
+        table[slot] = Some(if matches!(path, "/dev/tty" | "/dev/ptmx") || path.starts_with("/dev/pts/") {
+            terminal::device(path, flags, &table[..])?
+        } else { open_mode(path, flags & !256, mode)? });
         Ok(slot as i64)
     })()) as i32
 }
@@ -288,7 +290,11 @@ extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize {
         let mut scratch = [0u8; 4096];
         let max = count.min(scratch.len());
         mapping::sync_file(&d)?;
-        let n = terminal::read(&d, &mut scratch[..max])?;
+        let n = if d.kind == obj::CHANNEL && d.pty.is_none() {
+            signals::restartable(|| terminal::read(&d, &mut scratch[..max]))?
+        } else {
+            terminal::read(&d, &mut scratch[..max])?
+        };
         // SAFETY: the C caller supplies count writable bytes independent of scratch.
         unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), buf, n) };
         Ok(n as i64)
@@ -296,7 +302,7 @@ extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize {
 }
 #[unsafe(no_mangle)]
 extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
-    finish((|| {
+    let result = (|| {
         let d = get(fd)?;
         if !d.writable {
             return Err(9);
@@ -319,7 +325,7 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
             if d.status.load(core::sync::atomic::Ordering::Relaxed) & 2048 != 0 {
                 sys::channel_write(d.raw, &input[..n], &[]).map_err(errno)?;
             } else {
-                stream.write(&input[..n]).map_err(errno)?;
+                signals::restartable(|| stream.write(&input[..n]).map_err(errno))?;
             }
             Ok(n as i64)
         } else {
@@ -328,7 +334,10 @@ extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize {
             mapping::sync_file(&d)?;
             Ok(n as i64)
         }
-    })()) as isize
+    })();
+    // A handler can itself write, so release the stream lock first.
+    if result == Err(32) { signals::deliver(13); }
+    finish(result) as isize
 }
 #[unsafe(no_mangle)]
 extern "C" fn lseek(fd: i32, off: i64, whence: i32) -> i64 {

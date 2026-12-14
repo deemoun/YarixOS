@@ -9,6 +9,26 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     string::String,
 };
+#[derive(Clone)]
+struct ChildState {
+    exit: Rc<Cell<Option<i64>>>,
+    event: Rc<Cell<u32>>,
+}
+impl ChildState {
+    fn status(&self, options: usize) -> Option<i32> {
+        if let Some(code) = self.exit.get() {
+            return Some(match code {
+                -15 | -13 | -9 | -2 | -1 => -code as i32,
+                _ => ((code & 255) << 8) as i32,
+            });
+        }
+        match self.event.get() {
+            signals::STOPPED if options & 2 != 0 => Some(0x137f),
+            signals::CONTINUED if options & 8 != 0 => Some(0xffff),
+            _ => None,
+        }
+    }
+}
 type ResultL<T> = Result<T, i64>;
 const MAP_BASE: usize = 0x30_0000_0000;
 #[derive(Clone)]
@@ -22,10 +42,10 @@ pub(in super::super) struct State {
     maps: BTreeSet<usize>,
     relro: BTreeSet<usize>,
     cloexec: BTreeSet<usize>,
-    children: BTreeMap<usize, Rc<Cell<Option<i64>>>>,
+    children: BTreeMap<usize, ChildState>,
     pub(in super::super) vfork_wait: Option<Rc<Cell<bool>>>,
     release: Option<Rc<Cell<bool>>>,
-    waiting: Option<i64>,
+    waiting: Option<(i64, usize)>,
     pub(super) foreground: Rc<Cell<u64>>,
     term: [u8; 36],
     pub(super) umask: u16,
@@ -62,10 +82,10 @@ impl State {
     }
     pub(super) fn wait_ready(&self) -> bool {
         self.vfork_wait.as_ref().is_some_and(|v| v.get())
-            || self.waiting.is_some_and(|pid| {
+            || self.waiting.is_some_and(|(pid, options)| {
                 self.children
                     .iter()
-                    .any(|(id, s)| (pid == -1 || *id as i64 == pid) && s.get().is_some())
+                    .any(|(id, s)| (pid == -1 || *id as i64 == pid) && s.status(options).is_some())
             })
     }
 }
@@ -567,7 +587,7 @@ pub(in super::super) fn call(
                 cp.uid = p.uid;
                 cp.lx.umask = p.lx.umask;
                 cp.main = Some(Arc::downgrade(&child));
-                p.lx.children.insert(id, cp.exit.clone());
+                p.lx.children.insert(id, ChildState { exit: cp.exit.clone(), event: cp.event.clone() });
             }
             s.next_pid += 1;
             s.enqueue_new(child);
@@ -1605,7 +1625,10 @@ pub(in super::super) fn call(
             id as i64
         }
         102 | 104 | 107 | 108 => p.uid as i64,
-        110 => if p.parent == 0 { 1 } else { p.parent as i64 + 5 },
+        110 => if p.parent != 0 && s.queue.iter().chain(s.parked.iter())
+            .any(|peer| peer.pid as u64 == p.parent + 5) {
+            p.parent as i64 + 5
+        } else { 1 },
         56 | 57 | 58 => {
             if f.rax == 56 && (!matches!(a & !(0x1200000 | 255), 0 | 0x4100) || a & 255 != 17) {
                 return Err(-38);
@@ -1654,7 +1677,7 @@ pub(in super::super) fn call(
                 *child.fp.get() = *fp;
                 child.fsbase.set(t.fsbase.get());
                 child.signal_mask.set(t.signal_mask.get());
-                p.lx.children.insert(id, cs.exit.clone());
+                p.lx.children.insert(id, ChildState { exit: cs.exit.clone(), event: cs.event.clone() });
             }
             s.next_pid += 1;
             s.enqueue_new(child);
@@ -1663,8 +1686,29 @@ pub(in super::super) fn call(
         62 => {
             // Linux getpid/clone expose scheduler IDs. The native signal API
             // expects the public process number, five below the scheduler ID.
-            let pid = a.checked_sub(5).ok_or(-3)?;
-            signal(s, p.uid, pid, b).map_err(|e| match e {
+            let target = a as i32;
+            let sent = if target > 0 {
+                signal(s, p.uid, a.checked_sub(5).ok_or(-3)?, b)
+            } else if target == -1 {
+                return Err(-38);
+            } else {
+                let group = if target == 0 { p.pgid.get() } else {
+                    target.unsigned_abs().checked_sub(5).ok_or(-3)? as u64
+                };
+                let ids: BTreeSet<_> = s.queue.iter().chain(s.parked.iter())
+                    .filter(|peer| peer.pid != t.pid && peer.pid >= 5)
+                    .filter(|peer| {
+                        // SAFETY: serialized scheduler, excluding the current address space.
+                        unsafe { (*peer.process.get()).pgid.get() == group }
+                    }).map(|peer| peer.pid - 5).collect();
+                let mut result = Err(err::NOT_FOUND);
+                for id in ids {
+                    let sent = signal(s, p.uid, id, b);
+                    if result.is_err() { result = sent; }
+                }
+                result
+            };
+            sent.map_err(|e| match e {
                 err::NOT_FOUND => -3,
                 err::ACCESS => -1,
                 _ => errno(e),
@@ -1701,6 +1745,7 @@ pub(in super::super) fn call(
                 }
                 cp.linux = true;
                 cp.exit = p.exit.clone();
+                cp.event = p.event.clone();
                 cp.main = Some(Arc::downgrade(&child));
                 cp.lx.image_name = Rc::from(name.rsplit('/').next().unwrap_or(&name));
                 cp.lx.tty_io = p.lx.tty_io.clone();
@@ -1726,21 +1771,18 @@ pub(in super::super) fn call(
         }
         61 => {
             if c & !(1 | 2 | 8 | 0x40000000 | 0x80000000 | 0x20000000) != 0 { return Err(-22); }
-            let pid = a as i64;
-            let child =
-                p.lx.children
-                    .iter()
-                    .find(|(id, c)| (pid == -1 || **id as i64 == pid) && c.get().is_some())
-                    .map(|(id, c)| (*id, c.get().unwrap()));
-            if let Some((id, status)) = child {
-                if b != 0 {
-                    let encoded = match status {
-                        -15 | -9 | -2 | -1 => -status as i32,
-                        _ => ((status & 255) << 8) as i32,
-                    };
-                    put(r, b, &encoded).map_err(errno)?
+            let pid = a as i32 as i64;
+            let child = p.lx.children.iter().find_map(|(&id, child)| {
+                if pid != -1 && id as i64 != pid { return None; }
+                child.status(c).map(|status| (id, status, child))
+            });
+            if let Some((id, status, child)) = child {
+                if b != 0 { put(r, b, &status).map_err(errno)?; }
+                if child.exit.get().is_some() {
+                    p.lx.children.remove(&id);
+                } else {
+                    child.event.set(0);
                 }
-                p.lx.children.remove(&id);
                 p.lx.waiting = None;
                 id as i64
             } else {
@@ -1755,7 +1797,7 @@ pub(in super::super) fn call(
                 if c & 1 != 0 {
                     return Ok(Some(0));
                 }
-                p.lx.waiting = Some(pid);
+                p.lx.waiting = Some((pid, c));
                 t.waiting.borrow_mut().clear();
                 t.deadline.set(u64::MAX);
                 s.parked.push(t);

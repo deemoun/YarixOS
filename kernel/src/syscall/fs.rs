@@ -35,6 +35,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                 UID => Ok(caller as u64),
                 PID => Ok(p.pid()),
                 SIGNAL_ENTRY if a[1] < limits::USER_END as u64 => {
+                    p.notify_child.store(a[2] & (1 << 17) != 0, core::sync::atomic::Ordering::Release);
                     p.signal_entry.store(a[1], core::sync::atomic::Ordering::Release);
                     Ok(0)
                 }
@@ -58,7 +59,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                         |g| proc::all_processes().iter().any(|q| q.group() == g &&
                             q.sid.load(Relaxed) == sid && !q.is_terminated())).map_err(Error)
                 }
-                PPID => Ok(p.parent_pid()),
+                PPID => Ok(p.visible_parent()),
                 GETPGID | SETPGID => {
                     let target = if a[1] == 0 { p.clone() } else {
                         proc::find(a[1]).ok_or(Error::NOT_FOUND)?

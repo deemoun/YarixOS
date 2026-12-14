@@ -547,6 +547,7 @@ fn interactive_bash(cmd: Command, mut tty: yarixos_rt::tty::Control) -> R<i32> {
     let child = cmd.handle(endpoint).spawn().map_err(|_| "cannot start bash")?;
     let handle = child.as_handle().raw() as u64;
     let _ = tty.send(Notice::CatchInterrupt(true));
+    let _ = tty.catch_suspend();
     loop {
         let mut items = [wait_item(&child, signals::TERMINATED), wait_item(&tty, Control::SIGNALS)];
         wait_many(&mut items, None).map_err(|_| "terminal wait failed")?;
@@ -554,9 +555,11 @@ fn interactive_bash(cmd: Command, mut tty: yarixos_rt::tty::Control) -> R<i32> {
             return child.wait().map(|code| code as i32).map_err(|_| "bash wait failed");
         }
         loop {
-            match tty.try_recv() {
-                Ok(Some(Notice::WinSize(size))) => { let _ = resize.send(Notice::WinSize(size)); }
-                Ok(Some(Notice::Interrupt)) => {
+            let mut suspend = false;
+            let notice = tty.try_recv_job(&mut suspend);
+            match (notice, suspend) {
+                (Ok(Some(Notice::WinSize(size))), _) => { let _ = resize.send(Notice::WinSize(size)); }
+                (Ok(Some(Notice::Interrupt)), _) | (Ok(None), true) => {
                     if let Ok(group) = fs::raw::identity(identity::TTY_GROUP, handle, 0)
                         && group != 0
                         && let Ok(shell) = fs::raw::identity(identity::CHILD_PGID, handle, 0)
@@ -564,12 +567,12 @@ fn interactive_bash(cmd: Command, mut tty: yarixos_rt::tty::Control) -> R<i32> {
                         && let Ok(own) = fs::raw::identity(identity::GETPGID, 0, 0)
                         && group != own
                     {
-                        let _ = fs::raw::identity(identity::SIGNAL, (1 << 63) | group, 2);
+                        let _ = fs::raw::identity(identity::SIGNAL, (1 << 63) | group, if suspend { 19 } else { 2 });
                     }
                 }
-                Ok(Some(_)) => (),
-                Ok(None) => break,
-                Err(_) => {
+                (Ok(Some(_)), _) => (),
+                (Ok(None), false) => break,
+                (Err(_), _) => {
                     let _ = child.kill();
                     return Ok(129);
                 }

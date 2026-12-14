@@ -13,6 +13,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+int shm_open(const char *, int, mode_t);
+int shm_unlink(const char *);
 void *mmap(void *, size_t, int, int, int, off_t);
 #define MS_ASYNC 1
 #define MS_INVALIDATE 2

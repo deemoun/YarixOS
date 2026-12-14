@@ -110,6 +110,7 @@ impl Notice {
 pub struct Control {
     ch: Channel,
     buf: Vec<u8>,
+    catches_suspend: bool,
 }
 
 impl Control {
@@ -117,6 +118,7 @@ impl Control {
         Control {
             ch,
             buf: Vec::new(),
+            catches_suspend: false,
         }
     }
 
@@ -154,6 +156,15 @@ impl Control {
         self.ch.write(n.encode(&mut b), &mut Vec::new())
     }
 
+    /// Ask the outer shell to forward Ctrl-Z to our own job controller.
+    pub fn catch_suspend(&self) -> Result<()> {
+        self.ch.write(&[0x82], &mut Vec::new())
+    }
+
+    pub fn catches_suspend(&self) -> bool {
+        self.catches_suspend
+    }
+
     /// The next notice without blocking: `Ok(None)` when nothing (understood) is queued,
     /// `Err(PEER_CLOSED)` once the peer is gone and the queue is empty. Handles that arrive
     /// on the channel are dropped.
@@ -171,6 +182,10 @@ impl Control {
         loop {
             match self.ch.read(&mut self.buf, &mut hs) {
                 Ok(()) => {
+                    if self.buf.as_slice() == [0x82] {
+                        self.catches_suspend = true;
+                        continue;
+                    }
                     if self.buf.as_slice() == [3] { *suspend = true; return Ok(None); }
                     if let Some(n) = Notice::decode(&self.buf) {
                         return Ok(Some(n));

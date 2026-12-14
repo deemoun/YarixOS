@@ -118,6 +118,9 @@ impl Sink for SessionSink<'_> {
     fn discard(&mut self) {
         self.0.discard_pending_input();
     }
+    fn suspend(&mut self) {
+        if let Some(ctl) = self.0.control() { let _ = ctl.suspend(); }
+    }
     fn interrupt(&mut self) {
         self.0.interrupt();
     }

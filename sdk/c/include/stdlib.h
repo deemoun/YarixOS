@@ -6,6 +6,11 @@ extern "C" {
 _Noreturn void exit(int);
 #ifdef __YARIXOS__
 #define RAND_MAX 2147483647
+int posix_openpt(int);
+int grantpt(int);
+int unlockpt(int);
+char *ptsname(int);
+int ptsname_r(int, char *, size_t);
 int rand(void);
 void srand(unsigned);
 int mkstemp(char *);

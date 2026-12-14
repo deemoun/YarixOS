@@ -511,7 +511,7 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
                     let (id, _) = children.swap_remove(i);
                     if !status.is_null() {
                         let encoded = match code {
-                            -15 | -12 | -10 | -9 | -2 | -1 => -code as i32,
+                            -15 | -13 | -12 | -10 | -9 | -2 | -1 => -code as i32,
                             _ => ((code as i32) & 255) << 8,
                         };
                         // SAFETY: optional writable int supplied by caller.
@@ -546,7 +546,7 @@ extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32 {
                 .iter()
                 .map(|c| wait_item(c.as_handle(), mask))
                 .collect();
-            wait_many(&mut waits, None).map_err(errno)?;
+            super::signals::restartable(|| wait_many(&mut waits, None).map_err(errno))?;
         }
     })()) as i32
 }

@@ -466,6 +466,17 @@ impl Root {
 }
 
 impl Root {
+    pub(super) fn futex_key(&self, va: usize) -> usize {
+        if let Some(ptr) = self.private_leaf(va) {
+            // SAFETY: the boot CPU serializes page table operations.
+            let entry = unsafe { *ptr };
+            if entry & (USER | SHARED) == USER | SHARED {
+                return (1 << 63) | (entry as usize & 0x000f_ffff_ffff_f000) | (va & 4095);
+            }
+        }
+        va
+    }
+
     fn private_leaf(&self, va: usize) -> Option<*mut u64> {
         if va >= 1 << 47 { return None; }
         let mut table = self.0;

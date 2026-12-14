@@ -5,7 +5,11 @@
 #define SIGKILL 9
 #define SIGUSR1 10
 #define SIGUSR2 12
+#define SIGPIPE 13
 #define SIGTERM 15
+#define SIGCHLD 17
+#define SIGTSTP 20
+#define SIGWINCH 28
 #define SIGCONT 18
 #define SIGSTOP 19
 #ifdef __cplusplus
@@ -21,11 +25,11 @@ static inline int sigemptyset(sigset_t *set) {
     return 0;
 }
 static inline int sigfillset(sigset_t *set) {
-    *set = (1u << 1) | (1u << 2) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 18) | (1u << 19);
+    *set = (1u << 1) | (1u << 2) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 18) | (1u << 19) | (1u << 13) | (1u << 17) | (1u << 20) | (1u << 28);
     return 0;
 }
 static inline int sigismember(const sigset_t *set, int sig) {
-    if (sig != 1 && sig != 2 && sig != 9 && sig != 10 && sig != 12 && sig != 15 && sig != 18 && sig != 19) {
+    if (sig != 1 && sig != 2 && sig != 9 && sig != 10 && sig != 12 && sig != 15 && sig != 18 && sig != 19 && sig != 13 && sig != 17 && sig != 20 && sig != 28) {
         errno = EINVAL;
         return -1;
     }
@@ -64,6 +68,7 @@ typedef void (*yarix_handler_t)(int);
 yarix_handler_t signal(int, yarix_handler_t);
 #define SA_NODEFER 1
 #define SA_RESETHAND 2
+#define SA_RESTART 4
 struct sigaction { yarix_handler_t sa_handler; sigset_t sa_mask; int sa_flags; };
 int sigaction(int, const struct sigaction *, struct sigaction *);
 int sigpending(sigset_t *);

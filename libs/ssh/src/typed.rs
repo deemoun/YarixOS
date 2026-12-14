@@ -1,7 +1,7 @@
 //! Keys typed in a remote terminal (a `pty-req` channel), on their way to the program.
 //!
-//! vibeOS has no tty layer: a program in a terminal reads its input stream and a separate
-//! control channel that carries INTERRUPT (`yarixos_rt::tty`). Ctrl-C arrives from an SSH client
+//! A YarixOS terminal program reads its input stream and a separate
+//! control channel that carries interrupt and suspend notices (`yarixos_rt::tty`). Ctrl-C arrives from an SSH client
 //! as the byte 0x03 inside the data, and becomes an interrupt (the Ctrl-C rule of
 //! `yarixos_rt::session`: delivered to a program that catches it, otherwise the program is
 //! terminated).
@@ -33,6 +33,7 @@ pub trait Sink {
     fn discard(&mut self);
     /// Ctrl-C.
     fn interrupt(&mut self);
+    fn suspend(&mut self) { self.send(&[26]); }
 }
 
 /// Typed bytes not yet handed to the program (bounded by the channel window the glue
@@ -47,7 +48,7 @@ impl TypedInput {
     /// once (see the module docs), the rest waits for [`TypedInput::deliver`].
     pub fn push(&mut self, data: &[u8], sink: &mut impl Sink) {
         let mut rest = data;
-        while let Some(i) = rest.iter().position(|&b| b == 0x03) {
+        while let Some(i) = rest.iter().position(|&b| b == 0x03 || b == 26) {
             self.held.extend_from_slice(&rest[..i]);
             self.deliver(sink);
             // Whatever could not be delivered before the Ctrl-C is flushed by it.
@@ -55,7 +56,7 @@ impl TypedInput {
             if sink.blocked() {
                 sink.discard();
             }
-            sink.interrupt();
+            if rest[i] == 26 { sink.suspend(); } else { sink.interrupt(); }
             rest = &rest[i + 1..];
         }
         self.held.extend_from_slice(rest);
@@ -91,6 +92,7 @@ mod tests {
     enum Op {
         Bytes(Vec<u8>),
         Int,
+        Suspend,
     }
 
     /// A program whose input queue takes `room` more bytes, the rest kept as a backlog.
@@ -124,6 +126,10 @@ mod tests {
             assert!(self.backlog.is_empty(), "interrupt overtook a backlog");
             self.ops.push(Op::Int);
         }
+        fn suspend(&mut self) {
+            assert!(self.backlog.is_empty());
+            self.ops.push(Op::Suspend);
+        }
     }
 
     impl Prog {
@@ -141,6 +147,15 @@ mod tests {
             let b = core::mem::take(&mut self.backlog);
             self.send(&b);
         }
+    }
+
+    #[test]
+    fn ctrl_z_discards_blocked_input_and_suspends() {
+        let mut t = TypedInput::default();
+        let mut p = Prog::new(0);
+        t.push(b"blocked\x1a", &mut p);
+        assert_eq!(p.ops, [Op::Suspend]);
+        assert!(t.is_empty() && !p.blocked());
     }
 
     #[test]

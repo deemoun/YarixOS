@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
     CHECK(write(channel[1], "q", 1) == 1 && read(channel[0], &byte, 1) == 1 && byte == 'q');
     CHECK(!close(channel[0]) && !close(channel[1]));
     puts("PASS local socketpair");
-    CHECK(sem_init(&ready, 1, 0) == -1 && errno == ENOTSUP);
+    CHECK(!sem_init(&ready, 1, 0) && !sem_destroy(&ready));
     CHECK(!sem_init(&ready, 0, SEM_VALUE_MAX));
     CHECK(sem_post(&ready) == -1 && errno == EOVERFLOW);
     CHECK(!sem_destroy(&ready));

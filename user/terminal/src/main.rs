@@ -677,6 +677,26 @@ fn main() -> i32 {
     };
     let bold = load("/fonts/SourceCodePro-Bold.ttf");
     let args: Vec<&str> = process::args().skip(1).collect();
+    // Only a fixed shell name is configurable. Explicit launcher commands
+    // always take priority, including the rescue path terminal /bin/sh.
+    let pref = if args.is_empty() || args.first() == Some(&"--default-shell") {
+        let uid = yarixos_rt::fs::raw::identity(yarixos_rt::abi::identity::UID, 0, 0).unwrap_or(u64::MAX);
+        if uid == 0 { Some(String::from("/data/.terminal-shell-root")) } else {
+            let home = yarixos_rt::accounts::Catalog::load().home(uid as u32);
+            home.starts_with("/data").then(|| format!("{home}/.terminal-shell"))
+        }
+    } else { None };
+    if args.first() == Some(&"--default-shell") {
+        let (Some(path), [_, shell @ ("bash" | "sh")]) = (pref.as_ref(), args.as_slice()) else {
+            println!("usage: terminal --default-shell bash|sh");
+            return 2;
+        };
+        return if yarixos_rt::fs::write(path, shell.as_bytes()).is_ok() { 0 } else {
+            println!("terminal: cannot save shell preference");
+            1
+        };
+    }
+    let bash = pref.is_some_and(|path| yarixos_rt::fs::read_to_string(&path).is_ok_and(|v| v.trim() == "bash"));
     let hold = args.first() == Some(&"--hold");
     let args = &args[usize::from(hold)..];
     // Full-screen Linux programs such as Directory Navigator need at least 25 rows.
@@ -687,6 +707,7 @@ fn main() -> i32 {
     let min = term.pixel_size_for(20, 5);
     let (path, rest) = match args.split_first() {
         Some((p, r)) => (*p, r),
+        None if bash => ("/bin/bash", &["-i"][..]),
         None => ("/bin/sh", &[][..]),
     };
     // A bare name is a program in /bin.
@@ -701,7 +722,7 @@ fn main() -> i32 {
         .env_remove("TERM");
     // The secret store's capability goes to the program the launcher named, after its
     // streams (`Session::spawn_with`): moved, not copied. Only when a program was named.
-    let extra = if args.is_empty() {
+    let extra = if bash { None } else if args.is_empty() {
         use yarixos_rt::abi::{obj, rights};
         use yarixos_rt::start;
         (0..start::startup_handle_count())
@@ -716,7 +737,7 @@ fn main() -> i32 {
         yarixos_rt::secret::take_for_launch()
     };
     let mut grants: Vec<_> = extra.into_iter().collect();
-    if args.is_empty() {
+    if args.is_empty() && !bash {
         grants.extend(yarixos_rt::initctl::take_startup());
     }
     let sess = match Session::spawn_with(cmd, Some(win_size(&term, px)), grants) {

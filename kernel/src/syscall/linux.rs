@@ -1530,7 +1530,22 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             }
             Ok(t.tid())
         }
-        129 => proc::signal(a[0], a[1]).map(|_| 0),
+        129 => {
+            let pid = a[0] as i32;
+            if pid > 0 { proc::signal(pid as u64, a[1]).map(|_| 0) }
+            else if pid == -1 { Err(Error::UNSUPPORTED) }
+            else {
+                let group = if pid == 0 { p.group() } else { pid.unsigned_abs() as u64 };
+                let mut result = Err(Error::NOT_FOUND);
+                for peer in proc::all_processes() {
+                    if peer.pid() != p.pid() && peer.group() == group && !peer.is_terminated() {
+                        let sent = proc::signal(peer.pid(), a[1]);
+                        if result.is_err() { result = sent; }
+                    }
+                }
+                result.map(|_| 0)
+            }
+        }
         154 => {
             let target = if a[0] == 0 || a[0] == p.pid() { p.clone() } else {
                 let child = proc::find(a[0]).ok_or(Error::NOT_FOUND)?;
@@ -1545,7 +1560,7 @@ fn dispatch(n: u64, a: [u64; 6]) -> KResult<u64> {
             Ok(proc::find(a[0]).ok_or(Error::NOT_FOUND)?.group())
         },
         172 => Ok(p.pid()),
-        173 => Ok(p.parent_pid()),
+        173 => Ok(p.visible_parent()),
         158 => {
             if (a[0] as i32) < 0 {
                 return Err(Error::INVALID);

@@ -734,7 +734,10 @@ which also appends installed app command directories.
 
 Choose **Developer tools → Bash Terminal** or type `bash` in Terminal.
 Use `exit` to close a dedicated Bash window or return to the native shell.
-The default Terminal still starts YarixOS `sh`.
+Terminal initially starts YarixOS `sh`. From the native shell, run
+`terminal --default-shell bash` to use Bash for new windows. Run
+`terminal /bin/sh` to open the native shell once and use
+`terminal --default-shell sh` there to restore the original preference.
 
 ```sh
 bash --version
@@ -745,9 +748,10 @@ terminal /bin/bash -i
 GNU Bash 5.2.15 runs through LinuxRun on ARM64 and x86_64. It uses
 `/data/home/.bashrc` for interactive startup. Its PATH contains
 `/linux/workbench/libexec` and `/linux/bin`. Run native YarixOS commands
-from the default shell. To run a script directly with Bash, use
-`bash /data/example.sh`. LinuxRun signal delivery and job control remain
-partial. Use the native shell for Ctrl-Z, fg and bg.
+from the native shell. To run a script directly with Bash, use
+`bash /data/example.sh`. Try `sleep 30`, press Ctrl-Z, then run `jobs`,
+`bg` and `fg`. Press Ctrl-C to interrupt the resumed foreground job.
+See [Phase 14](docs/phase14-posix.md) for terminal, signal and IPC limits.
 
 ## Directory Navigator
 

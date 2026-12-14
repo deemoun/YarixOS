@@ -5,9 +5,21 @@
 #define SEM_VALUE_MAX INT_MAX
 typedef struct { uint32_t value; } sem_t;
 
+#define SEM_FAILED ((sem_t *)0)
+#ifdef __cplusplus
+extern "C" {
+#endif
+sem_t *sem_open(const char *, int, ...);
+int sem_unlink(const char *);
+int sem_close(sem_t *);
+#ifdef __cplusplus
+}
+#endif
 static inline int sem_init(sem_t *s, int shared, unsigned value) {
-    if (shared || value > SEM_VALUE_MAX) {
-        errno = shared ? ENOTSUP : EINVAL;
+    // Shared mappings supply process-independent futex keys.
+    (void)shared;
+    if (value > SEM_VALUE_MAX) {
+        errno = EINVAL;
         return -1;
     }
     __atomic_store_n(&s->value, value, __ATOMIC_RELAXED);
@@ -28,6 +40,7 @@ static inline int sem_post(sem_t *s) {
 }
 static inline int yarix_sem_take(sem_t *s, int block, const struct timespec *limit) {
     for (;;) {
+        if (block) pthread_testcancel();
         uint32_t v = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
         if (v) {
             if (__atomic_compare_exchange_n(&s->value, &v, v-1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))

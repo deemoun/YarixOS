@@ -801,10 +801,11 @@ fn futex_wait(addr: u64, expected: u64, dl: u64) -> SysResult {
         return Err(Error::INVALID);
     }
     check_range(addr, 4)?;
-    let pid = proc::current().pid();
+    let process = proc::current();
+    let (key, offset) = process.vm.futex_key(process.pid(), addr);
     futex::wait(
-        pid,
-        addr,
+        key,
+        offset,
         expected as u32,
         || load_user_u32(addr),
         deadline(dl),
@@ -819,8 +820,9 @@ fn futex_wake(addr: u64, count: u64) -> SysResult {
         return Err(Error::INVALID);
     }
     check_range(addr, 4)?;
-    let pid = proc::current().pid();
-    Ok(futex::wake(pid, addr, usize_arg(count)) as u64)
+    let process = proc::current();
+    let (key, offset) = process.vm.futex_key(process.pid(), addr);
+    Ok(futex::wake(key, offset, usize_arg(count)) as u64)
 }
 
 // ---- timers -----------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 //! Futexes: block on a user address while it holds an expected value; `yarixos-rt` builds its
-//! mutexes and condition variables on them. Futexes are private to a process (keyed by
-//! `(pid, address)`).
+//! mutexes and condition variables on them. Private words use (pid, address), shared words use
+//! (tagged VMO ID, byte offset).
 //!
 //! The value check and the enqueue happen under the hash bucket lock, and wakers take the same
 //! lock, so a wake between "value checked" and "thread blocked" is never lost.
