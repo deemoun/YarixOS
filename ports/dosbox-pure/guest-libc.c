@@ -78,7 +78,7 @@ int sscanf(const char *input, const char *format, ...) {
 }
 
 extern int yarix_dos_utc(long, int *);
-struct tm *localtime(const time_t *timep) {
+__attribute__((weak)) struct tm *localtime(const time_t *timep) {
     static struct tm result;
     int fields[8];
     if (!timep || yarix_dos_utc(*timep, fields)) return NULL;

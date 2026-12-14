@@ -114,7 +114,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
         sys::CHANNEL_READ => channel_read(hv(a[0])?, a[1], a[2], a[3], a[4], a[5]),
         sys::SERVICE_REGISTER => service_register(a[0], a[1], a[2]),
         sys::SERVICE_CONNECT => service_connect(a[0], a[1], a[2]),
-        sys::FUTEX_WAIT => futex_wait(a[0], a[1], a[2]),
+        sys::FUTEX_WAIT => futex_wait(a[0], a[1], a[2], a[3] == 1),
         sys::FUTEX_WAKE => futex_wake(a[0], a[1]),
         sys::TIMER_CREATE => timer_create(),
         sys::TIMER_SET => timer_set(hv(a[0])?, a[1]),
@@ -832,7 +832,7 @@ fn service_connect(ptr: u64, len: u64, authority: u64) -> SysResult {
 
 // ---- futex ------------------------------------------------------------------------------
 
-fn futex_wait(addr: u64, expected: u64, dl: u64) -> SysResult {
+fn futex_wait(addr: u64, expected: u64, dl: u64, interruptible: bool) -> SysResult {
     let addr = usize_arg(addr);
     if !addr.is_multiple_of(4) {
         return Err(Error::INVALID);
@@ -846,7 +846,8 @@ fn futex_wait(addr: u64, expected: u64, dl: u64) -> SysResult {
         expected as u32,
         || load_user_u32(addr),
         deadline(dl),
-        proc::current_should_stop,
+        || proc::current_should_stop() || (interruptible && process.signal_waiting())
+            || proc::current_thread().is_some_and(|t| t.directed_waiting()),
     )?;
     Ok(0)
 }

@@ -58,6 +58,9 @@ static inline int yarix_sem_take(sem_t *s, int block, const struct timespec *lim
             }
             yarix_cancel_semaphore(0);
             pthread_testcancel();
+            // A handler may have posted this exact semaphore while the
+            // interrupted futex was returning. Consume that post first.
+            if (rc==EINTR && (__atomic_load_n(&s->value,__ATOMIC_ACQUIRE)&SEM_VALUE_MAX)) continue;
             if (rc && rc != EAGAIN) { errno = rc; return -1; }
         }
     }

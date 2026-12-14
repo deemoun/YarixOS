@@ -4,12 +4,13 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sched.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
 typedef uintptr_t pthread_t;
 typedef uint32_t pthread_key_t;
-typedef struct { size_t stack; int detached; } pthread_attr_t;
+typedef struct { size_t stack; int detached, explicit_sched, policy, priority; } pthread_attr_t;
 #include <unistd.h>
 typedef struct { uint32_t state; uint16_t type, depth; uint64_t owner; } pthread_mutex_t;
 typedef uint32_t pthread_cond_t, pthread_once_t;
@@ -31,6 +32,7 @@ typedef int pthread_mutexattr_t, pthread_condattr_t;
 #define PTHREAD_CANCEL_DISABLE 1
 #define PTHREAD_CANCEL_DEFERRED 0
 #define PTHREAD_CANCEL_ASYNCHRONOUS 1
+int pthread_kill(pthread_t, int);
 int pthread_cancel(pthread_t) __asm__("yarix_pthread_cancel");
 int pthread_setcancelstate(int,int *) __asm__("yarix_pthread_setcancelstate");
 void pthread_testcancel(void) __asm__("yarix_pthread_testcancel");
@@ -42,6 +44,8 @@ void yarix_cleanup_pop(int);
 void pthread_exit(void *) __asm__("yarix_pthread_exit") __attribute__((noreturn));
 int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
 extern int yarix_pthread_create(pthread_t *, void *(*)(void *), uintptr_t, size_t, bool);
+extern int yarix_create_scheduled(pthread_t *, void *(*)(void *), uintptr_t, size_t, bool, uint64_t);
+extern int yarix_thread_policy(pthread_t, bool, uint64_t *);
 extern int yarix_pthread_join(pthread_t, uintptr_t *);
 extern void yarix_wait_word(const uint32_t *, uint32_t);
 extern void yarix_wake_word(const uint32_t *, uint32_t);
@@ -53,7 +57,7 @@ int pthread_key_delete(pthread_key_t) __asm__("yarix_pthread_key_delete");
 int pthread_setspecific(pthread_key_t, const void *) __asm__("yarix_pthread_setspecific");
 void *pthread_getspecific(pthread_key_t) __asm__("yarix_pthread_getspecific");
 static inline int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
-static inline int pthread_attr_init(pthread_attr_t *a) { a->stack=0; a->detached=0; return 0; }
+static inline int pthread_attr_init(pthread_attr_t *a) { a->stack=0; a->detached=a->explicit_sched=a->policy=a->priority=0; return 0; }
 static inline int pthread_attr_destroy(pthread_attr_t *a) { (void)a; return 0; }
 static inline int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) {
     if (n < PTHREAD_STACK_MIN || n > PTRDIFF_MAX) return EINVAL;
@@ -67,6 +71,10 @@ static inline int pthread_attr_setdetachstate(pthread_attr_t *a, int state) {
 }
 static inline int pthread_create(pthread_t *id, const pthread_attr_t *a, void *(*fn)(void *), void *arg) {
     if (!id || !fn) return EINVAL;
+    if (a && a->explicit_sched) {
+        uint64_t mode=((uint64_t)a->priority<<8) | a->policy;
+        return yarix_create_scheduled(id,fn,(uintptr_t)arg,a->stack,a->detached,mode);
+    }
     return yarix_pthread_create(id, fn, (uintptr_t)arg, a ? a->stack : 0, a && a->detached);
 }
 static inline int pthread_join(pthread_t id, void **out) {
@@ -152,19 +160,28 @@ static inline int pthread_condattr_setpshared(pthread_condattr_t *a,int v) {
 static inline int pthread_condattr_getpshared(const pthread_condattr_t *a,int *v) {
     return pthread_mutexattr_getpshared(a,v);
 }
+static inline int pthread_condattr_setclock(pthread_condattr_t *a,clockid_t clock) {
+    if (clock!=CLOCK_REALTIME && clock!=CLOCK_MONOTONIC) return EINVAL;
+    *a=(*a & ~1) | clock;
+    return 0;
+}
+static inline int pthread_condattr_getclock(const pthread_condattr_t *a,clockid_t *clock) {
+    *clock=*a & 1;
+    return 0;
+}
 static inline int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) {
-    if (a && (*a & ~4)) return EINVAL;
-    *c=0;
+    if (a && (*a & ~5)) return EINVAL;
+    *c=a ? (*a & 1) : 0;
     return 0;
 }
 static inline int pthread_cond_destroy(pthread_cond_t *c) { (void)c; return 0; }
 static inline int pthread_cond_signal(pthread_cond_t *c) {
-    __atomic_add_fetch(c,1,__ATOMIC_RELEASE);
+    __atomic_add_fetch(c,2,__ATOMIC_RELEASE);
     yarix_wake_word(c,1);
     return 0;
 }
 static inline int pthread_cond_broadcast(pthread_cond_t *c) {
-    __atomic_add_fetch(c,1,__ATOMIC_RELEASE);
+    __atomic_add_fetch(c,2,__ATOMIC_RELEASE);
     yarix_wake_word(c,INT32_MAX);
     return 0;
 }
@@ -177,7 +194,7 @@ static inline int pthread_cond_timedwait(pthread_cond_t *c,pthread_mutex_t *m,co
     }
     pthread_mutex_unlock(m);
     int rc=0;
-    if (t) rc=yarix_timed_wait_word(c,seq,CLOCK_REALTIME,t->tv_sec,t->tv_nsec);
+    if (t) rc=yarix_timed_wait_word(c,seq,seq & 1,t->tv_sec,t->tv_nsec);
     else yarix_wait_word(c,seq);
     yarix_cancel_condition(0);
     pthread_mutex_lock(m);
@@ -215,7 +232,7 @@ typedef int pthread_barrierattr_t;
 #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
 static inline int pthread_barrier_init(pthread_barrier_t *b,const pthread_barrierattr_t *attr,unsigned count) {
     if (!count) return EINVAL;
-    if (attr) return ENOTSUP;
+    if (attr && *attr!=0 && *attr!=1) return EINVAL;
     pthread_mutex_init(&b->lock,NULL);
     b->cond=b->waiting=b->generation=0;
     b->count=count;
@@ -235,6 +252,121 @@ static inline int pthread_barrier_wait(pthread_barrier_t *b) {
 }
 static inline int pthread_barrier_destroy(pthread_barrier_t *b) {
     return b->waiting ? EBUSY : 0;
+}
+typedef uint32_t pthread_rwlock_t;
+typedef int pthread_rwlockattr_t;
+typedef uint32_t pthread_spinlock_t;
+#define PTHREAD_RWLOCK_INITIALIZER 0
+static inline int pthread_rwlockattr_init(int *a) { *a=0; return 0; }
+static inline int pthread_rwlockattr_destroy(int *a) { (void)a; return 0; }
+static inline int pthread_rwlockattr_getpshared(const int *a,int *v) { *v=*a; return 0; }
+static inline int pthread_rwlockattr_setpshared(int *a,int v) {
+    if (v!=0 && v!=1) return EINVAL;
+    *a=v;
+    return 0;
+}
+static inline int pthread_barrierattr_init(int *a) { return pthread_rwlockattr_init(a); }
+static inline int pthread_barrierattr_destroy(int *a) { return pthread_rwlockattr_destroy(a); }
+static inline int pthread_barrierattr_getpshared(const int *a,int *v) { return pthread_rwlockattr_getpshared(a,v); }
+static inline int pthread_barrierattr_setpshared(int *a,int v) { return pthread_rwlockattr_setpshared(a,v); }
+static inline int pthread_rwlock_init(pthread_rwlock_t *l,const int *a) {
+    if (a && *a!=0 && *a!=1) return EINVAL;
+    *l=0;
+    return 0;
+}
+static inline int pthread_rwlock_destroy(pthread_rwlock_t *l) {
+    return __atomic_load_n(l,__ATOMIC_RELAXED) ? EBUSY : 0;
+}
+// UINT32_MAX denotes an exclusive owner. Contended acquisitions sleep.
+static inline int yarix_rw_take(uint32_t *l,int write,int attempt,const struct timespec *until) {
+    for (;;) {
+        uint32_t v=__atomic_load_n(l,__ATOMIC_RELAXED);
+        if (!v || (!write && v!=UINT32_MAX)) {
+            if (v==UINT32_MAX-1) return EAGAIN;
+            if (__atomic_compare_exchange_n(l,&v,write ? UINT32_MAX : v+1,0,
+                                            __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return 0;
+        } else if (attempt) return EBUSY;
+        else if (until) {
+            int rc=yarix_timed_wait_word(l,v,CLOCK_REALTIME,until->tv_sec,until->tv_nsec);
+            if (rc && rc!=EINTR) return rc;
+        } else yarix_wait_word(l,v);
+    }
+}
+static inline int pthread_rwlock_rdlock(uint32_t *l) { return yarix_rw_take(l,0,0,NULL); }
+static inline int pthread_rwlock_wrlock(uint32_t *l) { return yarix_rw_take(l,1,0,NULL); }
+static inline int pthread_rwlock_tryrdlock(uint32_t *l) { return yarix_rw_take(l,0,1,NULL); }
+static inline int pthread_rwlock_trywrlock(uint32_t *l) { return yarix_rw_take(l,1,1,NULL); }
+static inline int pthread_rwlock_timedrdlock(uint32_t *l,const struct timespec *t) { return yarix_rw_take(l,0,0,t); }
+static inline int pthread_rwlock_timedwrlock(uint32_t *l,const struct timespec *t) { return yarix_rw_take(l,1,0,t); }
+static inline int pthread_rwlock_unlock(uint32_t *l) {
+    uint32_t v=__atomic_load_n(l,__ATOMIC_RELAXED);
+    for (;;) {
+        if (!v) return EPERM;
+        uint32_t next=v==UINT32_MAX ? 0 : v-1;
+        if (__atomic_compare_exchange_n(l,&v,next,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) {
+            if (!next) yarix_wake_word(l,INT32_MAX);
+            return 0;
+        }
+    }
+}
+static inline int pthread_spin_init(uint32_t *l,int shared) { return pthread_rwlock_init(l,&shared); }
+static inline int pthread_spin_destroy(uint32_t *l) { return pthread_rwlock_destroy(l); }
+static inline int pthread_spin_lock(uint32_t *l) { return pthread_rwlock_wrlock(l); }
+static inline int pthread_spin_trylock(uint32_t *l) { return pthread_rwlock_trywrlock(l); }
+static inline int pthread_spin_unlock(uint32_t *l) { return pthread_rwlock_unlock(l); }
+
+#define PTHREAD_INHERIT_SCHED 0
+#define PTHREAD_EXPLICIT_SCHED 1
+#define PTHREAD_SCOPE_SYSTEM 0
+#define PTHREAD_SCOPE_PROCESS 1
+static inline int pthread_attr_getstacksize(const pthread_attr_t *a,size_t *v) {
+    *v=a->stack ? a->stack : 256*1024;
+    return 0;
+}
+static inline int pthread_attr_getscope(const pthread_attr_t *a,int *v) { (void)a; *v=0; return 0; }
+static inline int pthread_attr_setscope(pthread_attr_t *a,int v) { (void)a; return v==0 ? 0 : v==1 ? ENOTSUP : EINVAL; }
+static inline int pthread_attr_getdetachstate(const pthread_attr_t *a,int *v) { *v=a->detached; return 0; }
+static inline int pthread_attr_getinheritsched(const pthread_attr_t *a,int *v) { *v=a->explicit_sched; return 0; }
+static inline int pthread_attr_setinheritsched(pthread_attr_t *a,int v) {
+    if (v!=0 && v!=1) return EINVAL;
+    a->explicit_sched=v;
+    return 0;
+}
+static inline int pthread_attr_getschedpolicy(const pthread_attr_t *a,int *v) { *v=a->policy; return 0; }
+static inline int pthread_attr_setschedpolicy(pthread_attr_t *a,int v) {
+    if (v<0 || v>2) return EINVAL;
+    a->policy=v;
+    return 0;
+}
+static inline int pthread_attr_getschedparam(const pthread_attr_t *a,struct sched_param *p) {
+    p->sched_priority=a->priority;
+    return 0;
+}
+static inline int pthread_attr_setschedparam(pthread_attr_t *a,const struct sched_param *p) {
+    int v=p->sched_priority;
+    if (v<sched_get_priority_min(a->policy) || v>sched_get_priority_max(a->policy)) return EINVAL;
+    a->priority=v;
+    return 0;
+}
+static inline int pthread_getschedparam(pthread_t id,int *policy,struct sched_param *p) {
+    uint64_t mode=0;
+    int rc=yarix_thread_policy(id,false,&mode);
+    if (rc) return rc;
+    *policy=mode&255;
+    p->sched_priority=mode>>8;
+    return 0;
+}
+static inline int pthread_setschedparam(pthread_t id,int policy,const struct sched_param *p) {
+    if (policy<0 || policy>2 || !p) return EINVAL;
+    uint64_t mode=((uint64_t)p->sched_priority<<8) | policy;
+    return yarix_thread_policy(id,true,&mode);
+}
+static inline int pthread_setschedprio(pthread_t id,int priority) {
+    struct sched_param p={priority};
+    int policy;
+    struct sched_param old;
+    int rc=pthread_getschedparam(id,&policy,&old);
+    return rc ? rc : pthread_setschedparam(id,policy,&p);
 }
 #ifdef __cplusplus
 }

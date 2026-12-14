@@ -27,3 +27,5 @@ int fcntl(int fd, int command, ...);
 #ifdef __cplusplus
 }
 #endif
+#define O_SYNC 0x101000
+#define O_DSYNC 0x1000

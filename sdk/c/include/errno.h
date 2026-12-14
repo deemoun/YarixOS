@@ -49,3 +49,15 @@ int *__yarix_errno(void);
 #define ENOSYS 38
 #define ELOOP 40
 #define EMSGSIZE 90
+#define EINPROGRESS 115
+#define ECANCELED 125
+#define EALREADY 114
+#define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ENETUNREACH 101
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOBUFS 105
+#define EISCONN 106
+#define ENOTCONN 107
+#define EHOSTUNREACH 113

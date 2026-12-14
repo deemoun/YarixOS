@@ -35,10 +35,30 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                 UID => Ok(caller as u64),
                 PID => Ok(p.pid()),
                 THREAD_CPU_NS => Ok(crate::sched::current().cpu_time_ns()),
-                SCHED_GET => Ok(proc::current_thread().ok_or(Error::BAD_STATE)?.schedule.load(Relaxed)),
-                SCHED_SET if valid_schedule(a[1]) => {
+                SCHED_GET | SCHED_SET => {
+                    // A complemented TID selects a sibling in this process.
+                    let target = if a[2] >> 63 != 0 {
+                        p.threads().into_iter().find(|t| t.tid() == !a[2] && !t.has_exited())
+                            .ok_or(Error::NOT_FOUND)?
+                    } else if a[2] == 0 || a[2] == p.pid() {
+                        proc::current_thread().ok_or(Error::BAD_STATE)?
+                    } else {
+                        let peer = proc::find(a[2]).filter(|q| !q.is_terminated()).ok_or(Error::NOT_FOUND)?;
+                        if p.sandbox.bits() != 0 || (caller != 0 && peer.uid.load(Acquire) != caller)
+                            || peer.auth.load(Acquire) != 0 || peer.parent_pid() == 0 {
+                            return Err(Error::ACCESS);
+                        }
+                        peer.threads().into_iter().next().ok_or(Error::NOT_FOUND)?
+                    };
+                    if a[0] == SCHED_GET { return Ok(target.schedule.load(Relaxed)); }
+                    if !valid_schedule(a[1]) { return Err(Error::INVALID); }
                     if a[1] != 0 && (caller != 0 || p.sandbox.bits() != 0) { return Err(Error::ACCESS); }
-                    Ok(proc::current_thread().ok_or(Error::BAD_STATE)?.schedule.swap(a[1], Relaxed))
+                    Ok(target.schedule.swap(a[1], Relaxed))
+                }
+                THREAD_SIGNAL if matches!(a[2],0..=8 | 10..=15 | 17..=18 | 20..=31) => {
+                    let target = p.threads().into_iter().find(|t| t.tid() == a[1]).ok_or(Error::NOT_FOUND)?;
+                    target.send_directed(a[2])?;
+                    Ok(0)
                 }
                 CALLER_TID => Ok(proc::current_thread().ok_or(Error::BAD_STATE)?.tid()),
                 CANCEL_THREAD if (limits::USER_MIN as u64..limits::USER_END as u64).contains(&a[2]) => {
@@ -131,6 +151,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
                     }
                     result.map(|_| 0)
                 }
+                SIGNAL_QUEUE => proc::send_signal(a[1] >> 8, a[1] & 255, Some(a[2])).map(|_| 0),
                 SIGNAL => proc::signal(a[1], a[2]).map(|_| 0),
                 CRASH_TRACE => {
                     let data = crate::crash::trace(caller).ok_or(Error::NOT_FOUND)?;

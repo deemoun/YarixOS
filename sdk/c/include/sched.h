@@ -1,5 +1,6 @@
 #pragma once
 #include <sys/types.h>
+#include <sys/yarix_timespec.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,6 +14,7 @@ int sched_getscheduler(pid_t);
 int sched_setscheduler(pid_t, int, const struct sched_param *);
 int sched_getparam(pid_t, struct sched_param *);
 int sched_setparam(pid_t, const struct sched_param *);
+int sched_rr_get_interval(pid_t, struct timespec *);
 int sched_yield(void);
 #ifdef __cplusplus
 }

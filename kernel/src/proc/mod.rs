@@ -133,6 +133,7 @@ pub struct Process {
     pub(crate) notify_child: AtomicBool,
     pub(crate) signal_entry: AtomicU64,
     pending: AtomicU64,
+    senders: SpinLock<Vec<(u64, u64, u32, Option<u64>)>>,
     stopped: AtomicBool,
     resume: SignalState,
     name: [u8; limits::PROCESS_NAME_MAX],
@@ -192,6 +193,7 @@ impl Process {
             notify_child: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             pending: AtomicU64::new(0),
+            senders: SpinLock::new(Vec::new()),
             stopped: AtomicBool::new(false),
             resume: SignalState::new(1),
             parent,
@@ -428,6 +430,7 @@ impl Process {
             exit_code: AtomicI64::new(0),
             schedule: AtomicU64::new(0),
             cancel_entry: AtomicU64::new(0),
+            directed: AtomicU64::new(0),
             exit_requested: AtomicBool::new(false),
             start: SpinLock::new(Some(start)),
             linux_clear_tid: AtomicU64::new(clear),
@@ -636,6 +639,7 @@ pub struct UserThread {
     exit_code: AtomicI64,
     pub(crate) schedule: AtomicU64,
     cancel_entry: AtomicU64,
+    directed: AtomicU64,
     exit_requested: AtomicBool,
     /// Initial (entry, sp, arg), consumed when the thread first enters EL0.
     start: SpinLock<Option<UserStart>>,
@@ -652,6 +656,20 @@ pub struct UserThread {
 impl UserThread {
     pub fn tid(&self) -> u64 {
         self.koid
+    }
+
+    pub(crate) fn send_directed(&self, sig: u64) -> KResult<()> {
+        let thread = self.thread.lock().upgrade().ok_or(Error::NOT_FOUND)?;
+        if self.has_exited() { return Err(Error::NOT_FOUND); }
+        if sig != 0 {
+            self.directed.fetch_or(1 << sig, Ordering::Release);
+            sched::kick(&thread);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn directed_waiting(&self) -> bool {
+        self.directed.load(Ordering::Acquire) != 0 && self.interrupted.lock().is_none()
     }
 
     pub(crate) fn cancel_to(&self, entry: u64) -> KResult<()> {
@@ -861,17 +879,31 @@ pub fn return_to_user_hook(tf: &mut TrapFrame) {
         cpu::irq_disable();
     }
     let entry = p.signal_entry.load(Ordering::Acquire);
-    if entry != 0 && p.pending.load(Ordering::Acquire) != 0 && !p.is_killed() {
+    let directed = ut.directed.load(Ordering::Acquire) != 0;
+    let pending = if directed { &ut.directed } else { &p.pending };
+    if entry != 0 && pending.load(Ordering::Acquire) != 0 && !p.is_killed() {
         let mut interrupted = ut.interrupted.lock();
-        let sig = p.pending.load(Ordering::Acquire).trailing_zeros();
+        let mut senders = p.senders.lock();
+        let sig = pending.load(Ordering::Acquire).trailing_zeros();
         if interrupted.is_none() && sig < 64 &&
-            p.pending.fetch_and(!(1 << sig), Ordering::AcqRel) & (1 << sig) != 0 {
+            pending.fetch_and(!(1 << sig), Ordering::AcqRel) & (1 << sig) != 0 {
             let mut saved = alloc::boxed::Box::new((*tf, crate::arch::fpu::FpState::new()));
             // SAFETY: only the current thread can access its saved user registers.
             unsafe { crate::arch::fpu::save(&mut saved.1); }
             *interrupted = Some(saved);
             tf.elr = entry;
             tf.x[0] = sig as u64;
+            tf.x[1..5].fill(0);
+            if directed {
+                tf.x[1] = p.pid();
+                tf.x[2] = p.uid.load(Ordering::Acquire) as u64;
+            } else if let Some(i) = senders.iter().position(|s| s.0 == sig as u64) {
+                let (_, pid, uid, value) = senders.swap_remove(i);
+                tf.x[1] = pid;
+                tf.x[2] = uid as u64;
+                tf.x[3] = value.unwrap_or(0);
+                tf.x[4] = value.is_some() as u64;
+            }
             tf.sp_el0 = tf.sp_el0.saturating_sub(128) & !15;
         }
     }
@@ -1110,7 +1142,11 @@ pub fn caller_mask() -> u32 {
 
 /// Native default signal actions. A zero signal only probes access.
 pub fn signal(pid: u64, sig: u64) -> KResult<()> {
-    if !matches!(sig, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
+    send_signal(pid, sig, None)
+}
+
+pub fn send_signal(pid: u64, sig: u64, value: Option<u64>) -> KResult<()> {
+    if !matches!(sig, 0..=15 | 17..=31) {
         return Err(Error::INVALID);
     }
     let target = find(pid).filter(|t| !t.is_terminated()).ok_or(Error::NOT_FOUND)?;
@@ -1122,9 +1158,17 @@ pub fn signal(pid: u64, sig: u64) -> KResult<()> {
         if target.parent_pid() == 0 || target.auth.load(Ordering::Acquire) != 0 {
             return Err(Error::ACCESS);
         }
-        if matches!(sig, 17 | 28) && target.signal_entry.load(Ordering::Acquire) == 0 {
+        if matches!(sig, 17 | 23 | 28) && target.signal_entry.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
+        // Standard signals coalesce. Preserve the first sender until dequeue.
+        let enqueue = || {
+            let sender = current().pid();
+            let mut senders = target.senders.lock();
+            if target.pending.fetch_or(1 << sig, Ordering::Release) & (1 << sig) == 0 {
+                senders.push((sig, sender, uid, value));
+            }
+        };
         if sig == 19 || (matches!(sig, 20..=22) && target.signal_entry.load(Ordering::Acquire) == 0) {
             if !target.stopped.swap(true, Ordering::AcqRel) {
                 target.resume.update(1, 0);
@@ -1136,10 +1180,10 @@ pub fn signal(pid: u64, sig: u64) -> KResult<()> {
                 target.signals.update(signals::STOPPED, signals::CONTINUED);
             }
             if target.signal_entry.load(Ordering::Acquire) != 0 {
-                target.pending.fetch_or(1 << sig, Ordering::Release);
+                enqueue();
             }
         } else if sig != 9 && target.signal_entry.load(Ordering::Acquire) != 0 {
-            target.pending.fetch_or(1 << sig, Ordering::Release);
+            enqueue();
         } else {
             target.kill(-(sig as i64));
             return Ok(());

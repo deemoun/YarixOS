@@ -768,6 +768,11 @@ pub mod identity {
     /// Calling thread policy. Low byte is policy, next byte is priority.
     pub const SCHED_GET: u64 = 39;
     pub const SCHED_SET: u64 = 40;
+    /// FS_IDENTITY arguments: (pid << 8) | signal, sigval bits.
+    /// Signal entry receives (signo, sender PID, sender UID, value, queued).
+    pub const SIGNAL_QUEUE: u64 = 41;
+    /// Deliver a standard signal to a thread in the calling process (tid, signo).
+    pub const THREAD_SIGNAL: u64 = 42;
     pub fn valid_schedule(value: u64) -> bool {
         value == 0 || (matches!(value & 255, 1 | 2) && (1..=99).contains(&(value >> 8)))
     }

@@ -10,7 +10,7 @@ unsigned sleep(unsigned seconds) {
     pthread_testcancel();
     return rc ? left.tv_sec + !!left.tv_nsec : 0;
 }
-extern int yarix_sched_policy(bool, uint64_t);
+extern int yarix_sched_target(bool, uint64_t, uint64_t);
 int sched_get_priority_min(int policy) {
     if (policy == SCHED_FIFO || policy == SCHED_RR) return 1;
     return policy == SCHED_OTHER ? 0 : time_error(EINVAL);
@@ -21,11 +21,7 @@ int sched_get_priority_max(int policy) {
 }
 static int sched_mode(pid_t pid) {
     if (pid < 0) return time_error(EINVAL);
-    if (pid && pid != getpid()) {
-        if (kill(pid,0)) return -1;
-        return time_error(EPERM);
-    }
-    return yarix_sched_policy(false,0);
+    return yarix_sched_target(false,0,pid);
 }
 int sched_getscheduler(pid_t pid) {
     int mode = sched_mode(pid);
@@ -44,7 +40,7 @@ int sched_setscheduler(pid_t pid, int policy, const struct sched_param *p) {
     int min = sched_get_priority_min(policy);
     if (min < 0 || p->sched_priority < min || p->sched_priority > sched_get_priority_max(policy))
         return time_error(EINVAL);
-    int old = yarix_sched_policy(true,policy | (p->sched_priority << 8));
+    int old = yarix_sched_target(true,policy | (p->sched_priority << 8),pid);
     return old < 0 ? -1 : old & 255;
 }
 int sched_setparam(pid_t pid, const struct sched_param *p) {
@@ -70,6 +66,7 @@ int clock_getres(clockid_t id, struct timespec *out) {
 struct native_timer {
     int id, clock, overrun;
     uintptr_t owner;
+    pthread_t thread;
     long deadline, interval;
     struct sigevent event;
 };
@@ -169,9 +166,12 @@ static void *timer_worker(void *unused) {
             continue;
         }
         struct sigevent event = next->event;
+        pthread_t owner = next->thread;
         int queued = timer_expire(next, -shortest);
         pthread_mutex_unlock(&timer_lock);
-        if (!queued) timer_dispatch(event);
+        if (!queued && event.sigev_notify == SIGEV_SIGNAL) {
+            if (pthread_kill(owner,event.sigev_signo)==ESRCH) raise(event.sigev_signo);
+        } else if (!queued) timer_dispatch(event);
     }
 }
 static pthread_once_t timer_hooks;
@@ -202,7 +202,7 @@ int timer_create(clockid_t clock, struct sigevent *ev, timer_t *out) {
         if (timers[i].id) continue;
         timer_generation = timer_generation % (INT32_MAX/TIMER_COUNT-1) + 1;
         *out = timer_generation*TIMER_COUNT+i;
-        timers[i] = (struct native_timer){.id=*out,.clock=clock,.event=event,.owner=(uintptr_t)__yarix_errno()};
+        timers[i] = (struct native_timer){.id=*out,.clock=clock,.event=event,.owner=(uintptr_t)__yarix_errno(),.thread=pthread_self()};
         pthread_mutex_unlock(&timer_lock);
         return 0;
     }
@@ -272,4 +272,34 @@ int timer_settime(timer_t id, int flags, const struct itimerspec *in, struct iti
     timer_changed();
     pthread_mutex_unlock(&timer_lock);
     return 0;
+}
+
+int sched_rr_get_interval(pid_t pid,struct timespec *out) {
+    if (!out) return time_error(EINVAL);
+    if (sched_mode(pid)<0) return -1;
+    *out=(struct timespec){0,10000000};
+    return 0;
+}
+
+static int change_mask(int sig,int how,sigset_t *old) {
+    sigset_t set=0;
+    if (sig==SIGSTOP || sig==SIGKILL) return time_error(EINVAL);
+    if (sigaddset(&set,sig)) return -1;
+    return sigprocmask(how,&set,old);
+}
+int sighold(int sig) { return change_mask(sig,SIG_BLOCK,NULL); }
+int sigrelse(int sig) { return change_mask(sig,SIG_UNBLOCK,NULL); }
+int sigignore(int sig) { return signal(sig,SIG_IGN)==SIG_ERR ? -1 : 0; }
+yarix_handler_t sigset(int sig,yarix_handler_t handler) {
+    struct sigaction old;
+    sigset_t blocked;
+    if (sigaction(sig,NULL,&old)) return SIG_ERR;
+    if (handler!=SIG_HOLD && signal(sig,handler)==SIG_ERR) return SIG_ERR;
+    if (change_mask(sig,handler==SIG_HOLD ? SIG_BLOCK : SIG_UNBLOCK,&blocked)) return SIG_ERR;
+    return sigismember(&blocked,sig) ? SIG_HOLD : old.sa_handler;
+}
+int sigpause(int sig) {
+    sigset_t set;
+    if (sigprocmask(SIG_BLOCK,NULL,&set) || sigdelset(&set,sig)) return -1;
+    return sigsuspend(&set);
 }

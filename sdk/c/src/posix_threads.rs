@@ -31,6 +31,7 @@ pub(super) fn snapshot() -> Result<u64, i32> {
         ids.retain(|&key, _| key == local);
         let id = ids.get(&local).copied().unwrap_or(local);
         cancel.retain(|&key, _| key == id);
+        if let Some(c) = cancel.get_mut(&id) { c.tid = native_tid(); }
         workers.clear();
     }
     Ok(h)
@@ -54,6 +55,26 @@ unsafe extern "C" fn yarix_pthread_create(
     stack: usize,
     detached: bool,
 ) -> i32 {
+    yarix_create_scheduled(output,entry,argument,stack,detached,u64::MAX)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_create_scheduled(
+    output: &mut usize,
+    entry: extern "C" fn(*mut c_void) -> *mut c_void,
+    argument: usize,
+    stack: usize,
+    detached: bool,
+    requested: u64,
+) -> i32 {
+    let schedule = if requested == u64::MAX {
+        match yarixos_rt::fs::raw::identity(yarixos_abi::identity::SCHED_GET,0,0) {
+            Ok(mode) => mode,
+            Err(e) => return super::errno(e),
+        }
+    } else { requested };
+    if !yarixos_abi::identity::valid_schedule(schedule) { return 22; }
+    if schedule != 0 && super::paths::yarix_uid() != 0 { return 1; }
     let id = NEXT.fetch_add(4, Ordering::Relaxed) | (usize::from(detached) << 1);
     let mut builder = thread::Builder::new();
     if stack != 0 {
@@ -64,17 +85,42 @@ unsafe extern "C" fn yarix_pthread_create(
     }
     // A worker may detach itself immediately upon entry.
     let mask = super::signals::mask();
+    let caller = yarix_pthread_self();
+    let tid = native_tid();
     let mut workers = WORKERS.lock();
+    CANCEL.lock().entry(caller).or_default().tid = tid;
     CANCEL.lock().insert(id, Cancellation::default());
+    // Publish thread identity and scheduling outcome before pthread_create
+    // returns. The child never takes WORKERS during initialization.
+    let ready = alloc::sync::Arc::new(AtomicU32::new(0));
+    let started = ready.clone();
     match builder.spawn_with_exit(move |exit| {
-        CANCEL.lock().get_mut(&id).unwrap().exit = Some(exit);
+        let tid = native_tid();
+        {
+            let mut map = CANCEL.lock();
+            let state = map.get_mut(&id).unwrap();
+            state.exit = Some(exit);
+            state.tid = tid;
+        }
         let local = super::__yarix_errno() as usize;
         IDENTITIES.lock().insert(local, id);
         super::signals::inherit(mask);
+        let failed = schedule != 0 && yarix_sched_target(true,schedule,0) < 0;
+        started.store(if failed { 2 } else { 1 }, Ordering::Release);
+        let _ = yarixos_rt::sys::futex_wake(started.as_ptr(),1);
+        drop(started);
+        // Wait until the creator publishes the handle and releases WORKERS.
+        // Otherwise a fork at worker entry can spuriously fail its snapshot.
+        drop(WORKERS.lock());
+        if failed { finish_worker(id,0); }
         let value = entry(argument as *mut c_void) as usize;
         finish_worker(id, value)
     }) {
         Ok(handle) => {
+            while ready.load(Ordering::Acquire) == 0 {
+                let _ = yarixos_rt::sys::futex_wait(ready.as_ptr(),0,yarixos_abi::DEADLINE_INFINITE);
+            }
+            if ready.load(Ordering::Acquire) != 1 { return 1; }
             if !detached {
                 workers.insert(id, handle);
             }
@@ -151,6 +197,28 @@ fn finish_worker(id: usize, value: usize) -> ! {
     unsafe { exit.finish(value) }
 }
 
+fn native_tid() -> u64 {
+    yarixos_rt::fs::raw::identity(yarixos_abi::identity::CALLER_TID,0,0).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pthread_kill(id: usize, signal: i32) -> i32 {
+    if !matches!(signal,0..=15 | 17..=31) { return 22; }
+    if id == yarix_pthread_self() {
+        return if super::paths::kill(super::paths::getpid(),signal) == 0 { 0 } else { 22 };
+    }
+    let Some(tid) = CANCEL.lock().get(&id).map(|c| c.tid).filter(|t| *t != 0) else { return 3; };
+    if matches!(signal,9|19) {
+        return if super::paths::kill(super::paths::getpid(),signal) == 0 { 0 } else { 1 };
+    }
+    if signal != 0 { super::signals::register(); }
+    match yarixos_rt::fs::raw::identity(yarixos_abi::identity::THREAD_SIGNAL,tid,signal as u64) {
+        Ok(_) => 0,
+        Err(yarixos_rt::Error::NOT_FOUND) => 3,
+        Err(e) => super::errno(e),
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn yarix_pthread_cancel(id: usize) -> i32 {
     let mut map = CANCEL.lock();
@@ -173,7 +241,7 @@ extern "C" fn yarix_pthread_cancel(id: usize) -> i32 {
             if c.semaphore {
                 (*word).fetch_xor(1 << 31, Ordering::Release);
             } else {
-                (*word).fetch_add(1, Ordering::Release);
+                (*word).fetch_add(2, Ordering::Release);
             }
         }
         let _ = yarixos_rt::sys::futex_wake(word.cast(), i32::MAX as u32);
@@ -382,6 +450,13 @@ extern "C" fn getpagesize() -> i32 {
 extern "C" fn sysconf(name: i32) -> i64 {
     match name {
         30 => i64::from(getpagesize()),
+        75 => 16384,
+        35 => 32,
+        23 | 24 => 128,
+        25 => 0,
+        12 | 16 | 68 | 138 | 139 | 149 => 200809,
+        // Recognized but incomplete POSIX options. Leave errno unchanged.
+        31 | 67 | 82 | 137 => -1,
         84 => super::finish(yarixos_rt::sysinfo::system()
             .map(|info| i64::from(info.cpu_count))
             .map_err(super::errno)),
@@ -402,10 +477,32 @@ extern "C" fn yarix_stack_guard() -> usize {
 
 #[unsafe(no_mangle)]
 extern "C" fn yarix_sched_policy(set: bool, value: u64) -> i32 {
+    yarix_sched_target(set,value,0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_sched_target(set: bool, value: u64, target: u64) -> i32 {
     use yarixos_abi::identity::{SCHED_GET,SCHED_SET};
-    match yarixos_rt::fs::raw::identity(if set { SCHED_SET } else { SCHED_GET },value,0) {
+    match yarixos_rt::fs::raw::identity(if set { SCHED_SET } else { SCHED_GET },value,target) {
         Ok(mode) => mode as i32,
+        Err(yarixos_rt::Error::NOT_FOUND) => super::finish(Err(3)) as i32,
         Err(yarixos_rt::Error::ACCESS) => super::finish(Err(1)) as i32,
         Err(e) => super::finish(Err(super::errno(e))) as i32,
+    }
+}
+
+
+#[unsafe(no_mangle)]
+extern "C" fn yarix_thread_policy(id: usize, set: bool, mode: &mut u64) -> i32 {
+    let target = if id == yarix_pthread_self() { 0 } else {
+        let Some(tid) = CANCEL.lock().get(&id).map(|c| c.tid).filter(|t| *t != 0) else { return 3; };
+        !tid
+    };
+    let op = if set { yarixos_abi::identity::SCHED_SET } else { yarixos_abi::identity::SCHED_GET };
+    match yarixos_rt::fs::raw::identity(op,*mode,target) {
+        Ok(old) => { *mode = old; 0 }
+        Err(yarixos_rt::Error::NOT_FOUND) => 3,
+        Err(yarixos_rt::Error::ACCESS) => 1,
+        Err(e) => super::errno(e),
     }
 }

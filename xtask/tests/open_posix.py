@@ -8,6 +8,7 @@ import re
 import select
 import shutil
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -101,7 +102,7 @@ def build(arch, suite, process_only=False, interfaces=(), extra=False):
                               for s in ("compile", "link", "build-only", "built", "script")}, flush=True)
 
 
-def exercise(arch, interfaces=(), resume=False):
+def exercise(arch, interfaces=(), resume=False, guests=1):
     out = work / arch
     report = json.loads((out / "report.json").read_text())
     pending = [v[1] for path, v in report.items() if v[0] in ("built", "script")
@@ -121,13 +122,33 @@ def exercise(arch, interfaces=(), resume=False):
         raise ValueError("no linked tests match the selection")
     # Bound disk and kernel state accumulated by unrelated probes. Some
     # upstream programs deliberately leave processes and mappings behind.
-    while pending:
-        batch, pending = pending[:150], pending[150:]
-        run_batch(arch, out, batch, scripts, results, output)
+    lock = threading.Lock()
+    def run(batch):
+        run_batch(arch, out, batch, scripts, results, output, lock)
+    # Keep each guest isolated, with the same case order and batch boundaries.
+    batches = []
+    batch = []
+    for name in pending:
+        # This stress case forks 1,000 children. If it reaches the task
+        # limit, live descendants must not affect an unrelated probe.
+        if name == "shm_open_23-1":
+            if batch:
+                batches.append(batch)
+                batch = []
+            batches.append([name])
+            continue
+        batch.append(name)
+        if len(batch) == 150:
+            batches.append(batch)
+            batch = []
+    if batch:
+        batches.append(batch)
+    with ThreadPoolExecutor(max_workers=guests) as pool:
+        list(pool.map(run,batches))
     print(arch, Counter(v[0] for v in results.values()), flush=True)
 
 
-def run_batch(arch, out, pending, scripts, results, output):
+def run_batch(arch, out, pending, scripts, results, output, lock):
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(Path(tmp) / "tests.tar", "w", format=tarfile.USTAR_FORMAT) as archive:
             for name in pending:
@@ -161,10 +182,11 @@ def run_batch(arch, out, pending, scripts, results, output):
                             status = {0: "pass", 1: "fail", 2: "unresolved", 4: "unsupported",
                                       5: "untested"}.get(rc, f"exit {rc}")
                             break
-                    results[name] = [status, log.decode(errors="replace")]
-                    temporary = output.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(results, indent=2))
-                    temporary.replace(output)
+                    with lock:
+                        results[name] = [status, log.decode(errors="replace")]
+                        temporary = output.with_suffix(".tmp")
+                        temporary.write_text(json.dumps(results, indent=2))
+                        temporary.replace(output)
                     print(arch, name, status, flush=True)
                     if status in ("timeout", "guest exited"):
                         break
@@ -173,6 +195,7 @@ def run_batch(arch, out, pending, scripts, results, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arch", choices=["aarch64", "x86_64", "both"])
+    parser.add_argument("--guests", type=int, choices=range(1,9), default=1, help="concurrent isolated guest batches per architecture")
     parser.add_argument("--run", action="store_true", help="run every linked probe in disposable guests")
     parser.add_argument("--reuse", action="store_true", help="reuse existing compilation results")
     parser.add_argument("--process", action="store_true", help="only fork, kill and signal interfaces")
@@ -199,4 +222,4 @@ if __name__ == "__main__":
             if suite:
                 build(arch, suite, args.process, args.interface, extra)
             if args.run:
-                exercise(arch, args.interface, args.resume)
+                exercise(arch, args.interface, args.resume, args.guests)

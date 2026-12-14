@@ -42,6 +42,8 @@ pub struct Thread {
     poll_deadline: core::cell::Cell<Option<u64>>,
     signal_mask: core::cell::Cell<u64>,
     cancel_entry: core::cell::Cell<usize>,
+    directed: core::cell::Cell<u32>,
+    interrupted: core::cell::RefCell<Option<alloc::boxed::Box<(Frame, FpState)>>>,
     errno_cell: core::cell::Cell<usize>,
     name: [u8;32],
     cpu_ticks: AtomicU64,
@@ -284,7 +286,7 @@ fn make_thread(id:usize,args:&[u8], handles:Vec<Object>,root:alloc::rc::Rc<Root>
         clear_tid: Default::default(),
         poll_deadline: Default::default(),
         signal_mask: Default::default(),
-        cancel_entry: Default::default(),
+        cancel_entry: Default::default(), directed: Default::default(), interrupted: Default::default(),
         errno_cell: Default::default(),
         cpu_ticks: AtomicU64::new(0),
         name: {

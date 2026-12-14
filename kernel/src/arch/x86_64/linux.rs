@@ -1947,7 +1947,7 @@ pub(in super::super) fn call(
             // expects the public process number, five below the scheduler ID.
             let target = a as i32;
             let sent = if target > 0 {
-                signal(s, p.uid, a.checked_sub(5).ok_or(-3)?, b)
+                signal(s, p.uid, a.checked_sub(5).ok_or(-3)?, b, None)
             } else if target == -1 {
                 return Err(-38);
             } else {
@@ -1962,7 +1962,7 @@ pub(in super::super) fn call(
                     }).map(|peer| peer.pid - 5).collect();
                 let mut result = Err(err::NOT_FOUND);
                 for id in ids {
-                    let sent = signal(s, p.uid, id, b);
+                    let sent = signal(s, p.uid, id, b, None);
                     if result.is_err() { result = sent; }
                 }
                 result

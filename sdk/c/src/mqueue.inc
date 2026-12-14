@@ -294,14 +294,34 @@ int mq_timedsend(mqd_t id, const char *buf, size_t len, unsigned priority, const
     if (++q->serial == 0) q->serial++;
     __atomic_store_n(&q->published[i],q->serial,__ATOMIC_RELEASE);
     unsigned count = __atomic_add_fetch(&q->count,1,__ATOMIC_RELAXED);
+    struct sigevent local = {.sigev_notify=SIGEV_NONE};
     if (count == 1 && q->owner) {
         int waiting = 0;
         for (unsigned j=0; j<64; j++)
             if (q->readers[j] && !mq_dead(q->readers[j])) { waiting = 1; break; }
-        if (!waiting) mq_trigger(q);
+        if (!waiting) {
+            // A local signal registration can be delivered on the sender
+            // after releasing the queue. Suppress the watcher duplicate.
+            struct notification *n = &notifications[id];
+            if (q->owner == (uint32_t)getpid() && __atomic_load_n(&n->active,__ATOMIC_ACQUIRE)
+                && n->q == q && n->generation == q->generation && n->event.sigev_notify == SIGEV_SIGNAL) {
+                local = n->event;
+                __atomic_store_n(&n->canceled,1,__ATOMIC_RELEASE);
+            }
+            mq_trigger(q);
+        }
     }
     mq_changed(q);
     mq_unlock(q);
+    if (local.sigev_notify == SIGEV_SIGNAL) {
+        struct notification *n = &notifications[id];
+        pthread_mutex_lock(&queue_table);
+        while (__atomic_load_n(&n->active,__ATOMIC_ACQUIRE) &&
+               __atomic_load_n(&n->canceled,__ATOMIC_ACQUIRE))
+            yarix_wait_word(&n->active,1);
+        pthread_mutex_unlock(&queue_table);
+        raise(local.sigev_signo);
+    }
     return 0;
 }
 int mq_send(mqd_t id, const char *buf, size_t len, unsigned priority) {

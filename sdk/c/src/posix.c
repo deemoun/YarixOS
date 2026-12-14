@@ -208,3 +208,7 @@ int mkstemps(char *pattern, int suffix) {
 }
 
 #include "timers.inc"
+#include "calendar.inc"
+#include "accounts.inc"
+#include "aio.inc"
+#include "shm.inc"

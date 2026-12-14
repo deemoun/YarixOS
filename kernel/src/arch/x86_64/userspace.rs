@@ -78,10 +78,10 @@ pub(super) struct ProcessState {
     event: Rc<Cell<u32>>,
     stopped: Cell<bool>,
     pending: Cell<u32>,
+    senders: core::cell::RefCell<Vec<(usize, usize, u32, Option<usize>)>>,
     before_exec: bool,
     notify_child: bool,
     signal_entry: u64,
-    interrupted: Option<alloc::boxed::Box<(Frame, FpState)>>,
     pub(super) nice: u64,
     pub(super) nofile: usize,
     pub(super) uid: u32,
@@ -122,8 +122,8 @@ impl ProcessState {
         Self {
             sandbox: Default::default(),
             linux: false, lx: Default::default(),
-            event: Default::default(), stopped: Cell::new(false), pending: Cell::new(0),
-            before_exec: false, notify_child: false, signal_entry: 0, interrupted: None,
+            event: Default::default(), stopped: Cell::new(false), pending: Cell::new(0), senders: Default::default(),
+            before_exec: false, notify_child: false, signal_entry: 0,
             parent:0,sid:1,pgid:Rc::new(Cell::new(1)),nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
             display_client: false,
@@ -223,7 +223,7 @@ fn worker_thread(current: &Thread, id: usize, frame: Frame) -> Arc<Thread> {
                 clear_tid: Default::default(),
                 poll_deadline: Default::default(),
                 signal_mask: Cell::new(current.signal_mask.get()),
-                cancel_entry: Default::default(),
+                cancel_entry: Default::default(), directed: Default::default(), interrupted: Default::default(),
                 errno_cell: Default::default(),
                 cpu_ticks: AtomicU64::new(0),
                 pid: current.pid,
@@ -264,20 +264,38 @@ pub(super) fn deliver(task: &Thread, f: &mut Frame, fp: &FpState) {
         f.rsp = (f.rsp.saturating_sub(144) & !15) + 8;
         return;
     }
-    let bits = p.pending.get();
-    if bits == 0 || task.id != task.pid || p.interrupted.is_some() || p.signal_entry == 0 { return; }
+    let directed = task.directed.get() != 0;
+    if !directed && task.id != task.pid { return; }
+    let pending = if directed { &task.directed } else { &p.pending };
+    let bits = pending.get();
+    if bits == 0 || task.interrupted.borrow().is_some() || p.signal_entry == 0 { return; }
     let sig = bits.trailing_zeros();
-    p.pending.set(bits & !(1 << sig));
-    p.interrupted = Some(alloc::boxed::Box::new((*f, *fp)));
+    pending.set(bits & !(1 << sig));
+    *task.interrupted.borrow_mut() = Some(alloc::boxed::Box::new((*f, *fp)));
     f.rdi = sig as u64;
+    f.rsi = 0;
+    f.rdx = 0;
+    f.rcx = 0;
+    f.r8 = 0;
+    let senders = p.senders.get_mut();
+    if directed {
+        f.rsi = (task.pid - 5) as u64;
+        f.rdx = p.uid as u64;
+    } else if let Some(i) = senders.iter().position(|s| s.0 == sig as usize) {
+        let (_, pid, uid, value) = senders.swap_remove(i);
+        f.rsi = pid as u64;
+        f.rdx = uid as u64;
+        f.rcx = value.unwrap_or(0) as u64;
+        f.r8 = value.is_some() as u64;
+    }
     f.rip = p.signal_entry;
     f.flags &= !(1 << 10); // SysV handlers enter with DF clear.
     // Preserve the interrupted SysV red zone and emulate a call's stack alignment.
     f.rsp = (f.rsp.saturating_sub(144) & !15) + 8;
 }
 
-fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64> {
-    if !matches!(sig, 0 | 1 | 2 | 3 | 9 | 10 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 28) {
+fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize, value: Option<usize>) -> Result<(), i64> {
+    if !matches!(sig, 0..=15 | 17..=31) {
         return Err(err::INVALID);
     }
     let id = pid.checked_add(5).ok_or(err::INVALID)?;
@@ -300,7 +318,14 @@ fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64
         if id <= 6 || state.auth != 0 || state.display_client {
             return Err(err::ACCESS);
         }
-        if matches!(sig, 17 | 28) && state.signal_entry == 0 { return Ok(()); }
+        if matches!(sig, 17 | 23 | 28) && state.signal_entry == 0 { return Ok(()); }
+        let sender = s.current.pid - 5;
+        let enqueue = || {
+            if state.pending.get() & (1 << sig) == 0 {
+                state.senders.borrow_mut().push((sig, sender, uid, value));
+                state.pending.set(state.pending.get() | (1 << sig));
+            }
+        };
         if sig == 19 || (matches!(sig, 20..=22) && state.signal_entry == 0) {
             if !state.stopped.replace(true) {
                 state.event.set(signals::STOPPED);
@@ -320,9 +345,9 @@ fn signal(s: &mut Scheduler, uid: u32, pid: usize, sig: usize) -> Result<(), i64
                     }
                 }
             }
-            if state.signal_entry != 0 { state.pending.set(state.pending.get() | (1 << sig)); }
+            if state.signal_entry != 0 { enqueue(); }
         } else if sig != 9 && state.signal_entry != 0 {
-            state.pending.set(state.pending.get() | (1 << sig));
+            enqueue();
         } else {
             stop_group(s, &t, -(sig as i64));
         }
@@ -418,8 +443,9 @@ pub(super) fn wake(s: &mut Scheduler) {
         // SAFETY: parked process state is stable under the boot CPU's interrupt gate.
         let p = unsafe { &*s.parked[i].process.get() };
         if p.stopped.get() { continue; }
-        let interrupted = p.pending.get() != 0 && p.interrupted.is_none()
-            && s.parked[i].id == s.parked[i].pid;
+        let directed = s.parked[i].directed.get() != 0;
+        let interrupted = (directed || (p.pending.get() != 0 && s.parked[i].id == s.parked[i].pid))
+            && s.parked[i].interrupted.borrow().is_none();
         let lock_ready = s.parked[i].lock_wait.get().is_some_and(|(ino, exclusive)| {
             !s.file_locks.iter().any(|(key, owner, ex)| *key == ino && (*ex || exclusive)
                 && owner.strong_count() != 0)
@@ -437,7 +463,9 @@ pub(super) fn wake(s: &mut Scheduler) {
             if interrupted {
                 // SAFETY: this task is off both queues and its saved trap frame is private.
                 let frame = unsafe { &mut *task.context.get() };
-                if frame.vector == 128 && matches!(frame.rax, sys::OBJECT_WAIT_MANY | sys::FILE_LOCK) {
+                let sleep = frame.rax == sys::FUTEX_WAIT && (directed || frame.r10 == 1);
+                if frame.vector == 128 && (sleep || matches!(frame.rax, sys::OBJECT_WAIT_MANY | sys::FILE_LOCK)) {
+                    if sleep { task.futex.set(None); }
                     // The scheduler rewound the blocked int 0x80. Complete it with EINTR.
                     frame.rip += 2;
                     frame.rax = (-err::CANCELED) as u64;
@@ -1138,10 +1166,33 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
             match a as u64 {
                 UID => p.uid as i64,
                 PID => (current.pid - 5) as i64,
-                SCHED_GET => current.schedule.load(Ordering::Relaxed) as i64,
-                SCHED_SET if valid_schedule(b as u64) => {
-                    if b != 0 && (p.uid != 0 || p.sandbox.bits() != 0) { return Err(err::ACCESS); }
-                    current.schedule.swap(b as u64, Ordering::Relaxed) as i64
+                SCHED_GET | SCHED_SET => {
+                    let target = if c >> 63 != 0 {
+                        threads().find(|(t,_)| t.pid == current.pid && t.id - 5 == !c)
+                            .ok_or(err::NOT_FOUND)?.0
+                    } else if c == 0 || c == current.pid - 5 {
+                        &current
+                    } else {
+                        let (_, peer) = peers().find(|(pid,_)| *pid == c).ok_or(err::NOT_FOUND)?;
+                        if p.sandbox.bits() != 0 || (p.uid != 0 && peer.uid != p.uid)
+                            || peer.auth != 0 || peer.display_client || c <= 1 {
+                            return Err(err::ACCESS);
+                        }
+                        threads().find(|(t,_)| t.id == t.pid && t.pid - 5 == c)
+                            .ok_or(err::NOT_FOUND)?.0
+                    };
+                    if a as u64 == SCHED_GET { target.schedule.load(Ordering::Relaxed) as i64 }
+                    else {
+                        if !valid_schedule(b as u64) { return Err(err::INVALID); }
+                        if b != 0 && (p.uid != 0 || p.sandbox.bits() != 0) { return Err(err::ACCESS); }
+                        target.schedule.swap(b as u64, Ordering::Relaxed) as i64
+                    }
+                }
+                THREAD_SIGNAL if matches!(c,0..=8 | 10..=15 | 17..=18 | 20..=31) => {
+                    let target = p.main.iter().chain(p.workers.iter()).filter_map(|w| w.upgrade())
+                        .find(|task| task.id - 5 == b && !task.terminated.get()).ok_or(err::NOT_FOUND)?;
+                    if c != 0 { target.directed.set(target.directed.get() | (1 << c)); }
+                    0
                 }
                 CALLER_TID => (current.id - 5) as i64,
                 CANCEL_THREAD if (abi::limits::USER_MIN..(1usize << 47)).contains(&c) => {
@@ -1156,8 +1207,8 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     p.signal_entry = b as u64;
                     0
                 }
-                SIGNAL_RETURN if current.id == current.pid => {
-                    let saved = p.interrupted.take().ok_or(err::INVALID)?;
+                SIGNAL_RETURN => {
+                    let saved = current.interrupted.borrow_mut().take().ok_or(err::INVALID)?;
                     *f = saved.0;
                     *fp = saved.1;
                     return Ok(Some(f.rax as i64));
@@ -1174,7 +1225,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 }
                 FORK => {
                     if p.sandbox.bits() != 0
-                        || p.auth != 0 || p.display_client || current.id != current.pid {
+                        || p.auth != 0 || p.display_client {
                         return Err(err::UNSUPPORTED);
                     }
                     if s.queue.len() + s.parked.len() >= 64 { return Err(err::LIMIT); }
@@ -1293,7 +1344,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                         .map(|(pid,_)| pid).collect();
                     let mut result = Err(err::NOT_FOUND);
                     for pid in ids {
-                        let sent = signal(s, p.uid, pid, c);
+                        let sent = signal(s, p.uid, pid, c, None);
                         if result.is_err() { result = sent; }
                     }
                     result?;
@@ -1311,8 +1362,12 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                     s.parked.push(current.clone());
                     return Ok(None);
                 }
+                SIGNAL_QUEUE => {
+                    signal(s, p.uid, b >> 8, b & 255, Some(c))?;
+                    0
+                }
                 SIGNAL => {
-                    signal(s, p.uid, b, c)?;
+                    signal(s, p.uid, b, c, None)?;
                     0
                 }
                 CRASH_TRACE => {

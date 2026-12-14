@@ -58,3 +58,11 @@ lldiv_t lldiv(long long, long long);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+long labs(long);
+#ifdef __cplusplus
+}
+#endif

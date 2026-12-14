@@ -1,67 +1,97 @@
-# Native Open POSIX results
+# Native Open POSIX results after Phase 16
 
-The December 13, 2026 run used the [Open POSIX Test Suite in LTP 20240930](https://github.com/linux-test-project/ltp/tree/20240930/testcases/open_posix_testsuite)
-with the native YarixOS C SDK. Both architectures attempted all 2,037
-cases selected by upstream scripts/locate-test. Every linked program and
-numbered shell script ran in QEMU. No guest timed out or exited prematurely.
+On December 13, 2026, both architectures attempted all 2,037 cases
+selected by scripts/locate-test in the [Open POSIX Test Suite from LTP
+20240930](https://github.com/linux-test-project/ltp/tree/20240930/testcases/open_posix_testsuite).
+The native YarixOS C SDK linked 1,501 guest programs per architecture,
+up from 770 in the Phase 15 run. The full run below retains timeouts,
+abnormal exits and unresolved results. No narrower retry replaced a result.
 
-| Outcome | ARM64 | x86_64 |
+| Outcome | ARM64 | x86-64 |
 |---|---:|---:|
-| Compilation error | 1,003 | 1,003 |
-| Build-only pass | 130 | 130 |
-| Compiled program pass | 730 | 728 |
+| Compilation error | 173 | 173 |
+| Link error | 0 | 0 |
+| Build-only pass | 229 | 229 |
+| Compiled program pass | 1,324 | 1,323 |
 | Shell assertion pass | 134 | 134 |
-| Unsupported | 24 | 24 |
-| Unresolved | 12 | 14 |
-| Untested | 3 | 3 |
-| Failed | 1 | 1 |
+| Unsupported | 37 | 37 |
+| Unresolved | 65 | 65 |
+| Untested | 42 | 42 |
+| Failed | 10 | 12 |
+| Timeout | 20 | 19 |
+| Exit 129 | 1 | 1 |
+| Exit 139 | 2 | 0 |
+| Exit 142 | 0 | 2 |
 | Total | 2,037 | 2,037 |
 
-[Full results](posix-full-results.csv) list each upstream case once. Of
-770 compiled guest programs, 730 passed on ARM64 and 728 on x86-64.
-The shell scripts mostly refer to assertions covered elsewhere. Treat
-their exit codes separately when estimating coverage. These results do
-not establish POSIX certification.
+The [full results](posix-full-results.csv) list each upstream case once.
+The [interface results](posix-interface-results.csv) cover 1,573 direct
+interface sources including two test framework files excluded by upstream.
+The 132 direct compilation errors include those two helpers. The additional
+selection contributed 43 compilation errors. Both counts are per target.
 
-The [historical interface selection](posix-interface-results.csv) lists
-all 1,573 direct interface C sources, including two helper files under
-testfrmw excluded from upstream totals. The full report uses the latest
-complete runs without substituting results from narrower retries.
+## Changes since Phase 15
 
-## Remaining gaps
+| Metric | ARM64 before | ARM64 now | x86-64 before | x86-64 now |
+|---|---:|---:|---:|---:|
+| Compilation errors | 1,003 | 173 | 1,003 | 173 |
+| Guest program passes | 730 | 1,324 | 728 | 1,323 |
+| All passing outcomes | 994 | 1,687 | 992 | 1,686 |
+| Guest passes / linked programs | 94.8% | 88.2% | 94.5% | 88.1% |
 
-- Both guests failed sem_unlink/4-1. The upstream source passes an
-  uninitialized character array as the name. It expects ENOENT, but
-  the input does not reliably designate a nonexistent semaphore.
-- The only differences were mq_notify/4-1 and shm_open/5-1. Both passed
-  on ARM64. On x86-64 the first reported an unresolved notification
-  check and the second reported errno 24 from fork.
-- Missing headers include aio.h, pwd.h and sys/shm.h. Other compilation
-  errors include missing declarations, constants and types. Unsupported,
-  unresolved and untested outcomes remain open.
-- See [Phase 15](phase15-posix.md) for behavior and limitations. The
-  native POSIX and packaged workbench regressions passed on both targets.
-  The offline kernel and userspace suites passed 152 and 301 tests.
-  The sandbox denied the HTTP listener for network-enabled tests.
+The new run adds 595 passing programs on ARM64 and 596 on x86-64.
+Each architecture also has one formerly passing program marked unresolved.
+Many newly linked programs exercise previously untested paths. Counts
+of passing outcomes include shell probes that can refer to other assertions.
+These figures do not measure POSIX certification or independent feature coverage.
 
-## Reproduce
+## Seven differences between architectures
 
-Build current release media first. From the repository root run
+| Interface case | ARM64 | x86-64 |
+|---|---|---|
+| aio_cancel/5-1 | pass | unresolved |
+| fork/1-1 | unresolved | fail |
+| mq_timedsend/5-2 | timeout | fail |
+| munmap/1-1 | exit 139 | exit 142 |
+| munmap/1-2 | exit 139 | exit 142 |
+| pthread_setcancelstate/2-1 | unresolved | pass |
+| timer_create/8-1 | pass | unresolved |
+
+The ARM64 cancellation case passed in an isolated rerun. The x86-64 timer
+case remained unresolved with EINTR during wait after SIGALRM. Both were
+passing in Phase 15. The previous differences in mq_notify/4-1 and
+shm_open/5-1 now pass on both targets. The shm_open/23-1 stress test
+attempts 1,000 concurrent processes and remains unresolved in isolation.
+
+## Remaining work
+
+- Real-time signals, thread priority protocols, credential-changing calls,
+  resource limits and memory locking account for many compilation errors.
+- Investigate interrupted waits, cancellation races, queue deadlines and
+  timer delivery. Review the munmap probes separately from ordinary failures.
+- The Phase 16 target of fewer than 200 compilation errors was met.
+  The targets of 85% overall passing outcomes, 97% passing guest programs
+  and identical outcomes across both architectures remain open.
+
+## Reproduction
+
+See [Phase 16](phase16-posix.md) for the builds, native regression tests
+and API limitations. The recorded run used these commands in separate
+terminals with independent temporary 1 GiB guests.
 
 ```sh
-set -e
-for arch in aarch64 x86_64; do
-    sdk/install "$arch"
-    python3 xtask/tests/posix_suite.py "$arch"
-    python3 xtask/tests/workbench.py "$arch" --image
-done
-python3 xtask/tests/open_posix.py both --full --run
-python3 xtask/tests/posix_report.py
+python3 xtask/tests/open_posix.py aarch64 --full --run --guests 4
+python3 xtask/tests/open_posix.py x86_64 --full --run --guests 3
 ```
 
-The harness verifies the pinned archive digest and uses disposable
-1 GiB guests in batches of up to 150 cases. The direct and additional
-cases write report.json and results.json under target/posix-upstream/full/ARCH
-and target/posix-upstream/full/extra/ARCH. Use --full --reuse --run --resume
-only with unchanged binaries. The report checks coverage against upstream
-discovery and rejects missing or stale result keys.
+After both runs finish, run `python3 xtask/tests/posix_report.py`.
+The report checks coverage against upstream discovery and rejects missing
+or stale result keys. Raw report.json and results.json files are under
+target/posix-upstream/full/ARCH and target/posix-upstream/full/extra/ARCH.
+Host load can affect timing. Use --reuse --run --resume only with unchanged
+binaries, selection and media.
+
+The native regression suite and packaged Workbench passed on both targets.
+The x86 desktop booted through UEFI and BIOS. The offline QEMU checks passed
+152 kernel tests and 301 userspace tests. The host sandbox denied the HTTP
+listener for network-enabled checks.

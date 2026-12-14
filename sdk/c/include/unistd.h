@@ -82,3 +82,27 @@ int gethostname(char *, size_t);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int pause(void);
+unsigned alarm(unsigned);
+#ifdef __cplusplus
+}
+#endif
+#define _SC_REALTIME_SIGNALS 31
+#define _SC_THREAD_ATTR_STACKADDR 67
+#define _SC_THREAD_ATTR_STACKSIZE 68
+#define _SC_THREAD_STACK_MIN 75
+#define _SC_THREAD_PROCESS_SHARED 82
+#define _SC_CPUTIME 138
+#define _SC_THREAD_CPUTIME 139
+#define _SC_MONOTONIC_CLOCK 149
+#define _SC_TIMER_MAX 35
+#define _SC_MAPPED_FILES 16
+#define _SC_CLOCK_SELECTION 137
+#define _SC_ASYNCHRONOUS_IO 12
+#define _SC_AIO_MAX 24
+#define _SC_AIO_PRIO_DELTA_MAX 25
+#define _SC_AIO_LISTIO_MAX 23

@@ -53,8 +53,8 @@ recovery. Keep the buffer live until disabled. The minimum is 8192 bytes.
 Native fork uses copy-on-write and can run from the main thread while workers
 exist. Only the caller continues in the child. ARM64 invalidates private
 writable translations under the VM lock before publishing new layers.
-The PC port serializes the snapshot on the boot CPU and still requires the
-main thread. Sandbox restrictions remain. Runtime lock contention can return
+The PC port serializes the snapshot on the boot CPU. [Phase 16](phase16-posix.md)
+also permits worker callers. Sandbox restrictions remain. Runtime lock contention can return
 EAGAIN. Use async-signal-safe operations in the child until exec or _exit.
 
 pthread_atfork runs prepare hooks in reverse order and parent or child hooks
