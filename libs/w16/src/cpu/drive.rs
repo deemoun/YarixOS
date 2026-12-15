@@ -8,6 +8,7 @@ use alloc::{
 #[derive(Default)]
 pub(super) struct Drive {
     pub(super) registered: bool,
+    dirty: bool,
     pub(super) media_descriptor: Option<u16>,
     pub(super) last_error: u16,
     pub(super) dta: Option<(u16, u16)>,
@@ -25,6 +26,18 @@ pub(super) struct Drive {
     active: Option<(String, usize, bool)>,
 }
 impl Drive {
+    pub(super) fn checkpoint(&mut self, host: &mut impl Host) -> Result<()> {
+        if self.dirty && (self.registered || self.install_dir.is_some()) {
+            host.save_drive(self.snapshot())?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn scratch(path: &str) -> bool {
+        path == "TEMP" || path.starts_with("TEMP\\") || path == "NOTE.TXT"
+    }
+
     pub(super) fn mount(
         &mut self,
         dir: String,
@@ -103,10 +116,13 @@ impl Drive {
             return false;
         }
         if self.package.remove(path).is_some() {
+            self.dirty = true;
             self.hidden.insert(path.into());
             return true;
         }
-        self.files.remove(path).is_some()
+        let removed = self.files.remove(path).is_some();
+        self.dirty |= removed && !Self::scratch(path);
+        removed
     }
     pub(super) fn rename(&mut self, from: &str, to: String) -> bool {
         if from == "NOTE.TXT"
@@ -120,6 +136,7 @@ impl Drive {
             return false;
         }
         if let Some(bytes) = self.files.remove(from) {
+            self.dirty |= !Self::scratch(&to) || !Self::scratch(from);
             self.files.insert(to, bytes);
             return true;
         }
@@ -127,6 +144,7 @@ impl Drive {
             && self.files.len() < 256
             && self.files.values().map(Vec::len).sum::<usize>() + bytes.len() <= 8 * 1024 * 1024
         {
+            self.dirty = true;
             self.files.insert(to, bytes.clone());
             return self.delete(from);
         }
@@ -136,7 +154,7 @@ impl Drive {
     pub(super) fn snapshot(&self) -> Vec<u8> {
         let mut out = b"W16D1".to_vec();
         let mut put = |tag: u8, k: &str, v: &[u8]| {
-            if k == "TEMP" || k.starts_with("TEMP\\") || k == "NOTE.TXT" {
+            if Self::scratch(k) {
                 return;
             }
             out.extend([tag, k.len() as u8]);
@@ -225,6 +243,7 @@ impl Drive {
         {
             return false;
         }
+        self.dirty |= !Self::scratch(&path);
         self.files.insert(path, data.to_vec());
         true
     }
@@ -253,6 +272,7 @@ impl Drive {
             if self.package.contains_key(path) {
                 return false;
             }
+            self.dirty |= !Self::scratch(path);
             self.files.insert(path.into(), Vec::new());
         } else if !self.files.contains_key(path) && !self.package.contains_key(path) {
             return false;
@@ -346,6 +366,7 @@ impl Drive {
             file.resize(end, 0)
         }
         file[*pos..end].copy_from_slice(src);
+        self.dirty |= !Self::scratch(name);
         *pos = end;
         Some(src.len())
     }

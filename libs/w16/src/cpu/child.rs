@@ -86,7 +86,7 @@ impl Child {
             });
         }
     }
-    fn render(&self, ops: &mut Vec<Draw>, foreground: bool) {
+    fn render(&self, ops: &mut Vec<Draw>, foreground: bool, painted: bool) {
         let [_, _, w, h] = self.rect;
         let gray = 0xc0c0c0;
         let mut x = 3;
@@ -178,7 +178,7 @@ impl Child {
             }
             _ => return,
         }
-        if self.class != "TPAGE" && !self.title.is_empty() {
+        if self.class != "TPAGE" && !self.title.is_empty() && !(painted && self.list.is_some()) {
             ops.push(Draw::Text(x, y, self.title.replace('&', ""), 14, 0))
         }
     }
@@ -451,7 +451,11 @@ impl Cpu {
                     if selected { 0xffffff } else { 0 },
                 ));
             } else {
-                c.render(out, 0x400 + i as u16 == self.user.workspace.active);
+                c.render(
+                    out,
+                    0x400 + i as u16 == self.user.workspace.active,
+                    !self.surface_ops(Some(i)).is_empty(),
+                );
             }
             out.extend_from_slice(self.surface_ops(Some(i)));
             if let Some(Some((width, pixels))) = self

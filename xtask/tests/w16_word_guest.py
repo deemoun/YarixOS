@@ -9,7 +9,7 @@ from w16_word import prepare
 
 
 def document_round_trip(folder, disk):
-    """Save through the real menus and compare both lines after a cold boot."""
+    """Interrupt Word after Ctrl+S and compare both lines after a cold boot."""
     def seed(target):
         shutil.copyfile(disk, target)
 
@@ -41,31 +41,40 @@ def document_round_trip(folder, disk):
                     time.sleep(.35)
 
             def lines():
-                rgb = screenshot(monitor, work / "document.ppm")
+                path = work / "document.ppm"
+                path.unlink(missing_ok=True)
+                rgb = screenshot(monitor, path)
                 # Ignore the selection background and the caret below the text.
                 return [tuple(rgb[(row * 1280 + col) * 3] < 130
                               for row in range(top, top + 11) for col in range(344, 390))
                         for top in (214, 227)]
 
             keys("ret")
-            if not reopen:
+            if reopen:
+                keys("alt-f")
+                click(348, 157)
+                keys(*"yarix", "ret")
+                time.sleep(1)
+                assert lines() == expected, "Ctrl+S document changed after forced stop"
+                keys("alt-f4")
+                wait_for(guest, b"probe finished, code 0")
+            else:
                 click(440, 240)
-                keys(*"hello", "ret", *"word")
+                keys(*"hello", "ctrl-s", *"yarix", "ret")
+                time.sleep(.6)
+                keys("ret", *"word")
                 expected = lines()
                 assert all(sum(line) > 25 for line in expected)
-            keys("alt-f")
-            click(348, 157 if reopen else 200)  # File > Open or Save
-            keys(*"yarix", "ret")
-            time.sleep(1)
-            if reopen:
-                assert lines() == expected, "document text changed after reboot"
-            keys("alt-f4")
-            wait_for(guest, b"probe finished, code 0")
-            if not reopen:
+                keys("ctrl-s")
+                # No WM_CLOSE, shutdown or post-exit disk flush. A later
+                # unsaved edit must not leak into the recovered document.
+                keys("x")
+                time.sleep(1)
+                assert lines() != expected, "post-save edit was not processed"
                 monitor.sendall(b"stop\n")
                 time.sleep(.3)
                 shutil.copyfile(work / "data.img", disk)
-    print("Word 6 saved and reopened two lines across a cold boot")
+    print("Word 6 Ctrl+S survived a forced stop and cold boot")
 
 
 def run():
@@ -112,6 +121,60 @@ def run():
             typed = capture("typed")
             for y in (214, 227):
                 assert ink(typed, y) > ink(blank, y) + 25, f"no visible text near row {y}"
+            # Crossing the ruler into the toolbar enters a nested guest
+            # message loop. A click must interrupt hover tracking promptly.
+            def pixels(rgb, left, top, right, bottom):
+                return b"".join(rgb[(row * 1280 + left) * 3:(row * 1280 + right) * 3]
+                                for row in range(top, bottom))
+
+            def borders(rgb):
+                return pixels(rgb, 325, 185, 800, 205)
+
+            def move(direction):
+                for dx, dy in [(60, -54), (60, -19)] + [(60, 0)] * 6 + [(10, 0)]:
+                    monitor.sendall(f"mouse_move {direction * dx} {direction * dy}\n".encode())
+                    time.sleep(.04)
+
+            move(1)
+            for toggle in range(4):
+                monitor.sendall(b"mouse_button 1\n")
+                time.sleep(.06)
+                monitor.sendall(b"mouse_button 0\n")
+                start = time.monotonic()
+                for attempt in range(12):
+                    frame = capture(f"toolbar-{toggle}-{attempt}")
+                    changed = sum(a != b for a, b in zip(borders(typed), borders(frame)))
+                    if (changed > 5000) == (toggle % 2 == 0):
+                        break
+                    time.sleep(.04)
+                else:
+                    raise AssertionError("Borders toolbar did not repaint")
+                assert time.monotonic() - start < 2, "toolbar hover blocked input"
+                time.sleep(.3)
+                frame = capture(f"labels-{toggle}")
+                for rect in [(850, 130, 880, 145), (451, 160, 510, 174), (330, 160, 380, 174)]:
+                    assert pixels(frame, *rect) == pixels(typed, *rect), "toolbar text changed"
+            move(-1)
+            print("Word 6 repeated Borders toggles and toolbar labels passed")
+            # Cross a viewport boundary with distinct numbered lines. Verify
+            # the copied top rows as well as the newly exposed ones in pixels.
+            for i in range(60):
+                for key in ("ret", *f"{i:02}"):
+                    monitor.sendall(f"sendkey {key} 35\n".encode())
+                    time.sleep(.11)
+            time.sleep(1)
+            keys("ctrl-home")
+            def rows(name):
+                rgb = capture(name)
+                return [ink(rgb, 214 + 13 * i) for i in range(25)]
+
+            first = rows("home")
+            keys("pgdn")
+            second = rows("next")
+            assert min(second) > 8 and second != first, (first, second)
+            keys("pgup")
+            assert rows("back") == first, "Page Up did not restore the document"
+            print("Word 6 Page Down and Page Up passed")
             keys("alt-f4")
             # Choose No in Word's own save prompt. No changes to the source media.
             for dx, dy in [(55, 45), (55, 45), (53, 46)]:

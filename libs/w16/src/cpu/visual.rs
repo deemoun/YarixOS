@@ -1,6 +1,7 @@
 use super::*;
 mod extra;
 mod raster;
+mod scroll;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FontEffects {
     pub bold: bool,
@@ -253,6 +254,26 @@ impl Graphics {
             | Draw::Bitmap(x, y, ..) => point(x, y),
             Draw::Clip(_) => {}
         }
+        // A ruler may reissue the same labels after every scroll without
+        // erasing them. Only fold runs uninterrupted by other drawing.
+        if matches!(
+            op,
+            Draw::Text(..) | Draw::FixedText(..) | Draw::StyledText(..)
+        ) && self
+            .ops
+            .iter()
+            .rev()
+            .take(16)
+            .take_while(|d| {
+                matches!(
+                    d,
+                    Draw::Text(..) | Draw::FixedText(..) | Draw::StyledText(..)
+                )
+            })
+            .any(|d| d == &op)
+        {
+            return Ok(1);
+        }
         // Two adjacent inversions of the same area restore the original pixels.
         if matches!(op, Draw::Invert(..) | Draw::XorRect(..)) && self.ops.last() == Some(&op) {
             self.ops.pop();
@@ -275,21 +296,39 @@ impl Graphics {
                 })
                 .unwrap_or(false)
         {
+            let mut clip = None;
+            // A later raster scroll can still read a repainted source.
+            // Keep only commands intersecting the source envelope.
+            let mut source: Option<[i16; 4]> = None;
+            for item in &self.ops {
+                if let Draw::Scroll(x, y, u, v, ..) = *item {
+                    source = Some(match source {
+                        None => [x, y, u, v],
+                        Some([a, b, c, d]) => [a.min(x), b.min(y), c.max(u), d.max(v)],
+                    });
+                }
+            }
             self.ops.retain(|prev| {
-                let (x, y, right, bottom) = match prev {
-                    Draw::Rect(x, y, u, v, ..) => (*x, *y, *u, *v),
-                    Draw::Text(x, y, text, h, _)
-                    | Draw::FixedText(x, y, text, h, _)
-                    | Draw::StyledText(x, y, text, h, ..) => (
-                        *x,
-                        *y,
-                        x.saturating_add((text.len() * h.div_ceil(2) as usize).min(32767) as i16),
-                        y.saturating_add(*h as i16),
-                    ),
-                    _ => return true,
+                if let Draw::Clip(area) = prev {
+                    clip = *area;
+                    return true;
+                }
+                let Some([x, y, u, v]) = scroll::bounds(prev) else {
+                    return true;
                 };
-                x < *l || y < *t || right > *r || bottom > *b
+                let [a, c, d, e] = clip.unwrap_or([x, y, u, v]);
+                let [left, top, right, bottom] = [x.max(a), y.max(c), u.min(d), v.min(e)];
+                left < *l
+                    || top < *t
+                    || right > *r
+                    || bottom > *b
+                    || source.is_some_and(|[sx, sy, su, sv]| {
+                        left < su && top < sv && right > sx && bottom > sy
+                    })
             });
+        }
+        if scroll::translate(&mut self.ops, &op, 3072) {
+            return Ok(1);
         }
         // Each drawing command can now have a scoped clip and restore.
         if self.ops.len() >= 3072 {
@@ -745,10 +784,12 @@ impl Cpu {
                         } else if let Some(c) =
                             self.user.children.get_mut(id.wrapping_sub(0x400) as usize)
                         {
-                            if c.ops.len() >= 1024 {
-                                return Err(Error::Limit);
+                            if !scroll::translate(&mut c.ops, &op, 1024) {
+                                if c.ops.len() >= 1024 {
+                                    return Err(Error::Limit);
+                                }
+                                c.ops.push(op)
                             }
-                            c.ops.push(op)
                         } else {
                             return Ok(0);
                         }
@@ -1691,6 +1732,28 @@ impl Cpu {
                 let a = self.pop()?;
                 self.pop()?;
                 Ok(core::mem::replace(&mut self.graphics.align, a))
+            }
+            FillRgn => {
+                let brush = self.pop()?;
+                let region = self.pop()?;
+                let dc = self.pop()?;
+                let Some(parts) = self.graphics.shape(region) else {
+                    return Ok(0);
+                };
+                let memory = self.graphics.memory_index(dc).is_some();
+                if !memory && !self.active_dc(dc) {
+                    return Ok(0);
+                }
+                let color = self.graphics.color(brush, 0xffffff);
+                for rect in parts {
+                    if memory {
+                        self.graphics.memory_rect(dc, rect, Some(color), None);
+                    } else {
+                        let [l, t, r, b] = rect;
+                        self.graphics.record(Draw::Rect(l, t, r, b, color, color))?;
+                    }
+                }
+                Ok(1)
             }
             InvertRgn => {
                 let region = self.pop()?;

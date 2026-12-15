@@ -1119,13 +1119,23 @@ fn list_selection_and_subclass_forwarding() {
             [1, 2, 90, 48],
         ))
         .unwrap();
-    c.buffer((ds, 32), 4).unwrap().copy_from_slice(b"abc\0");
+    c.buffer((ds, 32), 4).unwrap().copy_from_slice(b"a\x96c\0");
     for i in 0..3 {
         assert_eq!(
             call(&mut c, Api::SendMessage, &[h, 0x401, 0, ds, 32], &mut host),
             i
         );
     }
+    assert_eq!(
+        call(&mut c, Api::SendMessage, &[h, 0x40b, 0, 0, 0], &mut host),
+        3
+    );
+    c.buffer((ds, 64), 5).unwrap().fill(0xff);
+    assert_eq!(
+        call(&mut c, Api::SendMessage, &[h, 0x40a, 0, ds, 64], &mut host),
+        3
+    );
+    assert_eq!(c.buffer((ds, 64), 5).unwrap(), b"a\x96c\0\xff");
     call(&mut c, Api::SendMessage, &[h, 0x41c, 1, 2, 1], &mut host);
     assert_eq!(
         call(&mut c, Api::SendMessage, &[h, 0x411, 0, 0, 0], &mut host),
@@ -1437,4 +1447,93 @@ fn destroyed_popup_releases_nested_dcs_back_to_document() {
     );
     assert_eq!(c.graphics.active_child(), Some((doc - 0x400) as usize));
     assert!(matches!(c.graphics.ops.as_slice(),[Draw::Text(_,_,s,..)] if s=="sample"));
+}
+
+#[test]
+fn child_from_point_uses_parent_coordinates_and_immediate_z_order() {
+    let mut c = cpu();
+    let mut add = |parent, style, rect| {
+        c.add_child(Child::new(
+            String::new(),
+            (0, 0),
+            0,
+            parent,
+            "Panel",
+            (style, 0),
+            rect,
+        ))
+        .unwrap()
+    };
+    let panel = add(1, 0x5000, [90, 60, 100, 40]);
+    let back = add(panel, 0x5000, [5, 3, 40, 20]);
+    let front = add(panel, 0x4800, [5, 3, 40, 20]);
+    add(front, 0x5000, [0, 0, 40, 20]);
+    let hit = |c: &mut Cpu, x, y| {
+        call(
+            c,
+            Api::ChildWindowFromPoint,
+            &[panel, y, x],
+            &mut Mock::default(),
+        )
+    };
+    assert_eq!(hit(&mut c, 5, 3), front);
+    assert_eq!(hit(&mut c, 45, 3), panel);
+    assert_eq!(hit(&mut c, 100, 3), 0);
+    assert_eq!(hit(&mut c, 0, 65535), 0);
+    c.user.children[(front - 0x400) as usize].destroyed = true;
+    assert_eq!(hit(&mut c, 5, 3), back);
+}
+
+#[test]
+fn fill_region_uses_supplied_brush_and_bounds() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let region = call(&mut c, Api::CreateRectRgn, &[3, 4, 16, 19], &mut host);
+    assert_eq!(call(&mut c, Api::FillRgn, &[1, region, 504], &mut host), 1);
+    assert_eq!(c.graphics.ops.last(), Some(&Draw::Rect(3, 4, 16, 19, 0, 0)));
+}
+
+#[test]
+fn checkpoint_is_atomic_at_host_boundary_and_retries_failed_writes() {
+    #[derive(Default)]
+    struct Storage {
+        fail: bool,
+        saves: Vec<Vec<u8>>,
+    }
+    impl Host for Storage {
+        fn message(&mut self, _: &str, _: &str) -> Result<u16> {
+            unreachable!()
+        }
+        fn save_drive(&mut self, data: Vec<u8>) -> Result<()> {
+            if self.fail {
+                return Err(Error::Limit);
+            }
+            self.saves.push(data);
+            Ok(())
+        }
+    }
+    let mut d = drive::Drive::default();
+    d.registered = true;
+    let mut h = Storage::default();
+    assert!(d.open(r"TEMP\WORK.TMP", true, &mut h));
+    assert_eq!(d.write(b"scratch", &mut h), Some(7));
+    assert!(d.close(&mut h));
+    d.checkpoint(&mut h).unwrap();
+    assert!(h.saves.is_empty());
+    assert!(d.rename(r"TEMP\WORK.TMP", "TEST.DOC".into()));
+    d.checkpoint(&mut h).unwrap();
+    d.checkpoint(&mut h).unwrap();
+    assert_eq!(h.saves.len(), 1);
+    assert!(d.open("TEST.DOC", true, &mut h));
+    assert_eq!(d.write(b"new", &mut h), Some(3));
+    h.fail = true;
+    assert_eq!(d.checkpoint(&mut h), Err(Error::Limit));
+    h.fail = false;
+    d.checkpoint(&mut h).unwrap();
+    let mut restored = drive::Drive::default();
+    for (image, text) in h.saves.iter().zip([b"scratch".as_slice(), b"new"]) {
+        restored.restore(image).unwrap();
+        assert_eq!(restored.files["TEST.DOC"], text);
+    }
+    assert_eq!(h.saves.len(), 2);
 }

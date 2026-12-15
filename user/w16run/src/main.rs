@@ -95,6 +95,7 @@ struct Edit {
     drawing: Vec<Draw>,
     viewport: visual::Viewport,
     blocked: &'static [u16],
+    published_text: Option<String>,
     paste_wait: Option<u16>,
     local_bitmap: bool,
     paste_text: Option<(u16, String)>,
@@ -331,7 +332,12 @@ impl App for Edit {
                     if self.pending.len() >= 256 {
                         return;
                     }
-                    self.paste_text = Some((id, s));
+                    // A desktop echo is only a preview. Leave the full guest
+                    // clipboard and its private formatting handles intact.
+                    if self.published_text.as_ref() != Some(&s) {
+                        self.published_text = None;
+                        self.paste_text = Some((id, s));
+                    }
                     [0x111, id, 0, 0]
                 }
                 CanvasEvent::KeyDown { key, .. } | CanvasEvent::KeyUp { key, .. } => {
@@ -435,7 +441,14 @@ impl App for Edit {
             event[2] = x;
             event[3] = y;
         }
-        if self.pending.len() < 256 {
+        // A burst of hover reports must not queue a full redraw per pixel.
+        // Keep drag samples and all transitions in their original order.
+        if event[..2] == [0x200, 0]
+            && let Some(last) = self.pending.back_mut()
+            && last[..2] == [0x200, 0]
+        {
+            *last = event;
+        } else if self.pending.len() < 256 {
             self.pending.push_back(event);
         }
     }
@@ -1003,7 +1016,12 @@ impl Host for Desktop<'_> {
             let (ui, app) = w.parts();
             ui.focus(app.area);
             ui.request(match text {
-                Some(s) => Request::SetClipboard(s.replace("\r\n", "\n")),
+                Some(s) => {
+                    let mut preview = s.replace("\r\n", "\n");
+                    preview.truncate(preview.floor_char_boundary(yarixos_proto::MAX_CLIPBOARD));
+                    app.published_text = Some(preview.clone());
+                    Request::SetClipboard(preview)
+                }
                 None => Request::GetClipboard,
             });
         }
@@ -1270,6 +1288,7 @@ impl Host for Desktop<'_> {
                         drawing: Vec::new(),
                         viewport: visual::Viewport::new(frame.size),
                         local_bitmap: false,
+                        published_text: None,
                         paste_wait: None,
                         paste_text: None,
                         modifiers: Modifiers::default(),

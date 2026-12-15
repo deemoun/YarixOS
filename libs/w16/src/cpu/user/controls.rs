@@ -120,6 +120,31 @@ impl Cpu {
                 self.reg[2] = (t >> 16) as u16;
                 Ok(t as u16)
             }
+            ChildWindowFromPoint => {
+                let (y, x) = self.ptr()?;
+                let parent = self.pop()?;
+                if self.child_origin(parent).is_none() {
+                    return Ok(0);
+                }
+                let (w, h) = self.child_size(parent);
+                if x >= w || y >= h {
+                    return Ok(0);
+                }
+                // POINT is relative to the parent client. Include hidden and
+                // disabled immediate children, unlike screen hit testing.
+                for (i, c) in self.child_order().rev() {
+                    if c.parent != parent || c.destroyed {
+                        continue;
+                    }
+                    let [l, t, width, height] = c.rect;
+                    if (0..i32::from(width)).contains(&(i32::from(x) - i32::from(l)))
+                        && (0..i32::from(height)).contains(&(i32::from(y) - i32::from(t)))
+                    {
+                        return Ok(0x400 + i as u16);
+                    }
+                }
+                Ok(parent)
+            }
             WindowFromPoint => {
                 let (y, x) = self.ptr()?;
                 Ok(self.handle_at(x as i16, y as i16))

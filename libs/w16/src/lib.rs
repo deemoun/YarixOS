@@ -175,6 +175,7 @@ enum Api {
     GetDlgCtrlID,
     DragObject,
     WindowFromPoint,
+    ChildWindowFromPoint,
     GetMessageTime,
     CallMsgFilter,
     GetClipboardFormatName,
@@ -502,6 +503,7 @@ enum Api {
     CheckRadioButton,
 
     InvertRect,
+    FillRgn,
     InvertRgn,
     FrameRect,
 
@@ -994,6 +996,7 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 335, b"GETINPUTSTATE", Api::GetInputState),
     (b"USER", 258, b"MAPWINDOWPOINTS", Api::MapWindowPoints),
     (b"GDI", 469, b"GETBRUSHORGEX", Api::GetBrushOrgEx),
+    (b"GDI", 40, b"FILLRGN", Api::FillRgn),
     (b"GDI", 42, b"INVERTRGN", Api::InvertRgn),
     (b"GDI", 149, b"GETBRUSHORG", Api::GetBrushOrg),
     (b"GDI", 162, b"GETBITMAPDIMENSION", Api::GetBitmapDimension),
@@ -1096,6 +1099,12 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     ),
     (b"USER", 127, b"VALIDATERECT", Api::ValidateRect),
     (b"USER", 190, b"GETUPDATERECT", Api::GetUpdateRect),
+    (
+        b"USER",
+        191,
+        b"CHILDWINDOWFROMPOINT",
+        Api::ChildWindowFromPoint,
+    ),
     (b"USER", 237, b"GETUPDATERGN", Api::GetUpdateRgn),
     (b"USER", 70, b"SETCURSORPOS", Api::SetCursorPos),
     (b"COMMDLG", 15, b"CHOOSEFONT", Api::ChooseFont),

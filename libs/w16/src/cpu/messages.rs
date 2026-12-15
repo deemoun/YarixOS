@@ -14,6 +14,7 @@ pub(super) struct Messages {
     pub(super) caret: Option<Caret>,
     pub(super) interval: u16,
     idle_peek: u8,
+    nested_peeks: u8,
     pub(super) click: Option<(u16, u16, u16, u64)>,
     queue: VecDeque<Msg>,
     timers: Vec<Timer>,
@@ -545,9 +546,18 @@ impl Cpu {
                         }
                         continue;
                     }
+                    // A one-off probe in a callback must not advance scripted
+                    // input. Repeated nested peeks, however, are a modal loop
+                    // (e.g. toolbar hover tracking) and need fresh mouse input.
+                    let nested = peek && self.depth != 0 && self.user.capture == 0;
+                    self.messages.nested_peeks = if nested {
+                        self.messages.nested_peeks.saturating_add(1)
+                    } else {
+                        0
+                    };
                     if !self.user.visible
                         || !self.user.frame
-                        || (peek && self.depth != 0 && self.user.capture == 0 && !waiting)
+                        || (nested && self.messages.nested_peeks <= 3)
                     {
                         if peek {
                             return Ok(0);
@@ -565,6 +575,12 @@ impl Cpu {
                         return Ok(0);
                     }
                     polled = true;
+                    // A top-level input boundary follows the guest's save command,
+                    // including replace-by-rename. Never publish a nested dialog's
+                    // partially written document from inside its callback.
+                    if self.depth == 0 {
+                        self.drive.checkpoint(host)?;
+                    }
                     let mut overlay = Vec::new();
                     if let Some(template) = &self.user.frame_controls {
                         overlay = self.surface_ops(None).to_vec();
@@ -595,7 +611,11 @@ impl Cpu {
                     // Yield on consecutive empty polls. Wake for input, a timer or a caret blink.
                     // Some guests split idle layout over several PeekMessage calls.
                     let wait = peek && self.messages.idle_peek >= 8;
-                    let blink = now.saturating_add(530);
+                    // Give incremental layout a few short timed wakeups before
+                    // backing off to the normal idle interval. Input wakes us early.
+                    let shift = self.messages.idle_peek.saturating_sub(8).min(9);
+                    let wake =
+                        now.saturating_add((2u64 << shift).min(if nested { 16 } else { 530 }));
                     let attention;
                     let title = if self.user.flashing {
                         attention = alloc::format!("• {}", self.user.title);
@@ -624,7 +644,7 @@ impl Cpu {
                             },
                         },
                         if wait {
-                            Some(deadline.unwrap_or(blink).min(blink))
+                            Some(deadline.unwrap_or(wake).min(wake))
                         } else if peek {
                             Some(now)
                         } else {
@@ -706,9 +726,28 @@ impl Cpu {
                                 .get(target[0].wrapping_sub(0x400) as usize)
                                 .is_some_and(|c| c.list.is_some())
                             {
-                                continue;
+                                // Old document views use a sibling SBS_VERT control.
+                                // WM_VSCROLL carries its handle in HIWORD(lParam).
+                                let Some(view) = self
+                                    .user
+                                    .children
+                                    .get(target[0].wrapping_sub(0x400) as usize)
+                                else {
+                                    continue;
+                                };
+                                let Some(i) = self.user.children.iter().position(|c| {
+                                    c.parent == view.parent
+                                        && c.visible
+                                        && !c.destroyed
+                                        && c.class == "SCROLLBAR"
+                                        && c.style & 1 != 0
+                                }) else {
+                                    continue;
+                                };
+                                [view.parent, 0x115, wp, 0, 0x400 + i as u16]
+                            } else {
+                                [target[0], 0x115, wp, 0, 0]
                             }
-                            [target[0], 0x115, wp, 0, 0]
                         } else if msg == 0x233 {
                             self.remaining = self.input_budget();
                             let Some((name, bytes)) = host.take_drop() else {

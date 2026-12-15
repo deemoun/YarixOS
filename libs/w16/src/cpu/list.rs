@@ -217,18 +217,8 @@ impl Cpu {
                 if dc == 0 {
                     return Ok(Some(0));
                 }
-                if combo && n == 0 {
-                    let c = &self.user.children[idx];
-                    if !c.title.is_empty() {
-                        self.graphics.record(Draw::Text(
-                            3,
-                            1,
-                            c.title.clone(),
-                            height.saturating_sub(2).clamp(8, 14) as u16,
-                            0,
-                        ))?;
-                    }
-                }
+                // Empty combos use the current caption during composition.
+                // Retaining a second copy here leaves stale text after WM_SETTEXT.
                 let mut y = 1i16;
                 let first = if combo {
                     list!().current.unwrap_or(0)
@@ -329,7 +319,8 @@ impl Cpu {
                     return Ok(Some(0xfffe));
                 }
                 let text = if strings && lp != (0, 0) {
-                    self.string(lp)?.chars().take(1024).collect()
+                    let bytes = self.string_bytes(lp)?;
+                    clipboard::decode(&bytes[..bytes.len().min(1024)])
                 } else {
                     String::new()
                 };
@@ -442,16 +433,19 @@ impl Cpu {
                     }
                     4
                 } else {
-                    let s = item.text.clone();
+                    // LB_GETTEXTLEN and LB_GETTEXT count guest bytes.
+                    let len = item.text.chars().count();
                     if code == 0x40a {
-                        self.put_string(lp, s.len() + 1, &s)?;
+                        let mut bytes: Vec<u8> = item.text.chars().map(clipboard::encode).collect();
+                        bytes.push(0);
+                        self.buffer(lp, bytes.len())?.copy_from_slice(&bytes);
                     }
-                    s.len() as u16
+                    len as u16
                 }
             }
             0x40c => n as u16,
             0x40d | 0x410 | 0x423 => {
-                let s = self.string(lp)?.to_ascii_uppercase();
+                let s = clipboard::decode(self.string_bytes(lp)?).to_ascii_uppercase();
                 let found = (0..n).map(|k| (i + 1 + k) % n).find(|&k| {
                     let t = list.items[k].text.to_ascii_uppercase();
                     if code == 0x423 {

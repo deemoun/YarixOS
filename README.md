@@ -201,10 +201,10 @@ Open **Environment Debug** (envdebug) for installed launchers, guest path
 lookup and W16Run and LinuxRun environment defaults. Try %TEMP% or $HOME.
 The installed program receives a read-only snapshot of package files and
 private DOS storage. On clean exit, INI files and string registry values
-are saved in the package's .settings file. Installed apps also save their private C: drive changes
-in .drive on clean exit (4 MiB per file, 8 MiB of file data in total).
+are saved in the package's .settings file. Installed apps checkpoint private file changes
+in .drive when they return to the main input loop and on clean exit (4 MiB per file, 8 MiB of file data in total).
 Copies, moves and deletions affect that app's view only. TEMP is discarded.
-Standalone programs run with temporary storage. Close the app before restarting.
+Standalone programs without registration data run with temporary storage. Close the app before restarting.
 The original Total Commander 6.58 executable supplies its own controls.
 Guest owner-draw callbacks populate both file lists and the upper toolbar.
 Icons for external programs require those executables in the private drive.
@@ -229,7 +229,7 @@ uses substitute faces.
 
 Try **Tools → Options** to switch tabs, then **File → Save As** to name a
 test document. Quit Word cleanly and use **File → Open** after relaunch.
-W16Run saves the private C: drive on a successful exit. For standalone
+W16Run writes a private drive snapshot after a save. For standalone
 apps with `W16RUN.REG`, the drive lives under `/data/w16run/standalone/`.
 Its filename depends on the executable path and contents. Moving or
 replacing the executable selects a different drive. Files stay off
@@ -240,18 +240,33 @@ and Ctrl+U. Copy with Ctrl+C, press End, paste with Ctrl+V and undo with
 Ctrl+Z. Use **Table → Insert Table** and Tab between cells. The Word
 regression checks text and formatting after three saves and a reopen.
 
-Use disposable documents and run one copy at a time. Ctrl+S updates the
-guest document, but a crash before clean exit can still lose the session.
+Run one copy at a time and keep backups. After Ctrl+S, finish any Save As
+prompt. When Word returns to its main input loop, W16Run atomically
+replaces the private drive file and syncs it to disk. A later crash leaves
+the last completed save available. Edits since that save can still be lost.
 Alt+F4 opens Word's save prompt after edits. After copying, Word may also
 ask to discard a large clipboard because metafile export is unavailable.
-The desktop clipboard supports plain text. Printing, embedded objects
-and complex document layouts remain unverified.
+Use the wheel for line scrolling or Page Up and Page Down for longer jumps.
+Within the same Word session, Paste reuses the guest clipboard when the
+desktop text matches the last copy. Other apps receive only the first
+4,000 UTF-8 bytes of plain text. A new copy with exactly the same preview
+cannot be distinguished from the original. Printing, embedded objects
+and complex layouts remain unverified.
+
+The multipage test uses Word itself to format, copy and replace 950
+numbered paragraphs. It checks the visible rows during wheel and keyboard
+scrolling, saves a DOC, then reopens it in a fresh session and compares
+the text. Run it with staged media using
+`cargo test -p yarixos-w16 --test word multipage -- --ignored`.
 
 Run the 14 menu commands and a save/reopen test with staged English media using
 `cargo test -p yarixos-w16 --test word -- --ignored`. After `cargo xtask build`,
 `python3 xtask/tests/w16_word_guest.py` uses the local disk images and a
-disposable ARM64 guest to check typing and closing without saving. It also
-saves a named document and compares both lines after a cold boot.
+disposable ARM64 guest to check typing, toggling the Borders toolbar,
+repainting the font and zoom controls, and closing without saving. It also
+saves a named document twice with Ctrl+S, adds an unsaved character and
+stops the guest without closing Word. After a cold boot it checks that
+both saved lines are intact and the extra character is absent.
 
 W16Run displays NE icons, provides a 3.11 compatibility About dialog and
 opens supported sibling HLP manuals as searchable text. Help macros,

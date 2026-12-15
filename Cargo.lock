@@ -1312,6 +1312,7 @@ dependencies = [
  "yarixos-app",
  "yarixos-crypto",
  "yarixos-gfx",
+ "yarixos-proto",
  "yarixos-rt",
  "yarixos-ui",
  "yarixos-w16",

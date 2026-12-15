@@ -3927,6 +3927,7 @@ impl Cpu {
             | Api::SetKeyboardState
             | Api::GetDlgCtrlID
             | Api::DragObject
+            | Api::ChildWindowFromPoint
             | Api::WindowFromPoint
             | Api::GetMessageTime
             | Api::CallMsgFilter
