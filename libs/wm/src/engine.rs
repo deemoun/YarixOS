@@ -23,7 +23,7 @@ pub(crate) enum Grab {
     /// A button went down in a window's content: it gets all motion until release.
     Client { win: u32 },
     /// Dragging a window by its title bar.
-    Move { win: u32, off: Point, start: Point, moved: bool },
+    Move { win: u32, restore: Rect, off: Point, start: Point, moved: bool },
     /// Resizing from `edges`.
     Resize { win: u32, edges: u8, start: Point, frame: Rect },
     /// A title-bar button is held.
@@ -35,6 +35,7 @@ pub(crate) enum Grab {
 /// Per-client state.
 pub(crate) struct Client {
     pub id: ClientId,
+    pub initial_workspace: Option<u8>,
     pub greeted: bool,
     pub launch_command: Option<String>,
     pub name: String,
@@ -76,6 +77,8 @@ pub struct Engine {
     pub(crate) look: Look,
     pub(crate) glyphs: GlyphCache,
     pub(crate) icons: IconCache,
+    pub(crate) accelerator: Option<yarixos_gfx::Accelerator>,
+    pub(crate) renderer: yarixos_gfx::Software,
     pub(crate) shadows: ShadowCache,
     pub(crate) desktop_items: Vec<AppEntry>,
     pub(crate) desktop_tiles: Vec<Surface<'static>>,
@@ -96,6 +99,7 @@ pub struct Engine {
     pub(crate) wins: Vec<Window>,
     pub(crate) next_win: u32,
     pub(crate) next_seq: u32,
+    pub(crate) workspace: u8,
     pub(crate) focus: Option<u32>,
     /// Most recently focused first.
     pub(crate) mru: Vec<u32>,
@@ -203,6 +207,11 @@ fn corner_mask(r: i32) -> Vec<u8> {
 }
 
 impl Engine {
+    /// Set an optional verified offscreen graphics device.
+    pub fn set_accelerator(&mut self, device: Option<yarixos_gfx::Accelerator>) {
+        self.accelerator = device;
+    }
+
     /// Creates the engine for a screen of `cfg.screen` pixels. `fonts` are the desktop fonts
     /// (as for yarixos-ui). Renders the wallpaper and rasterizes the cursors (a few ms).
     pub fn new(cfg: Config, fonts: Fonts) -> Engine {
@@ -227,6 +236,8 @@ impl Engine {
             look,
             glyphs: GlyphCache::new(glyph_budget(scale)),
             icons: IconCache::new(),
+            accelerator: None,
+            renderer: yarixos_gfx::Software::default(),
             shadows: ShadowCache::new(6),
             desktop_items: Vec::new(),
             desktop_tiles: Vec::new(),
@@ -241,6 +252,7 @@ impl Engine {
             wins: Vec::new(),
             next_win: 1,
             next_seq: 0,
+            workspace: 0,
             focus: None,
             mru: Vec::new(),
             clients: Vec::new(),
@@ -582,8 +594,13 @@ impl Engine {
                 self.set_dark(*v);
                 c
             }
+            Setting::Soviet => {
+                let changed = !self.look.ui.classic || !self.look.dark;
+                self.set_appearance(true, true);
+                changed
+            }
             Setting::Classic => {
-                let changed = !self.look.ui.classic;
+                let changed = !self.look.ui.classic || self.look.dark;
                 self.set_appearance(false, true);
                 changed
             }
@@ -818,9 +835,15 @@ impl Engine {
     /// `None` when idle (nothing animates, no key repeats and the clock is off): the host may
     /// sleep until the next input or client message.
     pub fn next_deadline(&self) -> Option<u64> {
+        self.next_deadline_with_frame(true)
+    }
+
+    /// A host with no free render target sleeps until a present completion
+    /// or a real timer (key repeat or clock), even if damage is overdue.
+    pub fn next_deadline_with_frame(&self, available: bool) -> Option<u64> {
         let mut d: Option<u64> = None;
         let mut min = |t: u64| d = Some(d.map_or(t, |x: u64| x.min(t)));
-        if self.wants_frame() {
+        if available && self.wants_frame() {
             min(self.last_frame.map_or(self.now, |t| (t + self.frame_interval).max(self.now)));
         }
         if let Some(t) = self.kbd.next_repeat() {
@@ -1067,8 +1090,42 @@ impl Engine {
         }
         let id = ClientId(self.next_client);
         self.next_client = self.next_client.wrapping_add(1).max(1);
-        self.clients.push(Client { id, launch_command, greeted: false, name: String::new(), icon: yarixos_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, file_clip_sub: false, settings_sub: 0 });
+        self.clients.push(Client { id, launch_command, initial_workspace: None, greeted: false, name: String::new(), icon: yarixos_ui::Icon::Grid, windows: 0, queued: 0, errors: 0, file_clip_sub: false, settings_sub: 0 });
         Some(id)
+    }
+
+    /// Current desktop and the oldest surviving normal window per client.
+    pub fn workspace(&self) -> u8 { self.workspace }
+
+    /// A session checkpoint ignores transient dialogs and closing windows.
+    pub fn client_workspace(&self, client: ClientId) -> Option<u8> {
+        self.wins.iter().filter(|w| w.client == client && w.mapped && !w.dying && w.parent.is_none())
+            .min_by_key(|w| w.seq).map(|w| w.workspace)
+    }
+
+    /// Restore before the first map, or correct placement if the child beat its launch worker.
+    pub fn place_client(&mut self, client: ClientId, desk: u8) {
+        if desk >= 4 { return; }
+        let Some(owner) = self.clients.iter_mut().find(|c| c.id == client) else { return };
+        if owner.windows == 0 {
+            owner.initial_workspace = Some(desk);
+            return;
+        }
+        for w in self.wins.iter_mut().filter(|w| w.client == client) { w.workspace = desk; }
+        self.show_workspace(self.workspace);
+    }
+
+    /// Switch workspaces and invalidate every shell surface affected by visibility.
+    pub fn show_workspace(&mut self, desk: u8) {
+        if desk >= 4 { return; }
+        self.workspace = desk;
+        self.file_drop = None;
+        self.close_menu();
+        for w in &mut self.wins { w.hidden = w.workspace != desk; }
+        self.focus_next(None);
+        self.relayout_panel();
+        self.refresh_pointer();
+        self.damage_all();
     }
 
     /// Associate a client that connected before its background launch completed.
@@ -1108,7 +1165,12 @@ impl Engine {
 fn desktop_background(size: Size, look: &Look) -> Surface<'static> {
     if look.ui.classic {
         let mut surface = Surface::new(size.w, size.h);
-        surface.canvas().clear(yarixos_gfx::Color::hex(0x3a6ea5));
+        if look.dark {
+            let bounds = surface.bounds();
+            yarixos_ui::wallpaper::soviet(&mut surface.canvas(), bounds, include_bytes!("soviet.bmp"), 1672, 941);
+        } else {
+            surface.canvas().clear(yarixos_gfx::Color::hex(0x3a6ea5));
+        }
         surface
     } else {
         wallpaper(size, look.dark)

@@ -42,6 +42,11 @@ impl Renderer {
     pub fn view(&self) -> View<'_> {
         self.image.view()
     }
+    /// Color attachment for a post-processing pass or device transfer.
+    pub fn color_target(&self) -> &Surface<'static> {
+        &self.image
+    }
+
     /// Returns false for invalid indices, before drawing any triangles.
     pub fn draw(
         &mut self,
@@ -129,6 +134,7 @@ impl Renderer {
         }
         let dx = (p[1][1] - p[2][1]) / area;
         let dy = (p[2][1] - p[0][1]) / area;
+        let flat_depth = p[0][2] == p[1][2] && p[1][2] == p[2][2];
         let pixels = self.image.pixels_mut();
         for y in top..bottom {
             let start = y as usize * stride + left as usize;
@@ -136,16 +142,41 @@ impl Renderer {
             let y = y as f32 + 0.5;
             let mut a = edge(1, 2, x, y) / area;
             let mut b = edge(2, 0, x, y) / area;
-            for index in start..start + (right - left) as usize {
+            // Each barycentric coordinate is affine across a scanline.
+            // Reject empty spans before touching depth or color. Keep one
+            // guard pixel on both ends and perform the usual coverage test.
+            let width = (right - left) as usize;
+            let (mut lo, mut hi) = (0, width);
+            for (base, step) in [(a, dx), (b, dy), (1. - a - b, -dx - dy)] {
+                let crossing = (-1e-6 - base) / step;
+                if step > 0. {
+                    lo = lo.max((crossing as usize).saturating_sub(1));
+                } else if step < 0. {
+                    hi = hi.min((crossing as usize).saturating_add(2));
+                } else if base < -1e-6 {
+                    hi = 0;
+                }
+            }
+            if hi <= lo {
+                continue;
+            }
+            a += dx * lo as f32;
+            b += dy * lo as f32;
+            for index in start + lo..start + hi {
                 let c = 1. - a - b;
                 if a >= -1e-6 && b >= -1e-6 && c >= -1e-6 {
                     let interpolate = |i: usize| a * p[0][i] + b * p[1][i] + c * p[2][i];
-                    let q = interpolate(2);
+                    let q = if flat_depth { p[0][2] } else { interpolate(2) };
                     if q > self.depth[index] {
                         let pixel = texture
                             .and_then(|tex| {
                                 let coord = |k, n: i32| {
-                                    ((interpolate(k) / q).clamp(0., 1.) * (n - 1) as f32 + 0.5)
+                                    let uv = if flat_depth {
+                                        a * t[0].uv[k - 3] + b * t[1].uv[k - 3] + c * t[2].uv[k - 3]
+                                    } else {
+                                        interpolate(k) / q
+                                    };
+                                    (uv.clamp(0., 1.) * (n - 1) as f32 + 0.5)
                                         as i32
                                 };
                                 tex.pixel(coord(3, tex.width()), coord(4, tex.height()))

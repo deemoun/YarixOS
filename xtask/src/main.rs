@@ -1,6 +1,7 @@
 //! vibeOS build tool: `cargo xtask <build|run|test> [options]`.
 
 mod agentkey;
+mod paniclog;
 mod manuals;
 mod consolecheck;
 mod disk;
@@ -104,7 +105,7 @@ options:
   --gic 2|3             GIC version (default 3; HVF supports only 3)
   --append ARGS         extra kernel command line
   --kbd us|ru|fr           desktop keyboard layout (kernel cmdline `kbd=`)
-  --theme light|dark    desktop theme (`theme=`)
+  --theme light|dark|classic|soviet    desktop theme (`theme=`)
   --swcursor            desktop draws the pointer itself (visible in screenshots)
   --res WxH             screen resolution: the virtio-gpu boots in this mode (default
                         1280x800) and it wins over a resolution saved in the desktop
@@ -675,11 +676,15 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
     }
     let mut child = cfg
         .command()
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("qemu-system-aarch64: {e}"))?;
+    let serial = child.stdout.take().expect("piped serial output");
+    let capture = std::thread::spawn(move || paniclog::capture(serial));
     let deadline = o.timeout.map(|s| Instant::now() + Duration::from_secs(s));
     loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            let _ = capture.join();
             return Ok(if st.success() {
                 ExitCode::SUCCESS
             } else {
@@ -689,6 +694,7 @@ fn run(o: &Opts) -> Result<ExitCode, String> {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = capture.join();
             eprintln!("\nxtask: timeout, QEMU killed");
             return Ok(ExitCode::SUCCESS);
         }

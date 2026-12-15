@@ -223,7 +223,7 @@ impl Engine {
                     let f = self.wins[i].frame;
                     let p = self.pointer;
                     self.pointer_leave();
-                    self.grab = Grab::Move { win: id, off: yarixos_gfx::Point::new(p.x - f.x, p.y - f.y), start: p, moved: true };
+                    self.grab = Grab::Move { win: id, restore: f, off: yarixos_gfx::Point::new(p.x - f.x, p.y - f.y), start: p, moved: true };
                 }
             }
             Request::StartResize { window, edges } => {
@@ -276,7 +276,7 @@ impl Engine {
             Request::DropFile { path } => {
                 if let Some((source, target)) = self.file_drop && source == client {
                     self.file_drop = None;
-                    if path.starts_with('/') && !path.contains('\0') && let Some(i) = self.idx(target) {
+                    if path.starts_with('/') && !path.contains('\0') && let Some(i) = self.idx(target).filter(|&i| self.wins[i].interactive()) {
                         self.send(self.wins[i].client, Event::FileDropped { window: self.wins[i].cid, path });
                     }
                 }
@@ -311,7 +311,11 @@ impl Engine {
         self.next_win = self.next_win.wrapping_add(1).max(1);
         let seq = self.next_seq;
         self.next_seq += 1;
+        let initial = self.clients[ci].initial_workspace.take().unwrap_or(self.workspace);
+        let workspace = parent.and_then(|id| self.idx(id)).map_or(initial, |i| self.wins[i].workspace);
         let mut w = Window {
+            workspace,
+            hidden: workspace != self.workspace,
             id,
             client,
             cid: window,

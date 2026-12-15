@@ -1,0 +1,551 @@
+{
+  "host_unit": "microseconds",
+  "host": "arm64 macOS release",
+  "samples": {
+    "clear (opaque fill) 1920x1080": {
+      "before": [
+        92.6,
+        90.5,
+        103.0
+      ],
+      "after": [
+        84.4,
+        78.1,
+        95.5
+      ]
+    },
+    "fill_rect opaque 1920x1080": {
+      "before": [
+        89.6,
+        98.0,
+        105.5
+      ],
+      "after": [
+        130.6,
+        132.3,
+        161.2
+      ]
+    },
+    "fill_rect alpha (src-over) 1920x1080": {
+      "before": [
+        243.3,
+        242.9,
+        242.1
+      ],
+      "after": [
+        242.4,
+        241.6,
+        243.8
+      ]
+    },
+    "blit copy 1920x1080": {
+      "before": [
+        126.0,
+        134.0,
+        119.4
+      ],
+      "after": [
+        114.7,
+        115.4,
+        102.2
+      ]
+    },
+    "blit src-over, opaque source 1920x1080": {
+      "before": [
+        151.0,
+        151.1,
+        151.4
+      ],
+      "after": [
+        149.7,
+        151.4,
+        155.7
+      ]
+    },
+    "blit src-over, 50% alpha source 1920x1080": {
+      "before": [
+        468.6,
+        469.4,
+        467.5
+      ],
+      "after": [
+        469.0,
+        473.9,
+        469.3
+      ]
+    },
+    "blit src-over, window 1200x800 (rounded)": {
+      "before": [
+        97.7,
+        97.5,
+        97.3
+      ],
+      "after": [
+        96.9,
+        99.7,
+        96.9
+      ]
+    },
+    "blit opacity 200, window 1200x800": {
+      "before": [
+        347.1,
+        346.1,
+        345.9
+      ],
+      "after": [
+        347.0,
+        347.7,
+        346.1
+      ]
+    },
+    "blit_scaled bilinear 1920x1080 -> 1280x720": {
+      "before": [
+        1553.3,
+        1531.6,
+        1544.0
+      ],
+      "after": [
+        1541.5,
+        1532.5,
+        1535.9
+      ]
+    },
+    "blit_scaled bilinear 960x540 -> 1920x1080": {
+      "before": [
+        1444.2,
+        1433.9,
+        1442.7
+      ],
+      "after": [
+        1435.9,
+        1441.5,
+        1438.3
+      ]
+    },
+    "blit_scaled nearest 960x540 -> 1920x1080": {
+      "before": [
+        527.4,
+        523.4,
+        524.0
+      ],
+      "after": [
+        524.5,
+        523.8,
+        523.6
+      ]
+    },
+    "fill_rounded_rect 400x300 r=12 opaque": {
+      "before": [
+        9.4,
+        9.5,
+        9.5
+      ],
+      "after": [
+        9.4,
+        9.4,
+        9.4
+      ]
+    },
+    "fill_rounded_rect 400x300 r=12 alpha": {
+      "before": [
+        18.5,
+        18.1,
+        17.8
+      ],
+      "after": [
+        17.7,
+        18.2,
+        17.9
+      ]
+    },
+    "stroke_rounded_rect 400x300 r=12 w=1.5": {
+      "before": [
+        10.0,
+        10.0,
+        10.5
+      ],
+      "after": [
+        10.0,
+        10.2,
+        9.9
+      ]
+    },
+    "fill_circle r=40": {
+      "before": [
+        5.9,
+        5.9,
+        5.9
+      ],
+      "after": [
+        5.8,
+        5.9,
+        5.9
+      ]
+    },
+    "draw_line 300px w=2": {
+      "before": [
+        6.5,
+        6.5,
+        6.4
+      ],
+      "after": [
+        6.5,
+        6.4,
+        6.5
+      ]
+    },
+    "fill_gradient vertical 1920x1080": {
+      "before": [
+        110.4,
+        129.7,
+        134.0
+      ],
+      "after": [
+        94.1,
+        232.5,
+        100.9
+      ]
+    },
+    "fill_gradient 30deg 1920x1080": {
+      "before": [
+        552.0,
+        547.0,
+        532.1
+      ],
+      "after": [
+        529.1,
+        540.4,
+        544.7
+      ]
+    },
+    "fill_path icon 48x48 (circle + rrect)": {
+      "before": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "after": [
+        2.5,
+        2.5,
+        2.7
+      ]
+    },
+    "stroke_path icon 48x48 w=2": {
+      "before": [
+        11.9,
+        10.4,
+        10.4
+      ],
+      "after": [
+        10.4,
+        10.4,
+        17.7
+      ]
+    },
+    "ShadowMask::new r=12 blur=32 (cold)": {
+      "before": [
+        124.5,
+        123.7,
+        123.6
+      ],
+      "after": [
+        122.9,
+        122.8,
+        225.3
+      ]
+    },
+    "draw_shadow cached, 1200x800 window": {
+      "before": [
+        178.7,
+        178.0,
+        177.6
+      ],
+      "after": [
+        177.8,
+        177.6,
+        549.6
+      ]
+    },
+    "draw_shadow_occluded, 1200x800 window": {
+      "before": [
+        44.8,
+        44.3,
+        50.2
+      ],
+      "after": [
+        44.4,
+        44.3,
+        104.0
+      ]
+    },
+    "ShadowCache::get hit": {
+      "before": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "after": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "glyph rasterize cold, 14px (per glyph)": {
+      "before": [
+        1.1,
+        1.1,
+        1.1
+      ],
+      "after": [
+        1.1,
+        1.1,
+        1.6
+      ]
+    },
+    "draw_text cached, 14px, 74-char line": {
+      "before": [
+        4.7,
+        4.7,
+        4.7
+      ],
+      "after": [
+        4.8,
+        4.6,
+        5.1
+      ]
+    },
+    "measure, 74-char line": {
+      "before": [
+        1.5,
+        1.4,
+        1.4
+      ],
+      "after": [
+        1.5,
+        1.4,
+        1.5
+      ]
+    },
+    "full frame: wallpaper + 3 windows + shadows": {
+      "before": [
+        459.3,
+        453.6,
+        450.9
+      ],
+      "after": [
+        454.1,
+        454.4,
+        474.5
+      ]
+    },
+    "damage-limited: 2 rects (moved window)": {
+      "before": [
+        243.8,
+        241.3,
+        240.3
+      ],
+      "after": [
+        238.9,
+        240.4,
+        272.0
+      ]
+    },
+    "1280x800 Engine::new (wallpaper + cursors)": {
+      "before": [
+        2100.0,
+        994.0,
+        1010.0
+      ],
+      "after": [
+        2210.0,
+        1004.0,
+        986.0
+      ]
+    },
+    "1280x800 full composite (5 windows, panel)": {
+      "before": [
+        326.0,
+        316.0,
+        321.0
+      ],
+      "after": [
+        319.0,
+        323.0,
+        327.0
+      ]
+    },
+    "1280x800 small commit 200x20 (copy + composite)": {
+      "before": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "after": [
+        1.6,
+        1.5,
+        1.6
+      ]
+    },
+    "1280x800 window drag frame (660480 px damaged)": {
+      "before": [
+        134.0,
+        135.0,
+        133.0
+      ],
+      "after": [
+        136.0,
+        133.0,
+        135.0
+      ]
+    },
+    "1280x800 open 800x540 (8 ticks)": {
+      "before": [
+        5837.0,
+        5837.0,
+        5843.0
+      ],
+      "after": [
+        5948.0,
+        5861.0,
+        5989.0
+      ]
+    },
+    "1280x800 idle tick + deadline + frame_due": {
+      "before": [
+        0.01,
+        0.009,
+        0.009
+      ],
+      "after": [
+        0.009,
+        0.009,
+        0.009
+      ]
+    },
+    "1920x1080 Engine::new (wallpaper + cursors)": {
+      "before": [
+        1370.0,
+        1486.0,
+        1405.0
+      ],
+      "after": [
+        1422.0,
+        1448.0,
+        1386.0
+      ]
+    },
+    "1920x1080 full composite (5 windows, panel)": {
+      "before": [
+        411.0,
+        419.0,
+        423.0
+      ],
+      "after": [
+        423.0,
+        423.0,
+        456.0
+      ]
+    },
+    "1920x1080 small commit 200x20 (copy + composite)": {
+      "before": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "after": [
+        1.6,
+        1.5,
+        1.6
+      ]
+    },
+    "1920x1080 window drag frame (685936 px damaged)": {
+      "before": [
+        147.0,
+        149.0,
+        150.0
+      ],
+      "after": [
+        148.0,
+        148.0,
+        159.0
+      ]
+    },
+    "1920x1080 open 800x540 (8 ticks)": {
+      "before": [
+        5990.0,
+        5927.0,
+        6022.0
+      ],
+      "after": [
+        5976.0,
+        5905.0,
+        6341.0
+      ]
+    },
+    "1920x1080 idle tick + deadline + frame_due": {
+      "before": [
+        0.009,
+        0.009,
+        0.009
+      ],
+      "after": [
+        0.01,
+        0.009,
+        0.009
+      ]
+    },
+    "solid": {
+      "before": [
+        218.193,
+        212.597,
+        212.484
+      ],
+      "after": [
+        129.567,
+        107.766,
+        107.417
+      ]
+    },
+    "textured": {
+      "before": [
+        360.793,
+        359.881,
+        360.389
+      ],
+      "after": [
+        277.952,
+        276.428,
+        276.777
+      ]
+    },
+    "scroll": {
+      "before": [
+        82.913,
+        84.917,
+        82.531
+      ],
+      "after": [
+        68.147,
+        59.67,
+        61.252
+      ]
+    }
+  },
+  "guest_fps": {
+    "before": [
+      27,
+      26,
+      27
+    ],
+    "after": [
+      32,
+      31,
+      31
+    ],
+    "upscale": [
+      42,
+      43,
+      43
+    ]
+  }
+}

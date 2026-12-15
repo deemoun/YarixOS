@@ -11,6 +11,37 @@ const CHUNK: usize = 16;
 /// Source-over of a solid premultiplied color across a span.
 #[inline]
 pub(crate) fn blend_solid(dst: &mut [u32], c: u32) {
+    // The dev profile runs under TCG in our guest tests. Its emulated
+    // widening multiplies cost more than the packed integer loop below.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(debug_assertions)))]
+    let dst = {
+        use core::arch::aarch64::*;
+        let (blocks, tail) = dst.as_chunks_mut::<4>();
+        // SAFETY: NEON is enabled and each block spans exactly 16 bytes.
+        // Constant alpha applies to every byte, so no deinterleave is needed.
+        unsafe {
+            let k = vdup_n_u8(255 - (c >> 24) as u8);
+            let fg = vreinterpretq_u8_u32(vdupq_n_u32(c));
+            let scale = |v| {
+                let x = vmull_u8(v, k);
+                vraddhn_u16(x, vrshrq_n_u16::<8>(x))
+            };
+            for block in blocks {
+                let bg = vld1q_u8(block.as_ptr().cast());
+                let faded = vcombine_u8(scale(vget_low_u8(bg)), scale(vget_high_u8(bg)));
+                vst1q_u8(block.as_mut_ptr().cast(), vaddq_u8(fg, faded));
+            }
+        }
+        tail
+    };
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let dst = {
+        let (blocks, tail) = dst.as_chunks_mut::<16>();
+        for block in blocks {
+            over_block(block, &[c; 16], 255);
+        }
+        tail
+    };
     let ia = 255 - (c >> 24);
     for d in dst {
         *d = c + mul_alpha(*d, ia);
@@ -52,34 +83,52 @@ pub(crate) fn blend_over_span(dst: &mut [u32], src: &[u32]) {
         if and >= 0xFF00_0000 {
             d.copy_from_slice(s);
         } else if or != 0 {
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            neon_over(d, s);
-            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-            sse_over(d, s);
-            #[cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"),
-                          all(target_arch = "x86_64", target_feature = "sse2"))))]
-            blend_chunk(d, s);
+            over_block(d, s, 255);
         }
     }
     blend_chunk(drem, srem);
+}
+
+#[inline(always)]
+fn over_block(dst: &mut [u32; 16], src: &[u32; 16], opacity: u32) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    neon_over(dst, src, opacity);
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    x86_over(dst, src, opacity);
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = blend_over(*d, mul_alpha(s, opacity));
+    }
 }
 
 /// Deinterleave sixteen premultiplied pixels and scale all four channels
 /// by the same inverse alpha vector. Keep the scalar /255 rounding exactly.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
-fn neon_over(dst: &mut [u32; 16], src: &[u32; 16]) {
+fn neon_over(dst: &mut [u32; 16], src: &[u32; 16], opacity: u32) {
     use core::arch::aarch64::*;
     // SAFETY: NEON is enabled for this target. Each load/store accesses
     // exactly 64 bytes in its own array. The arrays cannot alias.
     unsafe {
         let s = vld4q_u8(src.as_ptr().cast());
         let d = vld4q_u8(dst.as_ptr().cast());
-        let a = vmvnq_u8(s.3);
+
         let scale = |x: uint8x8_t, y: uint8x8_t| {
             let t = vmlal_u8(vdupq_n_u16(128), x, y);
             vshrn_n_u16::<8>(vsraq_n_u16::<8>(t, t))
         };
+        let fade = |v: uint8x16_t| {
+            if opacity == 255 {
+                return v;
+            }
+            let k = vdup_n_u8(opacity as u8);
+            vcombine_u8(scale(vget_low_u8(v), k), scale(vget_high_u8(v), k))
+        };
+        let alpha = fade(s.3);
+        let a = vmvnq_u8(alpha);
         let channel = |x: uint8x16_t, y: uint8x16_t| {
             vaddq_u8(
                 x,
@@ -92,10 +141,10 @@ fn neon_over(dst: &mut [u32; 16], src: &[u32; 16]) {
         vst4q_u8(
             dst.as_mut_ptr().cast(),
             uint8x16x4_t(
-                channel(s.0, d.0),
-                channel(s.1, d.1),
-                channel(s.2, d.2),
-                channel(s.3, d.3),
+                channel(fade(s.0), d.0),
+                channel(fade(s.1), d.1),
+                channel(fade(s.2), d.2),
+                channel(alpha, d.3),
             ),
         );
     }
@@ -103,6 +152,12 @@ fn neon_over(dst: &mut [u32; 16], src: &[u32; 16]) {
 
 /// Source-over of `src` scaled by a global `opacity` (0..=255).
 pub(crate) fn blend_over_opacity_span(dst: &mut [u32], src: &[u32], opacity: u32) {
+    let n = dst.len().min(src.len());
+    let (blocks, dst) = dst[..n].as_chunks_mut::<16>();
+    let (source, src) = src[..n].as_chunks::<16>();
+    for (d, s) in blocks.iter_mut().zip(source) {
+        over_block(d, s, opacity);
+    }
     for (d, &s) in dst.iter_mut().zip(src) {
         *d = blend_over(*d, mul_alpha(s, opacity));
     }
@@ -192,6 +247,16 @@ mod tests {
                 let mut op = base.clone();
                 blend_over_opacity_span(&mut op, &src, 255);
                 assert_eq!(op, slow);
+                for a in [0, 1, 63, 128, 200, 254] {
+                    let mut got = base.clone();
+                    blend_over_opacity_span(&mut got, &src, a);
+                    let expected: Vec<_> = base
+                        .iter()
+                        .zip(&src)
+                        .map(|(&d, &s)| blend_over(d, mul_alpha(s, a)))
+                        .collect();
+                    assert_eq!(got, expected);
+                }
             }
         }
     }
@@ -214,6 +279,14 @@ mod tests {
 
     #[test]
     fn solid() {
+        let mut seed = 41;
+        for a in 0..=255 {
+            let c = mul_alpha(0xffab129e, a);
+            let mut fast: Vec<_> = (0..35).map(|_| rand_px(&mut seed)).collect();
+            let expected: Vec<_> = fast.iter().map(|&d| blend_over(d, c)).collect();
+            blend_solid(&mut fast, c);
+            assert_eq!(fast, expected);
+        }
         let mut v = [0xFF00_0000u32; 5];
         paint_solid(&mut v, 0x8080_8080);
         assert_eq!(v[0], 0xFF80_8080);
@@ -226,23 +299,70 @@ mod tests {
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[inline(always)]
-fn sse_over(dst: &mut [u32; 16], src: &[u32; 16]) {
+fn x86_over(dst: &mut [u32; 16], src: &[u32; 16], opacity: u32) {
     use core::arch::x86_64::*;
-    for (d,s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-        // SAFETY: SSE2 is enabled, and both unaligned accesses cover exactly four pixels.
-        unsafe {
-            let fg = _mm_loadu_si128(s.as_ptr().cast());
-            let bg = _mm_loadu_si128(d.as_ptr().cast());
-            let zero = _mm_setzero_si128();
-            let scale = |x, y| {
-                let a = _mm_shufflehi_epi16::<255>(_mm_shufflelo_epi16::<255>(x));
-                let inv = _mm_sub_epi16(_mm_set1_epi16(255), a);
-                let t = _mm_add_epi16(_mm_mullo_epi16(y, inv), _mm_set1_epi16(128));
-                _mm_srli_epi16::<8>(_mm_add_epi16(t, _mm_srli_epi16::<8>(t)))
-            };
-            let lo = scale(_mm_unpacklo_epi8(fg, zero), _mm_unpacklo_epi8(bg, zero));
-            let hi = scale(_mm_unpackhi_epi8(fg, zero), _mm_unpackhi_epi8(bg, zero));
-            _mm_storeu_si128(d.as_mut_ptr().cast(), _mm_add_epi8(fg, _mm_packus_epi16(lo,hi)));
-        }
+    // Unpack each BGRA pixel into four adjacent words. AVX2 keeps both
+    // halves lane-local, including the final pack. Never assume AVX state
+    // is saved on a baseline SSE2 target.
+    macro_rules! kernel {
+        ($width:literal,$load:ident,$store:ident,$splat:ident,$add:ident,$sub:ident,$mul:ident,$shr:ident,$low:ident,$high:ident,$lo:ident,$hi:ident,$pack:ident) => {
+            for (d, s) in dst.chunks_exact_mut($width).zip(src.chunks_exact($width)) {
+                // SAFETY: the compile-time target enables these instructions.
+                // Each unaligned load/store covers one complete disjoint chunk.
+                unsafe {
+                    let fg = $load(s.as_ptr().cast());
+                    let bg = $load(d.as_ptr().cast());
+                    let zero = $splat(0);
+                    let scale = |v, k| {
+                        let t = $add($mul(v, k), $splat(128));
+                        $shr::<8>($add(t, $shr::<8>(t)))
+                    };
+                    let over = |x, y| {
+                        let x = if opacity == 255 {
+                            x
+                        } else {
+                            scale(x, $splat(opacity as i16))
+                        };
+                        let a = $high::<255>($low::<255>(x));
+                        $add(x, scale(y, $sub($splat(255), a)))
+                    };
+                    let low = over($lo(fg, zero), $lo(bg, zero));
+                    let high = over($hi(fg, zero), $hi(bg, zero));
+                    $store(d.as_mut_ptr().cast(), $pack(low, high));
+                }
+            }
+        };
     }
+    #[cfg(not(target_feature = "avx2"))]
+    kernel!(
+        4,
+        _mm_loadu_si128,
+        _mm_storeu_si128,
+        _mm_set1_epi16,
+        _mm_add_epi16,
+        _mm_sub_epi16,
+        _mm_mullo_epi16,
+        _mm_srli_epi16,
+        _mm_shufflelo_epi16,
+        _mm_shufflehi_epi16,
+        _mm_unpacklo_epi8,
+        _mm_unpackhi_epi8,
+        _mm_packus_epi16
+    );
+    #[cfg(target_feature = "avx2")]
+    kernel!(
+        8,
+        _mm256_loadu_si256,
+        _mm256_storeu_si256,
+        _mm256_set1_epi16,
+        _mm256_add_epi16,
+        _mm256_sub_epi16,
+        _mm256_mullo_epi16,
+        _mm256_srli_epi16,
+        _mm256_shufflelo_epi16,
+        _mm256_shufflehi_epi16,
+        _mm256_unpacklo_epi8,
+        _mm256_unpackhi_epi8,
+        _mm256_packus_epi16
+    );
 }

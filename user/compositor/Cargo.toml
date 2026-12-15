@@ -9,6 +9,7 @@ test = false
 bench = false
 
 [dependencies]
+yarixos-app.workspace = true
 yarixos-rt = { workspace = true }
 yarixos-gfx = { workspace = true }
 yarixos-ui = { workspace = true }

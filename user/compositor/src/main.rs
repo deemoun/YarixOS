@@ -14,8 +14,8 @@
 //!
 //! # Frames
 //! Damage-only: the engine returns the region it composited; exactly those rectangles are
-//! presented. Nothing is drawn while a present is in flight (the host may still be reading
-//! the framebuffer). Frames are paced by the engine (`frame_interval_ms`), and the timer is
+//! presented. A late present allows one frame of independent staging. Only after
+//! PRESENT_DONE can the compositor copy its damaged rows to the framebuffer. Frames are paced by the engine (`frame_interval_ms`), and the timer is
 //! armed early by the measured host timer lateness (macOS coalesces QEMU timers), so frames
 //! land on the 60 Hz grid instead of drifting to ~40 fps.
 //!
@@ -33,6 +33,8 @@ mod session;
 mod audio;
 mod desktop;
 mod clients;
+mod guard;
+mod recovery;
 mod input;
 mod options;
 mod prefs;
@@ -66,7 +68,7 @@ const STATUS_PERIOD_MS: u64 = 2000;
 /// Fixed wait items before the client channels: input, listener, timer, display.
 const FIXED_ITEMS: usize = 4;
 /// Clients the glue serves: one wait slot each, within the kernel's `wait_many` limit.
-const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - FIXED_ITEMS - 2; // launch worker and desktop directory scan
+const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - FIXED_ITEMS - 3; // launch, desktop scan and application dialog
 
 fn ms(ns: u64) -> u64 {
     ns / 1_000_000
@@ -121,6 +123,10 @@ struct Perf {
     /// commit count then.
     key_pending: Option<(u64, u64)>,
     key_lat: Vec<u64>,
+    render_us: Vec<u32>,
+    over_budget: u32,
+    staged: u32,
+    completed: u32,
 }
 
 /// `perf`: a theme switch requested by a client, timed until every window has been
@@ -132,6 +138,22 @@ struct ThemeProbe {
     waiting: Vec<yarixos_wm::ClientId>,
     /// The frame showing the last repaint is being presented.
     presenting: bool,
+}
+
+struct FrameMeter {
+    font: &'static Font<'static>,
+    glyphs: yarixos_gfx::GlyphCache,
+    label: String,
+}
+
+struct QueuedFrame {
+    key_ns: Option<u64>,
+}
+
+struct DesktopScan {
+    links: Vec<yarixos_wm::AppEntry>,
+    apps: Option<Vec<yarixos_wm::AppEntry>>,
+    mask: u32,
 }
 
 struct Compositor {
@@ -148,17 +170,28 @@ struct Compositor {
     root: Option<Handle>,
     /// init's service control, as a launcher holds it (handed on to `services` apps).
     services: Option<Handle>,
-    /// Capabilities `apps.conf` grants to launched commands.
     launcher_was_open: bool,
+    refresh_apps: bool,
+    next_reader: usize,
+    /// Capabilities `apps.conf` grants to launched commands.
     grants: Vec<options::Grant>,
     launch_queue: VecDeque<(Option<String>, Box<dyn FnOnce() -> yarixos_rt::Result<process::Process> + Send>)>,
     launch_worker: Option<(Option<String>, JoinHandle<yarixos_rt::Result<process::Process>>)>,
-    desktop_scan: Option<JoinHandle<Vec<yarixos_wm::AppEntry>>>,
+    recovery: recovery::Recovery,
+    desktop_scan: Option<JoinHandle<DesktopScan>>,
+    prompt: Option<guard::Prompt>,
+    departed: Vec<(process::Process, Option<String>, u64)>,
     pending_apps: Vec<(process::Process, alloc::string::String)>,
     clients: Vec<Client>,
     decoder: input::Decoder,
-    /// Present in flight: (start ns, includes a commit made after a key press).
-    in_flight: Option<(u64, bool)>,
+    /// Submission time and the key timestamp belonging to this exact frame.
+    in_flight: Option<(u64, Option<u64>)>,
+    // Allocate only on display backpressure. rects belongs to the queued frame
+    // until submission. Never build a backlog beyond this one frame.
+    back: Vec<u32>,
+    queued: Option<QueuedFrame>,
+    meter: Option<FrameMeter>,
+    staging_failed: bool,
     late_ema: u64,
     sampler: Sampler,
     next_status: u64,
@@ -291,6 +324,7 @@ fn main() -> i32 {
     let napps = cfg.apps.len();
     let session=session::Session::new(fonts.ui);
     let mut eng = Engine::new(cfg, fonts);
+    eng.set_accelerator(yarixos_app::accelerator());
     eng.set_quick_launch(store.quick_launch());
     let _ = yarixos_rt::fs::create_dir_all(yarixos_rt::desktop::DIRECTORY);
 
@@ -306,7 +340,7 @@ fn main() -> i32 {
         screen.h,
         napps,
         eng.layout().short_name(),
-        if settings.classic { "classic" } else if settings.dark { "dark" } else { "light" },
+        if settings.classic && settings.dark { "soviet" } else if settings.classic { "classic" } else if settings.dark { "dark" } else { "light" },
         settings.tz_minutes,
         eng.scale().percent(),
         if opts.sw_cursor {
@@ -337,14 +371,27 @@ fn main() -> i32 {
         root,
         services,
         launcher_was_open: false,
+        refresh_apps: false,
+        next_reader: 0,
         grants,
         launch_queue: VecDeque::new(),
         launch_worker: None,
+        recovery: Default::default(),
         desktop_scan: None,
+        prompt: None,
+        departed: Vec::new(),
         pending_apps: Vec::new(),
         clients: Vec::new(),
         decoder: input::Decoder::default(),
         in_flight: None,
+        back: Vec::new(),
+        queued: None,
+        meter: opts.fps.then(|| FrameMeter {
+            font: fonts.mono,
+            glyphs: yarixos_gfx::GlyphCache::new(16 * 1024),
+            label: String::from("FPS --   p95 --"),
+        }),
+        staging_failed: false,
         late_ema: 0,
         sampler: Sampler::default(),
         next_status: 0,
@@ -432,10 +479,25 @@ impl Compositor {
     /// Wall clock re-sync (minute granularity) and status samples.
     fn periodic(&mut self, now: u64) {
         if now >= self.next_desktop_refresh {
+            self.recovery.check();
+            self.check_clients(now);
             if self.desktop_scan.is_none() {
                 let apps = self.eng.apps().to_vec();
-                match yarixos_rt::thread::spawn(move || desktop::links(&apps)) {
-                    Ok(worker) => self.desktop_scan = Some(worker),
+                let snapshot = self.snapshot();
+                let refresh = self.refresh_apps;
+                match yarixos_rt::thread::spawn(move || {
+                    let updated = refresh.then(|| options::load_apps().0)
+                        .filter(|list| !list.is_empty() && list != &apps);
+                    DesktopScan {
+                        links: desktop::links(updated.as_ref().unwrap_or(&apps)),
+                        apps: updated,
+                        mask: snapshot.sync(),
+                    }
+                }) {
+                    Ok(worker) => {
+                        self.desktop_scan = Some(worker);
+                        self.refresh_apps = false;
+                    }
                     Err(e) => println!("compositor: desktop scan: {e:?}"),
                 }
             }
@@ -477,32 +539,55 @@ impl Compositor {
         self.store.tick(now);
     }
 
-    /// Renders and presents a frame if one is due and the previous one has completed.
+    fn target_available(&self) -> bool {
+        self.queued.is_none() && (self.in_flight.is_none() || !self.staging_failed)
+    }
+
     fn frame(&mut self, now: u64) {
-        if self.in_flight.is_some() || !self.eng.frame_due(now) {
+        if !self.target_available() || !self.eng.frame_due(now) {
             return;
         }
-        // Does this frame show a client's answer to the pending key press?
-        let key = self
-            .perf
-            .key_pending
-            .is_some_and(|(_, c)| self.eng.stats().commits > c);
         let t0 = Instant::now().as_nanos();
         let (w, h, stride) = (
             self.fb.width() as i32,
             self.fb.height() as i32,
             self.fb.stride(),
         );
-        let Some(mut canvas) = Canvas::new(self.fb.pixels(), w, h, stride) else {
+        let staged = self.in_flight.is_some();
+        let pixels = if staged {
+            let len = stride.saturating_mul(h as usize);
+            if len > self.back.len() {
+                if self.back.try_reserve_exact(len - self.back.len()).is_err() {
+                    self.staging_failed = true;
+                    return;
+                }
+                self.back.resize(len, 0);
+            }
+            self.back.as_mut_slice()
+        } else {
+            self.fb.pixels()
+        };
+        let Some(mut canvas) = Canvas::new(pixels, w, h, stride) else {
             return;
         };
         let damage = self.eng.render(now, &mut canvas);
         self.session.paint(&mut canvas,w,h);
+        // An opaque overlay is safe on a fresh staging buffer. It is
+        // updated only on real damage so an idle desktop stays asleep.
+        self.rects.clear();
+        if let Some(meter) = &mut self.meter && !damage.is_empty() && !self.session.active() {
+            use yarixos_gfx::{Color, Point, Rect, TextStyle, draw_text};
+            let area = Rect::new(0, 0, w.min(232), h.min(24));
+            canvas.set_clip(area);
+            canvas.fill_rect_copy(area, Color::hex(0x101820));
+            let style = TextStyle::new(meter.font, 14.0, Color::hex(0x73e9c6));
+            draw_text(&mut canvas, &mut meter.glyphs, &style, Point::new(6, 17), &meter.label);
+            self.rects.push(display::Rect::new(0, 0, area.w as u32, area.h as u32));
+        }
         let t1 = Instant::now().as_nanos();
         for c in &mut self.clients {
             c.commits = 0;
         }
-        self.rects.clear();
         for r in damage.iter() {
             let r = r.intersect(&yarixos_gfx::Rect::new(0, 0, w, h));
             if !r.is_empty() {
@@ -514,14 +599,12 @@ impl Compositor {
         if self.rects.is_empty() {
             return;
         }
-        if let Some(p) = &mut self.theme_probe
-            && p.waiting.is_empty()
-        {
-            p.presenting = true;
-        }
-        match self.display.present(&self.rects) {
-            Ok(_) => self.in_flight = Some((t1, key)),
-            Err(e) => println!("compositor: present failed: {:?}", e),
+        let commits = self.eng.stats().commits;
+        let key = self.perf.key_pending.take_if(|(_, c)| commits > *c).map(|(k, _)| k);
+        if staged {
+            self.queued = Some(QueuedFrame { key_ns: key });
+        } else {
+            self.submit(key);
         }
         // Only settled states (no animation in progress).
         if self.opts.wmlog && !self.eng.wants_frame() {
@@ -530,17 +613,50 @@ impl Compositor {
         if self.opts.perf {
             let p = &mut self.perf;
             p.frames += 1;
+            p.staged += u32::from(staged);
+            p.over_budget += u32::from(t1 - t0 > 16_666_667);
+            p.render_us.push(((t1 - t0) / 1000) as u32);
             p.render_ns += t1 - t0;
             p.render_max = p.render_max.max(t1 - t0);
             p.pixels += damage.area();
         }
     }
 
+    fn submit(&mut self, key: Option<u64>) {
+        let start = Instant::now().as_nanos();
+        match self.display.present(&self.rects) {
+            Ok(_) => {
+                self.in_flight = Some((start, key));
+                if let Some(p) = &mut self.theme_probe && p.waiting.is_empty() {
+                    p.presenting = true;
+                }
+            }
+            Err(e) => {
+                println!("compositor: present failed: {:?}", e);
+                self.eng.damage_all();
+            }
+        }
+    }
+
+    fn submit_queued(&mut self) {
+        let Some(QueuedFrame { key_ns: key }) = self.queued.take() else { return };
+        let stride = self.fb.stride();
+        let front = self.fb.pixels();
+        for r in &self.rects {
+            for y in r.y..r.y + r.h {
+                let left = y as usize * stride + r.x as usize;
+                let range = left..left + r.w as usize;
+                front[range.clone()].copy_from_slice(&self.back[range]);
+            }
+        }
+        self.submit(key);
+    }
+
     /// Arms the timer for the earliest deadline; returns it (ns) if any.
     fn arm_timer(&mut self, now_ns: u64) -> Option<u64> {
         let mut deadline = self
             .eng
-            .next_deadline()
+            .next_deadline_with_frame(self.target_available())
             .map(|t| t.saturating_mul(1_000_000));
         let refresh = self.next_desktop_refresh * 1_000_000;
         deadline = Some(deadline.map_or(refresh, |d| d.min(refresh)));
@@ -552,7 +668,7 @@ impl Compositor {
             let s = t.saturating_mul(1_000_000);
             deadline = Some(deadline.map_or(s, |d| d.min(s)));
         }
-        if self.opts.perf && self.perf.frames > 0 {
+        if self.opts.perf && (self.perf.frames > 0 || self.perf.completed > 0) {
             let s = self.perf.window_start + 2_000_000_000;
             deadline = Some(deadline.map_or(s, |d| d.min(s)));
         }
@@ -590,6 +706,9 @@ impl Compositor {
         if let Some(scan) = &self.desktop_scan {
             self.items.push(wait_item(scan, signals::TERMINATED));
         }
+        if let Some(prompt) = &self.prompt {
+            self.items.push(wait_item(&prompt.worker, signals::TERMINATED));
+        }
         wait_many(&mut self.items, None)
     }
 
@@ -600,9 +719,12 @@ impl Compositor {
             && let Some((t, key)) = self.in_flight.take()
         {
             let done = Instant::now().as_nanos();
-            self.perf.present_ns += done - t;
-            if key && let Some((k, _)) = self.perf.key_pending.take() {
-                self.perf.key_lat.push(done.saturating_sub(k));
+            if self.opts.perf {
+                self.perf.completed += 1;
+                self.perf.present_ns += done - t;
+                if let Some(k) = key {
+                    self.perf.key_lat.push(done.saturating_sub(k));
+                }
             }
             if let Some(p) = self.theme_probe.take_if(|p| p.presenting) {
                 println!(
@@ -619,6 +741,7 @@ impl Compositor {
                     (done - self.start_ns) / 1_000_000
                 );
             }
+            self.submit_queued();
         }
         if self.items[0].observed & signals::READABLE != 0 {
             // Bounded: at most 4 batches per iteration, the rest waits for the next one.
@@ -637,6 +760,8 @@ impl Compositor {
                                 if !was_active{
                                     for code in [29,97,56,100]{self.eng.key(now,code,false);}
                                 }
+                                // Never submit a pre-lock desktop after switching sessions.
+                                self.queued = None;
                                 start=i+1;self.eng.damage_all();
                             }
                         }
@@ -656,27 +781,43 @@ impl Compositor {
             }
             self.decoder.debug_chord = false;
             if self.decoder.last_key_ns != 0 {
-                self.perf.key_pending = Some((self.decoder.last_key_ns, self.eng.stats().commits));
+                if self.opts.perf {
+                    self.perf.key_pending = Some((self.decoder.last_key_ns, self.eng.stats().commits));
+                }
                 self.decoder.last_key_ns = 0;
             }
         }
-        for k in 0..self.clients.len() {
+        // Limit aggregate reads even with many busy peers. Service writable and
+        // closed channels every pass. Unread channels keep the wait set ready.
+        let count = self.clients.len();
+        let first = self.next_reader % count.max(1);
+        let mut remaining = 2 * clients::READ_BUDGET;
+        for offset in 0..count {
+            let k = (first + offset) % count;
             let obs = self.items.get(FIXED_ITEMS + k).map_or(0, |i| i.observed);
             if obs & signals::WRITABLE != 0 {
                 self.clients[k].flush();
             }
             if obs & signals::READABLE != 0 {
-                self.read_client(k, now);
+                if remaining > 0 {
+                    self.read_client(k, now, &mut remaining);
+                    self.next_reader = k + 1;
+                }
             } else if obs & signals::PEER_CLOSED != 0 {
                 self.clients[k].dead = true;
             }
         }
         let workers = FIXED_ITEMS + self.clients.len();
         let scan_index = workers + usize::from(self.launch_worker.is_some());
+        let prompt_index = scan_index + usize::from(self.desktop_scan.is_some());
+        let answered = self.prompt.is_some() && self.items[prompt_index].observed & signals::TERMINATED != 0;
         if self.desktop_scan.is_some() && self.items[scan_index].observed & signals::TERMINATED != 0 {
-            if let Ok(links) = self.desktop_scan.take().unwrap().join() {
-                self.eng.set_desktop_links(links);
+            if let Ok(scan) = self.desktop_scan.take().unwrap().join() {
+                if let Some(apps) = scan.apps { self.eng.set_apps(apps); }
+                self.restored(scan.mask);
+                self.eng.set_desktop_links(scan.links);
             }
+            if self.refresh_apps { self.next_desktop_refresh = 0; }
         }
         if self.launch_worker.is_some() && self.items[workers].observed & signals::TERMINATED != 0 {
             let (command, worker) = self.launch_worker.take().unwrap();
@@ -685,12 +826,19 @@ impl Compositor {
                 println!("compositor: cannot launch {}: {e:?}", command.as_deref().unwrap_or("desktop item"));
             }
             if let (Some(command), Ok(process)) = (command, result) {
-                if let Some(client) = self.clients.iter().find(|c| c.pid == process.pid()) {
-                    self.eng.set_launch_command(client.id, command);
+                if let Some(client) = self.clients.iter_mut().find(|c| c.pid == process.pid()) {
+                    client.watch.command = Some(command.clone());
+                    client.watch.process = Some(process);
+                    let id = client.id;
+                    self.restore_placement(id, &command);
+                    self.eng.set_launch_command(id, command);
                 } else {
                     self.pending_apps.push((process, command));
                 }
             }
+        }
+        if answered {
+            self.finish_prompt();
         }
         if self.items[1].observed & signals::READABLE != 0 {
             self.accept();
@@ -698,8 +846,8 @@ impl Compositor {
         self.reap(now);
     }
 
-    fn read_client(&mut self, k: usize, now: u64) {
-        for _ in 0..clients::READ_BUDGET {
+    fn read_client(&mut self, k: usize, now: u64, remaining: &mut u32) {
+        for _ in 0..clients::READ_BUDGET.min(*remaining) {
             if !self.clients[k].readable() {
                 return;
             }
@@ -712,6 +860,7 @@ impl Compositor {
                     return;
                 }
             }
+            *remaining -= 1;
             let id = self.clients[k].id;
             self.raw.clear();
             self.raw.extend(self.hs.iter().map(|h| h.raw()));
@@ -787,14 +936,25 @@ impl Compositor {
                 Ok(x) => x,
                 Err(_) => return,
             };
+            if !self.recovery.admit(pid, self.root.as_ref()) {
+                println!("compositor: critical memory pressure, refusing new client pid={pid}");
+                continue;
+            }
             if self.clients.len() >= MAX_CLIENTS {
                 println!("compositor: too many clients, refusing pid {}", pid);
                 continue;
             }
             let command = self.pending_apps.iter().position(|(p, _)| p.pid() == pid)
                 .map(|i| self.pending_apps.swap_remove(i).1);
-            match self.eng.client_connected_for(command) {
-                Some(id) => self.clients.push(Client::new(id, ch, pid)),
+            match self.eng.client_connected_for(command.clone()) {
+                Some(id) => {
+                    let mut c = Client::new(id, ch, pid);
+                    c.watch.process = self.root.as_ref().and_then(|root|
+                        process::Process::open(root, pid, yarixos_rt::abi::rights::SAME).ok());
+                    if let Some(cmd) = &command { self.restore_placement(id, cmd); }
+                    c.watch.command = command;
+                    self.clients.push(c);
+                }
                 None => println!("compositor: engine refused pid {}", pid),
             }
         }
@@ -807,6 +967,13 @@ impl Compositor {
             if self.clients[k].dead {
                 let c = self.clients.remove(k);
                 self.eng.client_disconnected(now, c.id);
+                if let Some(p) = c.watch.process {
+                    if self.departed.len() == MAX_CLIENTS {
+                        let (old, cmd, _) = self.departed.remove(0);
+                        self.report(old, cmd, now);
+                    }
+                    self.departed.push((p, c.watch.command, now + 5000));
+                }
             } else {
                 k += 1;
             }
@@ -817,8 +984,9 @@ impl Compositor {
     fn flush_outputs(&mut self, now: u64) {
         let open = self.eng.launcher_open();
         if open && !self.launcher_was_open {
-            let (apps, _) = options::load_apps();
-            self.eng.set_apps(apps);
+            // Show cached entries immediately. Coalesce repeated opens during a scan.
+            self.refresh_apps = true;
+            self.next_desktop_refresh = 0;
         }
         self.launcher_was_open = open;
         while let Some((id, ev)) = self.eng.next_event() {
@@ -827,6 +995,11 @@ impl Compositor {
             }
             if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
                 c.send(&self.enc);
+                use yarixos_proto::Event;
+                if matches!(ev, Event::Key { .. } | Event::PointerButton { pressed: true, .. }
+                    | Event::CloseRequested { .. }) {
+                    c.watch.arm(&c.ch, now);
+                }
             }
         }
         let mut reload_desktop = false;
@@ -873,8 +1046,8 @@ impl Compositor {
                     }
                 }
                 HostAction::LaunchPinned(ref command) | HostAction::Launch { ref command } => {
-                    let grant = if command == yarixos_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if command == "/bin/monitor --network" { "/bin/monitor" } else { command.as_str() };
-                    self.pending_apps.retain(|(p, _)| matches!(p.try_wait(), Ok(None)));
+                    let grant = if command == yarixos_wm::apps::DISPLAY_SETTINGS { "/bin/settings" } else if matches!(command.as_str(), "/bin/monitor --network" | "/bin/monitor --processes") { "/bin/monitor" } else { command.as_str() };
+
                     if matches!(a, HostAction::LaunchPinned(_)) && (
                         self.pending_apps.iter().any(|(_, cmd)| cmd == grant)
                         || self.launch_queue.iter().any(|(key, _)| key.as_deref() == Some(grant))
@@ -918,7 +1091,7 @@ impl Compositor {
             self.reap(now);
         }
         if reload_desktop { self.next_desktop_refresh = 0; }
-        while self.launch_worker.is_none() {
+        while self.launch_worker.is_none() && self.recovery.pressure != 2 {
             let Some((key, job)) = self.launch_queue.pop_front() else { break };
             match yarixos_rt::thread::spawn(job) {
                 Ok(worker) => self.launch_worker = Some((key, worker)),
@@ -950,6 +1123,11 @@ impl Compositor {
     /// switch fails the desktop stays in its mode and clients are told so.
     fn switch_mode(&mut self, w: u32, h: u32, now: u64) {
         let old = self.eng.screen_size();
+        if self.queued.take().is_some() {
+            self.eng.damage_all();
+        }
+        self.back = Vec::new();
+        self.staging_failed = false;
         if self.in_flight.take().is_some() {
             // The host may still be reading the old framebuffer.
             let _ = self.display.wait_present_done(Some(Instant::after(
@@ -1072,7 +1250,7 @@ impl Compositor {
     fn perf_log(&mut self) {
         let now = Instant::now().as_nanos();
         let p = &mut self.perf;
-        if p.frames == 0 {
+        if p.frames == 0 && p.completed == 0 {
             p.window_start = now;
             return;
         }
@@ -1080,7 +1258,15 @@ impl Compositor {
         if dt < 2_000_000_000 {
             return;
         }
-        let f = p.frames as u64;
+        let f = u64::from(p.frames).max(1);
+        p.render_us.sort_unstable();
+        let p95 = p.render_us.get((p.render_us.len() * 95).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0);
+        let fps = (u64::from(p.completed) * 1_000_000_000 + dt / 2) / dt;
+        if let Some(meter) = &mut self.meter {
+            use core::fmt::Write;
+            meter.label.clear();
+            let _ = write!(meter.label, "FPS {fps}   p95 {p95} us");
+        }
         let (lat_avg, lat_max) = if p.key_lat.is_empty() {
             (0, 0)
         } else {
@@ -1090,19 +1276,24 @@ impl Compositor {
             )
         };
         println!(
-            "compositor: perf {} frames in {} ms ({} fps), render avg {} us max {} us, present {} us, {} KPix/frame, key-to-photon {} x avg {} us max {} us",
-            f,
+            "compositor: perf {} frames in {} ms ({} fps), render avg {} us max {} us, present {} us, {} KPix/frame, key-to-photon {} x avg {} us max {} us, render p95 {} us, over 16.67ms {}, staged {}",
+            p.completed,
             dt / 1_000_000,
-            f * 1_000_000_000 / dt,
+            fps,
             p.render_ns / f / 1000,
             p.render_max / 1000,
-            p.present_ns / f / 1000,
+            p.present_ns / u64::from(p.completed).max(1) / 1000,
             p.pixels / f / 1000,
             p.key_lat.len(),
             lat_avg / 1000,
-            lat_max / 1000
+            lat_max / 1000, p95, p.over_budget, p.staged
         );
+        p.render_us.clear();
+        p.key_lat.clear();
         *p = Perf {
+            render_us: core::mem::take(&mut p.render_us),
+            key_lat: core::mem::take(&mut p.key_lat),
+            key_pending: p.key_pending.take(),
             window_start: now,
             ..Perf::default()
         };

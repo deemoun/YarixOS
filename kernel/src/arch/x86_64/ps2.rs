@@ -190,6 +190,8 @@ impl Controller {
     fn mouse(&mut self, b: u8) {
         if let Some(pad)=&mut self.pad {
             let Some(m)=pad.feed(b,crate::tasks::uptime_ms()+10*crate::tasks::nested_ticks()) else{return};
+            if m.wheel!=0{self.event(KIND_MOUSE,EV_REL,REL_WHEEL,m.wheel)}
+            if m.horizontal!=0{self.event(KIND_MOUSE,EV_REL,REL_HWHEEL,m.horizontal)}
             if m.dx!=0{self.event(KIND_MOUSE,EV_REL,REL_X,m.dx)}
             if m.dy!=0{self.event(KIND_MOUSE,EV_REL,REL_Y,m.dy)}
             for (mask,code) in [(1,BTN_LEFT),(2,BTN_RIGHT)]{
@@ -320,10 +322,15 @@ pub fn init() -> bool {
         PROBING.store(true,Ordering::Release);
         write(0x21,read(0x21)&!4);write(0xa1,read(0xa1)&!16);
         if aux(0xf5,0){
-            if sliced(0)&&aux(0xe9,3)&&REPLY[2].load(Ordering::Acquire)==0x47 &&
-               REPLY[3].load(Ordering::Acquire)&15>=4 && sliced(0xc0)&&aux(0xf3,0)&&aux(20,0){
-                access(|s|s.pad=Some(crate::touchpad::Pad::new()));
-                crate::warn!("Synaptics PS/2 touchpad: absolute mode");
+            let synaptics=sliced(0)&&aux(0xe9,3)&&REPLY[2].load(Ordering::Acquire)==0x47 &&
+               REPLY[3].load(Ordering::Acquire)&15>=4;
+            let multi=synaptics && sliced(2) && aux(0xe9,3) && REPLY[1].load(Ordering::Acquire)&128!=0
+                && REPLY[3].load(Ordering::Acquire)&2!=0;
+            let mode=|value|sliced(value)&&aux(0xf3,0)&&aux(20,0);
+            let width=multi && mode(0xc1);
+            if synaptics && (width || mode(0xc0)){
+                access(|s|s.pad=Some(crate::touchpad::Pad::with_width_mode(width)));
+                crate::warn!("Synaptics PS/2 touchpad: absolute mode, two-finger scroll={width}");
             }else{let _=aux(0xf6,0);}
         }
         let ok=aux(0xf4,0);

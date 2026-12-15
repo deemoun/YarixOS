@@ -745,3 +745,30 @@ fn terminal_canvas_tab_window_focus_and_own_damage() {
     assert_eq!(dmg.bounds(), Rect::new(55, 55, 10, 4));
     assert_eq!(e.surface.pixel(57, 56), Some(Color::BLACK.0));
 }
+
+#[test]
+fn smooth_wheel_accumulates_reverses_and_settles() {
+    let mut first = WidgetId::NONE;
+    let mut e = Env::new(200, 200, |bd| {
+        bd.scroll().fill().padding(0).children(|bd| {
+            bd.stack().height(800).bind(&mut first);
+        });
+    });
+    e.ui.set_smooth_scroll(true);
+    let wheel = |dy| Event::Scroll { pos: Point::new(100, 100), dx: 0, dy };
+    e.ev(wheel(90));
+    assert!((-90..0).contains(&e.ui.rect(first).y));
+    e.ev(wheel(90));
+    e.tick_until_idle();
+    assert_eq!(e.ui.rect(first).y, -180);
+    e.ev(wheel(90));
+    let midway = e.ui.rect(first).y;
+    e.ev(wheel(-60));
+    e.tick_until_idle();
+    assert_eq!(e.ui.rect(first).y, midway + 60);
+    e.ev(wheel(i32::MAX));
+    e.ui.set_smooth_scroll(false);
+    e.ev(Event::Tick);
+    assert_eq!(e.ui.rect(first).y, -600);
+    e.tick_until_idle();
+}

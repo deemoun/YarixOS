@@ -18,16 +18,21 @@ pub fn init() {
         ac97::init();
     }
     if hda::ready() || ac97::ready() || super::xhci::audio_ready() {
-        let _ = DEVICE.set(Device {
+        ensure_buffers();
+    }
+}
+// Also reached from deferred USB hotplug, never the completion IRQ.
+pub(super) fn ensure_buffers() {
+    DEVICE.call_once(|| Device {
             descriptors: memory::pages(0),
             buffers: core::array::from_fn(|_| memory::pages(1)),
-        });
-    }
+    });
 }
 pub fn complete(status: u8) {
     STATUS.store(status, Ordering::Release)
 }
 pub fn volume() -> Result<u8, i64> {
+    if !hda::ready() && !ac97::ready() && !super::xhci::audio_ready(){return Err(err::NOT_FOUND)}
     DEVICE.get().ok_or(err::NOT_FOUND)?;
     Ok(VOLUME.load(Ordering::Relaxed))
 }

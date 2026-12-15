@@ -73,6 +73,7 @@ pub struct Client {
     /// Commits read since the last composited frame.
     pub commits: u32,
     /// Set when the client must be dropped at the end of the loop iteration.
+    pub watch: super::guard::Watch,
     pub dead: bool,
 }
 
@@ -85,6 +86,7 @@ impl Client {
             buffers: Vec::new(),
             outbox: VecDeque::new(),
             commits: 0,
+            watch: Default::default(),
             dead: false,
         }
     }

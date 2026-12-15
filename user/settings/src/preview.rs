@@ -34,7 +34,8 @@ pub fn draw(
     }
     let radius = pxf(10.0);
     c.intersect_clip(r);
-    if classic { c.fill_rect(r, Color::hex(0x3a6ea5)); } else { yarixos_ui::wallpaper::draw(c, r, dark); }
+    if classic && dark { yarixos_ui::wallpaper::soviet(c, r, include_bytes!("soviet.bmp"), 240, 135); }
+    else if classic { c.fill_rect(r, Color::hex(0x3a6ea5)); } else { yarixos_ui::wallpaper::draw(c, r, dark); }
     let (w, h) = (r.w, r.h);
     // A window behind, then the front window.
     let back = Rect::new(
@@ -43,11 +44,11 @@ pub fn draw(
         w * 44 / 100,
         h * 46 / 100,
     );
-    window(c, back, look, false, k);
+    if !(classic && dark) { window(c, back, look, false, k); }
     let front = Rect::new(
         r.x + w * 10 / 100,
         r.y + h * 22 / 100,
-        w * 58 / 100,
+        w * if classic && dark { 34 } else { 58 } / 100,
         h * 52 / 100,
     );
     window(c, front, look, true, k);

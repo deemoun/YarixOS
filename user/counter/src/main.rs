@@ -11,6 +11,9 @@ yarix_sdk::entry!(main);
 #[derive(Clone)]
 enum Msg {
     Increment,
+    Arm(bool),
+    TestCrash,
+    TestHang,
 }
 
 struct Counter {
@@ -30,6 +33,11 @@ impl Counter {
                     .on_click(Msg::Increment);
             });
         });
+        match yarix_sdk::args().nth(1) {
+            Some("--test-crash") => ui.post(Msg::Arm(true)),
+            Some("--test-hang") => ui.post(Msg::Arm(false)),
+            _ => {}
+        }
         Self { value: 0, label }
     }
 }
@@ -55,6 +63,12 @@ impl App for Counter {
 
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
+            // Arm on the first UI event, when the clock has been initialized.
+            Msg::Arm(crash) => ui.after(500, if crash { Msg::TestCrash } else { Msg::TestHang }),
+            Msg::TestCrash => panic!("intentional desktop recovery test"),
+            Msg::TestHang => {
+                yarixos_rt::time::sleep(yarixos_rt::time::Duration::from_secs(30));
+            }
             Msg::Increment => {
                 self.value = self.value.saturating_add(1);
                 ui.set_text(self.label, &self.value.to_string());

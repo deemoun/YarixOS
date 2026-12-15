@@ -234,6 +234,27 @@ pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
     } else {
         (active >> 32, active as u32 as usize, active >> 32)
     };
+    let swap = RGB.load(Ordering::Relaxed) != 0;
+    // Native BGR scanout needs no resampling. Resolve each shadow page once
+    // per scanline span. Firmware mappings still require volatile stores.
+    if (pw,ph)==(w,h) && !swap && gain==100 {
+        for y in rect.y as usize..bottom {
+            let mut x=rect.x as usize;
+            while x<right {
+                let pos=y*w+x;
+                let n=(1024-pos%1024).min(right-x);
+                // SAFETY: the span is clipped to one shadow page and the
+                // visible scanline. The physical row may include padding.
+                unsafe {
+                    let src=(frames[pos/1024].0 as *const u32).add(pos%1024);
+                    let dst=fb.add(y*stride+x);
+                    for j in 0..n {dst.add(j).write_volatile(src.add(j).read());}
+                }
+                x+=n;
+            }
+        }
+        return;
+    }
     for y in (rect.y as usize * ph).div_ceil(h)..(bottom * ph).div_ceil(h) {
         for x in (rect.x as usize * pw).div_ceil(w)..(right * pw).div_ceil(w) {
             let pixel = if (pw, ph) == (w, h) {
@@ -245,7 +266,7 @@ pub fn present(frames: &[memory::FramePage], rect: yarixos_abi::DisplayRect) {
             // Both coordinates are clipped to the mapped firmware surface.
             unsafe {
                 let mut color = ((frames[pixel / 1024].0 as *const u32).add(pixel % 1024)).read();
-                if RGB.load(Ordering::Relaxed) != 0 {
+                if swap {
                     color = (color & 0xff00) | ((color >> 16) & 255) | ((color & 255) << 16);
                 }
                 if gain<100{

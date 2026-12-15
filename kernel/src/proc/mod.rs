@@ -537,6 +537,7 @@ impl Process {
         }
         drop(handles);
         crate::object::channel::collect_pending();
+        crate::syscall::release_gpu_job(self.pid);
         crate::object::display::process_exited(self.pid);
         self.vm.teardown();
         LIVE.fetch_sub(1, Ordering::AcqRel);

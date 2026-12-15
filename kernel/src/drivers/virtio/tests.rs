@@ -312,6 +312,12 @@ ktest!(
         d.wait_presented();
         let full_us = t.elapsed().as_micros();
         assert!(d.presented_seq() >= s && s > seq0);
+        let dense: [Rect; 8] = core::array::from_fn(|i| Rect::new(8 * i as u32, 0, 8, 32));
+        assert_eq!(super::gpu::flush_bounds(&dense).unwrap().area(), 64 * 32);
+        assert!(super::gpu::flush_bounds(&[dense[0], dense[7]]).is_none());
+        let seq = d.present(&dense).expect("dense batch");
+        d.wait_presented();
+        assert!(d.presented_seq() >= seq);
         // Small rects: submit cost and round trip.
         const N: u32 = 200;
         let t = Instant::now();

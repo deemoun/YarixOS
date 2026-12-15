@@ -47,6 +47,7 @@ fn display(conn: &mut Connection, child: &mut Session, title: &str) -> Result<i3
     let mut size = (0, 0);
     let mut dirty = false;
     let mut first = true;
+    let mut focused = false;
     let mut interactive = false;
     loop {
         child.read_output(BUDGET, |part| bytes.extend_from_slice(part));
@@ -123,14 +124,17 @@ fn display(conn: &mut Connection, child: &mut Session, title: &str) -> Result<i3
                 Event::FileDropped { path, .. } => {
                     input(child, [4, path.len() as u32, 0, 0, 0], path.as_bytes())?
                 }
+                Event::FocusOut { .. } => focused = false,
                 Event::FocusIn { .. } => {
-                    conn.send(&Request::GetClipboard)?;
+                    focused = true;
                     conn.send(&Request::WatchFileClipboard)?;
                 }
-                Event::FileClipboard { paths, .. } if !paths.is_empty() => {
+                Event::FileClipboard { paths, .. } if focused && !paths.is_empty() => {
                     input(child, [5, paths.len() as u32, 0, 0, 0], paths.as_bytes())?
                 }
-                Event::Clipboard { text } => {
+                // A text copy or a completed cut invalidates the previous Qt URL list.
+                Event::FileClipboard { .. } if focused => conn.send(&Request::GetClipboard)?,
+                Event::Clipboard { text } if focused => {
                     input(child, [3, text.len() as u32, 0, 0, 0], text.as_bytes())?
                 }
                 Event::Key {

@@ -489,7 +489,7 @@ impl Engine {
                         }
                         self.last_title_click = Some((now, p, id));
                         let f = self.wins[i].frame;
-                        self.grab = Grab::Move { win: id, off: Point::new(p.x - f.x, p.y - f.y), start: p, moved: false };
+                        self.grab = Grab::Move { win: id, restore: f, off: Point::new(p.x - f.x, p.y - f.y), start: p, moved: false };
                     }
                     Zone::Button(ctl) if left => {
                         self.wins[i].pressed = Some(ctl);
@@ -529,11 +529,15 @@ impl Engine {
                 }
             }
             Grab::Volume if button == Button::Left => { self.grab = Grab::None; self.hover(); }
-            Grab::Move { win, .. } if button == Button::Left => {
+            Grab::Move { win, restore, .. } if button == Button::Left => {
                 self.grab = Grab::None;
                 if let Some((mode, _)) = self.snap {
                     self.snap_preview(None);
                     self.set_mode(win, mode);
+                    // Restore to the pre-drag frame, not the release point off the edge.
+                    if let Some(i) = self.idx(win) {
+                        self.wins[i].restore = restore;
+                    }
                 }
                 self.hover();
             }
@@ -585,7 +589,7 @@ impl Engine {
     }
 
     fn drag_move(&mut self) {
-        let Grab::Move { win, off, start, moved } = self.grab else { return };
+        let Grab::Move { win, off, start, moved, mut restore } = self.grab else { return };
         let p = self.pointer;
         let slop = self.look.px(4) as i64;
         if !moved && dist2(p, start) < slop * slop {
@@ -604,6 +608,7 @@ impl Engine {
             // Dragging a maximized / tiled window restores it under the pointer.
             let old = self.wins[i].frame;
             let r = self.wins[i].restore;
+            restore = r;
             let rel = (p.x - old.x) as f32 / old.w.max(1) as f32;
             let x = p.x - (rel * r.w as f32) as i32;
             let y = p.y - off.y.min(self.look.title_h / 2);
@@ -618,7 +623,7 @@ impl Engine {
             self.damage_win(i);
             self.configure(i, true);
         }
-        self.grab = Grab::Move { win, off, start, moved: true };
+        self.grab = Grab::Move { win, off, start, moved: true, restore };
         let f = self.wins[i].frame;
         let nf = self.constrain(Rect::new(p.x - off.x, p.y - off.y, f.w, f.h));
         if nf != f {
@@ -630,6 +635,9 @@ impl Engine {
         let work = self.work_area();
         let snap = if !self.wins[i].resizable {
             None
+        } else if (p.x <= 1 || p.x >= self.screen.w - 2)
+            && (p.y < work.y + self.look.px(40) || p.y >= work.y + work.h - self.look.px(40)) {
+            Some(Mode::Corner(p.x > self.screen.w / 2, p.y >= work.y + work.h / 2))
         } else if p.y <= work.y + 1 {
             Some(Mode::Maximized)
         } else if p.x <= 1 {
@@ -998,6 +1006,18 @@ impl Engine {
         let (alt, logo, ctrl) = (m.has(Modifiers::ALT), m.has(Modifiers::LOGO), m.has(Modifiers::CTRL));
         let focused = self.focus;
         match ev.key {
+            Key::Escape if ctrl && m.has(Modifiers::SHIFT) && !alt && !logo => {
+                if ev.state == KeyState::Pressed {
+                    self.actions.push_back(HostAction::Launch { command: "/bin/monitor --processes".into() });
+                }
+                true
+            }
+            Key::Char('n' | 'N') if logo && !ctrl && !alt => {
+                if ev.state == KeyState::Pressed {
+                    self.actions.push_back(HostAction::Launch { command: "/bin/eventlog --notifications".into() });
+                }
+                true
+            }
             Key::Tab if alt && !ctrl => {
                 if ev.state == KeyState::Pressed {
                     self.open_switcher();
@@ -1033,11 +1053,37 @@ impl Engine {
                 }
                 true
             }
+            Key::Left | Key::Right if logo && ctrl => {
+                if ev.state == KeyState::Pressed && self.grab == Grab::None {
+                    let next = (self.workspace + if ev.key == Key::Right { 1 } else { 3 }) % 4;
+                    if m.has(Modifiers::SHIFT) && let Some(mut root) = focused {
+                        while let Some(parent) = self.idx(root).and_then(|i| self.wins[i].parent) {
+                            root = parent;
+                        }
+                        for i in 0..self.wins.len() {
+                            let mut id = Some(self.wins[i].id);
+                            while let Some(n) = id {
+                                if n == root {
+                                    self.wins[i].workspace = next;
+                                    break;
+                                }
+                                id = self.idx(n).and_then(|k| self.wins[k].parent);
+                            }
+                        }
+                    }
+                    self.show_workspace(next);
+                }
+                true
+            }
             Key::Up | Key::Down | Key::Left | Key::Right if logo => {
                 let Some(i) = focused.and_then(|f| self.idx(f)) else { return true };
                 let id = self.wins[i].id;
                 let cur = self.wins[i].mode;
                 match ev.key {
+                    Key::Up | Key::Down if m.has(Modifiers::SHIFT) => {
+                        let right = matches!(cur, Mode::TiledRight | Mode::Corner(true, _));
+                        self.set_mode(id, Mode::Corner(right, ev.key == Key::Down));
+                    }
                     Key::Up => self.set_mode(id, Mode::Maximized),
                     Key::Down if cur == Mode::Normal => self.minimize(id),
                     Key::Down => self.set_mode(id, Mode::Normal),

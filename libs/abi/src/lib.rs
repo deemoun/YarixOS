@@ -334,6 +334,13 @@ pub mod sys {
     /// and bumps `DisplayInfo::mode_serial`. Errors: `INVALID` (0 or > 8192), `NO_MEMORY`,
     /// `IO`, `UNSUPPORTED` (`display::FLAG_FIXED_MODE`).
     pub const DISPLAY_SET_MODE: u64 = 107;
+    /// GPU_BLIT(op, src, dst, packed_src_size, packed_dst_size, 0).
+    /// Sizes are width | height << 32. Op 0 queries the verified mask,
+    /// 1/2 scale nearest/linear, 3 blends straight BGRA over opaque BGRA.
+    /// Op 4 takes one row of clip-space float4 + RGBA float4 vertices,
+    /// three per triangle, width in u32 words. The target clears to black.
+    /// Tightly packed, isolated buffers, at most 2048 per axis and 1M pixels.
+    pub const GPU_BLIT: u64 = 108;
 
     // ---- input (`obj::INPUT_QUEUE`) --------------------------------------------------------
     /// `input_read(h, events: *mut InputEvent, cap) -> n`. Needs `READ`. Dequeues up to `cap`
@@ -1435,6 +1442,8 @@ pub mod info {
     pub const IS_TERMINAL: u32 = 6;
     /// Readable regular file -> verified absolute UTF-8 path, without a terminator.
     pub const FILE_PATH: u32 = 7;
+    /// u64: peer dequeue count shifted left one, bit zero indicates queued messages.
+    pub const CHANNEL_PROGRESS: u32 = 8;
     /// Any handle -> `HandleInfo`.
     pub const HANDLE: u32 = 1;
     /// Process handle -> `ProcInfo`.
@@ -1479,6 +1488,9 @@ pub mod hardware {
     /// Unknown 32-bit fields use u32::MAX.
     pub const BATTERY: u32 = 7;
     pub const LID:u32=8;
+    /// Child of BATTERY. Remaining and last full capacity in first/second,
+    /// ids = power unit (0 mWh, 1 mAh), blocks = current rate.
+    pub const BATTERY_CAPACITY:u32=9;
 
     #[repr(C)]
     #[derive(Clone, Copy)]

@@ -52,6 +52,10 @@ pub static LATE_INIT: &[InitStage] = &[
 
 /// Body of the `init` kernel thread.
 pub fn init_thread_main() {
+    #[cfg(debug_assertions)]
+    if bootargs::has("panic-test") {
+        panic!("intentional panic before disk initialization");
+    }
     for stage in LATE_INIT {
         let t = Instant::now();
         (stage.run)();

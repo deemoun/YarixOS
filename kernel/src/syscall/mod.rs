@@ -10,6 +10,7 @@
 
 mod fs;
 mod gfx;
+pub(crate) use gfx::release_gpu_job;
 mod handlers;
 mod linux;
 pub mod net;
@@ -130,6 +131,7 @@ pub fn name(nr: u64) -> &'static str {
         sys::FILE_GET_VMO => "file_get_vmo",
         sys::SYS_INFO => "sys_info",
         sys::SYS_POWEROFF => "sys_poweroff",
+        sys::GPU_BLIT => "gpu_blit",
         sys::DISPLAY_INFO => "display_info",
         sys::DISPLAY_FRAMEBUFFER => "display_framebuffer",
         sys::DISPLAY_PRESENT => "display_present",

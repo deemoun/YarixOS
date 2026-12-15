@@ -30,6 +30,12 @@ pub enum Filter {
     Bilinear,
 }
 
+#[derive(Default)]
+pub(crate) struct ScaleScratch {
+    columns: Vec<(u32, u32)>,
+    rows: [Vec<u32>; 2],
+}
+
 impl Canvas<'_> {
     /// Draws the `src_rect` part of `src` with its top-left at local `at`.
     ///
@@ -67,6 +73,17 @@ impl Canvas<'_> {
     /// Meant for wallpapers and thumbnails rather than per-frame work. Sample positions use
     /// pixel centers, so a 1:1 scale reproduces the source exactly.
     pub fn blit_scaled(&mut self, src: &View<'_>, src_rect: Rect, dst_rect: Rect, filter: Filter) {
+        self.scale_with(src, src_rect, dst_rect, filter, &mut ScaleScratch::default());
+    }
+
+    pub(crate) fn scale_with(
+        &mut self,
+        src: &View<'_>,
+        src_rect: Rect,
+        dst_rect: Rect,
+        filter: Filter,
+        scratch: &mut ScaleScratch,
+    ) {
         let sr = src_rect.intersect(&src.bounds());
         if sr.is_empty() || dst_rect.is_empty() {
             return;
@@ -84,11 +101,33 @@ impl Canvas<'_> {
             if step_x > 2 << 16 || step_y > 2 << 16 {
                 self.blit_box(src, sr, dabs, d, step_x, step_y);
             } else {
-                self.blit_bilinear(src, sr, dabs, d, step_x, step_y);
+                self.blit_bilinear(src, sr, dabs, d, step_x, step_y, scratch);
             }
             return;
         }
         let (max_x, max_y) = (sr.w as i64 - 1, sr.h as i64 - 1);
+        // Sample once per source scanline and reuse it for repeated rows.
+        // Keep tiny icons allocation-free.
+        if d.w >= 64 && step_y <= 1 << 16 {
+            let sampled = &mut scratch.rows[0];
+            sampled.resize(d.w as usize, 0);
+            let mut last = -1;
+            for y in d.y..d.bottom() {
+                let iy = y as i64 - dabs.y as i64;
+                let sy = ((iy * step_y + step_y / 2) >> 16).clamp(0, max_y) as i32;
+                if last != sy {
+                    let row = src.row(sr.y + sy, sr.x, sr.right());
+                    let mut fx = (d.x as i64 - dabs.x as i64) * step_x + step_x / 2;
+                    for p in sampled.iter_mut() {
+                        *p = row[(fx >> 16).clamp(0, max_x) as usize];
+                        fx += step_x;
+                    }
+                    last = sy;
+                }
+                span::blend_over_span(self.row_mut(y, d.x, d.right()), sampled);
+            }
+            return;
+        }
         for y in d.y..d.bottom() {
             let iy = y as i64 - dabs.y as i64;
             let syi = ((iy * step_y + step_y / 2) >> 16).clamp(0, max_y) as i32;
@@ -108,22 +147,34 @@ impl Canvas<'_> {
     /// share a source row) into one of two row buffers, then rows are blended vertically.
     /// The arithmetic per pixel is exactly the 2-D one (`lerp(lerp(a, b, wx), lerp(c, e, wx),
     /// wy)`), just not repeated.
-    fn blit_bilinear(&mut self, src: &View<'_>, sr: Rect, dabs: Rect, d: Rect, step_x: i64, step_y: i64) {
+    fn blit_bilinear(
+        &mut self,
+        src: &View<'_>,
+        sr: Rect,
+        dabs: Rect,
+        d: Rect,
+        step_x: i64,
+        step_y: i64,
+        scratch: &mut ScaleScratch,
+    ) {
         let (max_x, max_y) = (sr.w as i64 - 1, sr.h as i64 - 1);
         // Per destination column: left source column and horizontal weight.
-        let cols: Vec<(u32, u32)> = (d.x..d.right())
-            .map(|x| {
-                let fx = (x as i64 - dabs.x as i64) * step_x + step_x / 2 - 0x8000;
-                let fxc = fx.clamp(0, max_x << 16);
-                ((fxc >> 16) as u32, ((fxc >> 8) & 0xFF) as u32)
-            })
-            .collect();
-        let w = cols.len();
-        let mut bufs = [vec![0u32; w], vec![0u32; w]];
+        let cols = &mut scratch.columns;
+        cols.clear();
+        cols.extend((d.x..d.right()).map(|x| {
+            let fx = (x as i64 - dabs.x as i64) * step_x + step_x / 2 - 0x8000;
+            let fxc = fx.clamp(0, max_x << 16);
+            ((fxc >> 16) as u32, ((fxc >> 8) & 0xFF) as u32)
+        }));
+        let bufs = &mut scratch.rows;
+        for row in bufs.iter_mut() {
+            row.resize(cols.len(), 0);
+        }
+        let mut opaque = [false; 2];
         let mut tags = [i32::MIN; 2];
         let hrow = |buf: &mut [u32], sy: i32| {
             let r = src.row(sr.y + sy, sr.x, sr.right());
-            for (o, &(x0, wx)) in buf.iter_mut().zip(&cols) {
+            for (o, &(x0, wx)) in buf.iter_mut().zip(cols.iter()) {
                 let x0 = x0 as usize;
                 let x1 = (x0 + 1).min(max_x as usize);
                 *o = lerp_px(r[x0], r[x1], wx);
@@ -141,11 +192,18 @@ impl Canvas<'_> {
                     let other = if sy == y0 { y1 } else { y0 };
                     let k = if tags[0] == other { 1 } else { 0 };
                     hrow(&mut bufs[k], sy);
+                    opaque[k] = bufs[k].iter().fold(!0u32, |a, &v| a & v) >= 0xff00_0000;
                     tags[k] = sy;
                 }
             }
             let (top, bot) = (&bufs[(tags[0] != y0) as usize], &bufs[(tags[0] != y1) as usize]);
             let row = self.row_mut(y, d.x, d.right());
+            if opaque[0] && opaque[1] {
+                for ((p, &t), &b) in row.iter_mut().zip(top.iter()).zip(bot.iter()) {
+                    *p = lerp_px(t, b, wy);
+                }
+                continue;
+            }
             for ((p, &t), &b) in row.iter_mut().zip(top.iter()).zip(bot.iter()) {
                 *p = blend_over(*p, lerp_px(t, b, wy));
             }
@@ -312,6 +370,7 @@ mod tests {
             seed ^= seed << 5;
             seed % n.max(1)
         };
+        let mut renderer = crate::Software::default();
         for i in 0..600 {
             let (sw, sh) = (1 + rnd(90) as i32, 1 + rnd(70) as i32);
             let mut src = Surface::new(sw, sh);
@@ -334,7 +393,12 @@ mod tests {
                 {
                     let mut c = a.canvas();
                     c.set_clip(clip);
-                    c.blit_scaled(&src.view(), sr, dst, f);
+                    if i % 2 == 0 {
+                        c.blit_scaled(&src.view(), sr, dst, f);
+                    } else {
+                        let op = crate::Draw::Scale(src.view(), sr, dst, f);
+                        assert_eq!(crate::submit(&mut renderer, &mut c, &[op]), 0);
+                    }
                 }
                 {
                     let mut c = b.canvas();

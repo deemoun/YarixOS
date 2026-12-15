@@ -367,6 +367,11 @@ impl<'a> Canvas<'a> {
         }
         let s = d.translate(-dx, -dy);
         let w = d.w as usize;
+        if w == self.stride {
+            let start = s.y as usize * w;
+            self.px.copy_within(start..start + w * d.h as usize, d.y as usize * w);
+            return;
+        }
         let rows: &mut dyn Iterator<Item = i32> =
             if dy > 0 { &mut (0..d.h).rev() } else { &mut (0..d.h) };
         for i in rows {
@@ -383,11 +388,11 @@ impl<'a> Canvas<'a> {
 
     /// Paints `c` through raw coverage rows (`w × h`, tightly packed).
     pub(crate) fn fill_coverage(&mut self, cov: &[u8], w: i32, h: i32, at: Point, c: Color) {
-        self.fill_coverage_lut(cov, w, h, at, c, None);
+        self.fill_coverage_lut(cov, w, h, at, c, None, None);
     }
 
     /// Paints `c` through raw coverage rows, optionally remapping coverage through `lut`.
-    pub(crate) fn fill_coverage_lut(&mut self, cov: &[u8], w: i32, h: i32, at: Point, c: Color, lut: Option<&[u8; 256]>) {
+    pub(crate) fn fill_coverage_lut(&mut self, cov: &[u8], w: i32, h: i32, at: Point, c: Color, lut: Option<&[u8; 256]>, ink: Option<&[u32; 256]>) {
         if w <= 0 || h <= 0 || c.0 == 0 || cov.len() < w as usize * h as usize {
             return;
         }
@@ -403,6 +408,12 @@ impl<'a> Canvas<'a> {
             let m0 = my * w as usize + mx;
             let m = &cov[m0..m0 + dst.w as usize];
             let row = self.row_mut(y, dst.x, dst.right());
+            if let Some(table) = ink {
+                for (d, &m) in row.iter_mut().zip(m) {
+                    *d = crate::blend_over(*d, table[m as usize]);
+                }
+                continue;
+            }
             match lut {
                 Some(l) => span::blend_mask_span_lut(row, m, l, c.0),
                 None => span::blend_mask_span(row, m, c.0),

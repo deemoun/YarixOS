@@ -41,6 +41,7 @@ fn panic(info: &PanicInfo) -> ! {
         ));
     }
     panic_write(format_args!("\n{}\n", info.message()));
+    cpu::panic_trace();
     crate::test::on_panic();
     panic_write(format_args!("VIBEOS-PANIC\n"));
     power::system_off()

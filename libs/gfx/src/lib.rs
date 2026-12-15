@@ -72,6 +72,10 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod backend;
+mod accelerator;
+pub use accelerator::{Accelerator, Transfer};
+pub use backend::{Backend, Draw, Software, submit};
 mod blit;
 mod color;
 mod font;

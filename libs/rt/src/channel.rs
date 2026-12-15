@@ -15,6 +15,12 @@ use crate::time::Instant;
 pub struct Channel(Handle);
 
 impl Channel {
+    /// A progress token while the peer has unread messages, otherwise None.
+    pub fn pending_token(&self) -> Result<Option<u64>> {
+        let n: u64 = crate::handle::object_info(self.0.raw(), yarixos_abi::info::CHANNEL_PROGRESS)?;
+        Ok((n & 1 != 0).then_some(n >> 1))
+    }
+
     /// A connected pair.
     pub fn create() -> Result<(Channel, Channel)> {
         Self::stream_pair(false)

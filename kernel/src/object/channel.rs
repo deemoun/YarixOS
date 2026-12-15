@@ -202,6 +202,7 @@ pub fn global_bytes() -> usize {
 }
 
 struct End {
+    consumed: AtomicU64,
     /// Messages travelling towards this end.
     queue: SpinLock<VecDeque<Message>>,
     signals: SignalState,
@@ -250,6 +251,7 @@ impl Channel {
 
     pub fn with_terminal(terminal: bool) -> (Arc<Channel>, Arc<Channel>) {
         let end = || End {
+            consumed: AtomicU64::new(0),
             queue: SpinLock::new(VecDeque::new()),
             signals: SignalState::new(signals::WRITABLE),
             closed: AtomicBool::new(false),
@@ -398,6 +400,7 @@ impl Channel {
         let me = self.me();
         let was_full = q.len() >= limits::CHANNEL_QUEUE_MAX;
         let msg = q.pop_front().expect("front exists");
+        me.consumed.fetch_add(1, Ordering::Relaxed);
         if msg.leave_queue() {
             me.edges_ver.fetch_add(1, Ordering::Release);
         }
@@ -411,6 +414,12 @@ impl Channel {
         }
         drop(q);
         msg
+    }
+
+    pub fn peer_progress(&self) -> u64 {
+        let peer = self.peer();
+        let queue = peer.queue.lock();
+        (peer.consumed.load(Ordering::Relaxed) << 1) | u64::from(!queue.is_empty())
     }
 
     pub fn queued(&self) -> usize {

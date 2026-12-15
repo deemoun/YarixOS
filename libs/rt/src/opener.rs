@@ -219,6 +219,48 @@ fn zip_kind(file: &fs::File, size: u64, ext: &str, head: &[u8]) -> Result<ZipKin
     Ok(kind)
 }
 
+const DEFAULTS: &str = "/data/home/.open-with";
+
+/// Only extension keys are stored. File contents never become commands.
+pub fn extension(path: &str) -> Option<&str> {
+    let (base, ext) = path.rsplit('/').next()?.rsplit_once('.')?;
+    (!base.is_empty() && (1..=24).contains(&ext.len()) &&
+        ext.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(ext)
+}
+
+fn preference(path: &str) -> Result<String> {
+    let ext = extension(path).ok_or(Error::INVALID)?;
+    Ok(format!("{DEFAULTS}/{}", ext.to_ascii_lowercase()))
+}
+
+pub fn set_text_default(path: &str, value: Option<Kind>) -> Result<()> {
+    let key = preference(path)?;
+    let tag = match value {
+        Some(Kind::Text) => "editor",
+        Some(Kind::Html) => "browser",
+        Some(_) => return Err(Error::INVALID),
+        None => return match fs::remove_file(&key) {
+            Err(Error::NOT_FOUND) => Ok(()),
+            result => result,
+        },
+    };
+    fs::create_dir_all(DEFAULTS)?;
+    fs::write_atomic(&key, tag.as_bytes())
+}
+
+fn text_default(path: &str) -> Option<Kind> {
+    let file = fs::File::open(&preference(path).ok()?).ok()?;
+    let mut bytes = [0; 8];
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    let tag = bytes.get_mut(..len)?;
+    file.read_exact(tag).ok()?;
+    match &*tag {
+        b"editor" => Some(Kind::Text),
+        b"browser" => Some(Kind::Html),
+        _ => None,
+    }
+}
+
 pub fn recognize(input: &str) -> Result<Decision> {
     if input.is_empty() {
         return Err(Error::INVALID);
@@ -413,6 +455,8 @@ pub fn recognize(input: &str) -> Result<Decision> {
                 Handler::Dos,
                 "legacy DOS filename association",
             )
+        } else if text && let Some(kind) = text_default(&path) {
+            ("text", Handler::Desktop(kind), "saved text association")
         } else if text && matches!(ext.as_str(), "htm" | "html") {
             (
                 "HTML",

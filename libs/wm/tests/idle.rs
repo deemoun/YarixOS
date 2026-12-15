@@ -141,3 +141,25 @@ fn panel_ticks_repaint_only_their_item() {
     let d = r.frame();
     check(&d, 92 * 48);
 }
+
+#[test]
+fn blocked_present_sleeps_and_staged_damage_is_self_contained() {
+    let (mut r, _) = settled();
+    let clock = r.eng.next_deadline();
+    r.eng.set_status(Status { cpu: 84, mem_used: 220, mem_total: 1000 });
+    assert!(r.eng.frame_due(r.now));
+    assert_eq!(r.eng.next_deadline_with_frame(false), clock);
+    assert!(r.eng.next_deadline_with_frame(true).unwrap() <= r.now);
+
+    // Damage must be independent of the previous contents of a back buffer.
+    let size = r.fb.size();
+    let mut back = yarixos_gfx::Surface::new(size.w, size.h);
+    back.pixels_mut().fill(0xffff00ff);
+    let damage = r.eng.render(r.now, &mut back.canvas());
+    assert!(!damage.is_empty());
+    for rect in damage.iter() {
+        r.fb.canvas().blit(&back.view(), *rect, rect.origin(), yarixos_gfx::BlitMode::Copy);
+    }
+    r.eng.render_full(&mut back.canvas());
+    assert_eq!(r.fb.pixels().iter().zip(back.pixels()).position(|(a,b)| a != b), None);
+}

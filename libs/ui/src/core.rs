@@ -45,6 +45,7 @@ pub(crate) struct Core {
     free: Vec<u32>,
     pub root: u32,
     pub theme: Theme,
+    pub smooth_scroll: bool,
     pub size: Size,
     pub now: u64,
     pub hovered: u32,
@@ -90,6 +91,7 @@ impl Core {
             free: Vec::new(),
             root: 0,
             theme,
+            smooth_scroll: false,
             size,
             now: 0,
             hovered: NIL,
@@ -432,6 +434,11 @@ impl Core {
                 let t = self.theme;
                 a.tick(&t);
             }
+            if let Kind::Scroll(sv) = &mut self.nodes[i].kind
+                && sv.tick(now, self.smooth_scroll && !self.theme.classic_3x)
+            {
+                self.rearrange(i);
+            }
             self.repaint(i);
             let n = &self.nodes[i];
             if n.alive && (n.hover.running(now) || n.kind.animating(now)) {
@@ -513,7 +520,7 @@ impl Core {
         let id = self.id(i as u32);
         self.out.reset();
         let n = &mut self.nodes[i];
-        let mut cx = WCx { t: &self.theme, now: self.now, id, rect: n.rect, out: &mut self.out };
+        let mut cx = WCx { smooth_scroll: self.smooth_scroll && !self.theme.classic_3x, t: &self.theme, now: self.now, id, rect: n.rect, out: &mut self.out };
         let handled = n.kind.event(&e, &mut cx);
         self.apply_out(i);
         handled
@@ -865,6 +872,7 @@ impl Core {
             let kk = k as usize;
             let rect = self.nodes[kk].rect;
             if let Kind::Scroll(sv) = &mut self.nodes[kk].kind {
+                sv.motion = None;
                 let top = r.y - rect.y + sv.bar.offset;
                 let m = self.theme.px(8);
                 if sv.bar.reveal(top - m, top + r.h + m) {

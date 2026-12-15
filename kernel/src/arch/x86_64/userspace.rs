@@ -797,7 +797,7 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 Ok(())
             };
             if let Some(cells)=crate::battery::BATTERIES.get(){
-                for (i,cell) in cells.iter().enumerate(){emit(crate::battery::node(i,*cell))?;}
+                for (i,cell) in cells.iter().enumerate(){emit(crate::battery::node(i,*cell))?;emit(crate::battery::capacity(i,*cell))?;}
             }
             if let Some(lid)=crate::battery::lid(){emit(lid)?;}
             for node in crate::xhci::inputs(){emit(node)?;}

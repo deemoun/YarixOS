@@ -337,3 +337,20 @@ fn encode(r: Request) -> (Vec<u8>, Vec<u32>) {
     r.encode(&mut b, &mut h).unwrap();
     (b, h)
 }
+
+#[test]
+fn soviet_wallpaper_and_classic_switch_live() {
+    for screen in [Size::new(1024, 768), Size::new(1280, 720)] {
+        let mut r = Raw::with(Config { screen, ..Config::default() });
+        let c = r.client();
+        r.req(c, Request::SetSetting { setting: Setting::Soviet });
+        r.frame();
+        assert!(r.eng.settings().classic && r.eng.settings().dark);
+        let star = r.fb.pixel(screen.w * 71 / 100, screen.h * 57 / 100).unwrap();
+        assert!((star >> 16) & 255 > 200 && star & 255 < 120);
+        r.req(c, Request::SetSetting { setting: Setting::Classic });
+        r.frame();
+        assert!(!r.eng.settings().dark);
+        assert_eq!(r.fb.pixel(screen.w / 3, screen.h / 3), Some(0xff3a6ea5));
+    }
+}

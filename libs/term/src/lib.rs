@@ -192,6 +192,11 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// Use device copies for full visible scroll regions when available.
+    pub fn set_accelerator(&mut self, device: Option<yarixos_gfx::Accelerator>) {
+        self.renderer.accelerator = device;
+    }
+
     /// A `cols × rows` terminal drawing with the built-in Source Code Pro fonts.
     pub fn new(cols: u16, rows: u16, config: Config) -> Terminal {
         // The embedded fonts are known-good TrueType files.

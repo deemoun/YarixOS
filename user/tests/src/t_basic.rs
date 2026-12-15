@@ -18,6 +18,8 @@ use yarixos_rt::{AsHandle, Error, process, sys, thread};
 use crate::{Test, check, check_eq, err, raw};
 
 pub static TESTS: &[Test] = &[
+    Test { name: "basic::allocation_tracking", f: allocation_tracking },
+    Test { name: "basic::channel_progress", f: channel_progress },
     Test {
         name: "basic::nop_clock",
         f: nop_clock,
@@ -83,10 +85,48 @@ pub static TESTS: &[Test] = &[
         f: poweroff_denied,
     },
     Test {
+        name: "basic::gpu_blit",
+        f: gpu_blit,
+    },
+    Test {
         name: "basic::unknown_syscalls",
         f: unknown_syscalls,
     },
 ];
+
+fn channel_progress() {
+    let (a, b) = Channel::create().unwrap();
+    check!(a.pending_token().unwrap().is_none());
+    let mut handles = Vec::new();
+    a.write(b"x", &mut handles).unwrap();
+    let first = a.pending_token().unwrap().unwrap();
+    a.write(b"y", &mut handles).unwrap();
+    check_eq!(a.pending_token().unwrap(), Some(first));
+    b.read(&mut Vec::new(), &mut handles).unwrap();
+    check!(a.pending_token().unwrap().unwrap() != first);
+    b.read(&mut Vec::new(), &mut handles).unwrap();
+    check!(a.pending_token().unwrap().is_none());
+}
+
+fn allocation_tracking() {
+    use yarixos_rt::heap::allocation_stats;
+    let start = allocation_stats();
+    for _ in 0..128 {
+        let mut v = Vec::<u8>::with_capacity(17);
+        for n in [23, 65539, 131073] {
+            v.reserve_exact(n);
+            core::hint::black_box(&v);
+            let now = allocation_stats();
+            check_eq!(now.live_bytes, start.live_bytes + v.capacity());
+            check_eq!(now.live_blocks, start.live_blocks + 1);
+            check!(now.peak_bytes >= now.live_bytes);
+        }
+        drop(v);
+        let end = allocation_stats();
+        check_eq!(end.live_bytes, start.live_bytes);
+        check_eq!(end.live_blocks, start.live_blocks);
+    }
+}
 
 fn nop_clock() {
     check_eq!(sys::nop(), 0);
@@ -598,6 +638,33 @@ fn poweroff_denied() {
     check_eq!(sys::sys_poweroff(0x7777, 1), Err(Error::BAD_HANDLE));
 }
 
+fn gpu_blit() {
+    let caps = raw(nr::GPU_BLIT, [0; 6]);
+    if caps == err(E::UNSUPPORTED) || caps == err(E::NOSYS) {
+        return;
+    }
+    check!(caps >= 0 && caps & !30 == 0);
+    let dim = (1 << 32) | 1;
+    for args in [
+        [5, 0, 0, dim, dim, 0],
+        [4, 0, 0, dim, dim, 0],
+        [1, 0, 0, 0, dim, 0],
+        [2, 0, 0, dim, (2048 << 32) | 2048, 0],
+        [3, 0, 0, u64::MAX, dim, 0],
+    ] {
+        check_eq!(raw(nr::GPU_BLIT, args), err(E::INVALID));
+    }
+    let src = [0xff331122u32];
+    let mut dst = [0u32];
+    let result = raw(nr::GPU_BLIT, [1, src.as_ptr() as u64, dst.as_mut_ptr() as u64, dim, dim, 0]);
+    if caps & 2 != 0 {
+        check_eq!(result, 0);
+        check_eq!(src[0], dst[0]);
+    } else {
+        check_eq!(result, err(E::UNSUPPORTED));
+    }
+}
+
 fn unknown_syscalls() {
     for n in [
         7u64,
@@ -606,7 +673,7 @@ fn unknown_syscalls() {
         21,
         25,
         99,
-        108,
+        109,
         113,
         121,
         127,

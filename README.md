@@ -54,6 +54,51 @@ YarixOS is Dmitry Yarygin’s personal fork of vibeOS. ARM64 on QEMU is the
 main development target. See also the [x86-64 desktop](#x86-64-live-desktop)
 and [Raspberry Pi Zero 2 W](#raspberry-pi-zero-2-w) builds.
 
+## Working across desktops
+
+Four marks under the launcher show the current workspace. Each workspace has
+its own taskbar list and Alt+Tab order. Applications keep running when hidden.
+
+| Shortcut | Action |
+| --- | --- |
+| Super + N | Open Notification Center |
+| Ctrl + Shift + Esc | Open System Monitor on the Processes tab |
+| Super + Left / Right | Tile on either side |
+| Super + Shift + Up / Down | Use the top or bottom quarter on that side |
+| Super + Up / Down | Maximize or restore. Down minimizes a normal window |
+| Super + Ctrl + Left / Right | Cycle through four workspaces |
+| Super + Ctrl + Shift + Left / Right | Move the focused window and its dialogs to the adjacent workspace and follow them |
+
+You can also drag a title bar to a corner. In Files, drag one file onto
+Editor to open it. Editor asks about unsaved changes first. Compatible
+LinuxRun Qt and W16Run windows can also accept single-file drops.
+
+Native apps, LinuxRun Qt clients and supported W16Run editors exchange
+plain text up to 4,000 UTF-8 bytes. Rich formatting stays inside the guest.
+In Files, right-click a document to open it once with another app or save
+Editor or Browser as the default for text of that extension. Choose
+**Automatic** to remove the preference. The shared opener checks file
+contents before applying these settings from `/data/home/.open-with`.
+
+### Notifications and recovery
+
+**Super + N** opens the Notifications tab in System Log. It shows app
+launches, restores, crashes, stalls and memory warnings. Use **Failures only**
+to narrow the list. **Dismiss all** clears the current live view while keeping
+the underlying log. **Ctrl + Shift + Esc** opens the process manager.
+
+On a persistent data volume, YarixOS periodically saves your active workspace
+and one workspace per supported launcher app. Editor, Files, Counter, Widgets,
+About, Settings and Calendar can reopen after a reboot. Editor can also
+recover a draft. Window geometry, terminal sessions, additional instances
+and arbitrary command arguments are omitted. Boot with `no-restore` to skip
+loading a session.
+
+If an app stops responding, you can wait or force it to close. After a crash,
+Reopen is available for recognized launches. Three crashes of the same command
+within a minute suppress that prompt's Reopen button. You can still start
+the app manually. See the [desktop tests](docs/phase22-desktop.md).
+
 ## Build and run
 
 Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
@@ -63,6 +108,7 @@ Rustup fetches the pinned toolchain and cross-compilation targets on first use.
 ```sh
 ./run.sh                   # boot to the desktop in a QEMU window
 ./run.sh --theme dark      # ... with the dark theme
+./run.sh --theme soviet    # Soviet TV artwork, blue panels and a red star
 ./run.sh --share ~/APKs     # use this host folder as /shared
 ./run.sh --headless        # serial console only: a shell in your terminal
 ./run.sh --webui           # print the URL for the headless graphical desktop
@@ -129,7 +175,9 @@ The BIOS and UEFI images share the ARM desktop application catalog. Use
 Native x86-64 supports xHCI input and storage, a single external USB hub,
 UAC1 speaker output, Intel HD Audio playback and short privileged input
 captures. Battery readings update on a limited subset of ACPI firmware.
-See the [live boot guide](boot/x86-live/README.md).
+Hardware Inspector shows device IDs, driver bindings and battery time estimates
+when firmware supplies a live rate. See the [laptop test checklist](boot/x86-live/README.md#laptop-hardware-checks)
+and the [live boot guide](boot/x86-live/README.md).
 
 ## Raspberry Pi Zero 2 W
 
@@ -1268,6 +1316,19 @@ Search in **Settings** by feature, such as “volume”, “DNS”, or “dual p
 Right-click the desktop background and choose **Settings** or **Display Settings** to open the corresponding Settings page. Double-click **Home** on the desktop to open your home folder in Files. To add another icon, right-click a folder, application, or document in Files and choose **Add to Desktop**. Double-click the shortcut to open it. Right-click a desktop file, folder or shortcut to **Copy** it or choose **Delete…**. Deletion asks for confirmation. Deleting a shortcut removes the link itself. Use **Paste** on the desktop background or in Files to copy the selection there. Files, folders and shortcuts in `/data/home/Desktop/` appear on the desktop automatically. Right-click the background and choose **Refresh** for an immediate update.
 
 ### Graphics benchmark
+
+Run `cargo xtask run --append fps` for an on-screen FPS counter and p95 render
+time. Use `--append perf` for serial diagnostics alone. See the
+[Phase 17 measurements](docs/phase17-performance.md) for before-and-after
+rendering times, memory costs and test commands. The [17.6–17.9 results](docs/phase17-6-9.md)
+cover image scaling, window transitions and VirtIO-GPU presentation.
+An optional [VirGL copy probe](docs/phase18-virgl.md) tests host texture
+copies independently of the CPU-rendered desktop. See the [Phase 18 benchmarks](docs/phase18-performance.md)
+for native and reduced-resolution 3D performance. [Phase 19](docs/phase19-graphics.md)
+adds reusable textures, asynchronous rendering and a VirGL triangle demo.
+The Mac test runs offscreen through UTM and prints the host renderer.
+[Phase 20](docs/phase20-stability.md) covers CPU rendering benchmarks, memory
+tracking, desktop crash recovery and interrupted file saves.
 
 Run `gfxbench` from Terminal or the serial shell on ARM64 or native x86-64.
 Version 1 uses the shared software renderer on a 320×240 offscreen surface.

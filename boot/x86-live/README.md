@@ -226,7 +226,7 @@ The driver uses MSI-X vector 48 with an xAPIC and a BAR0 table, falling
 back to PCI INTx when available. Nested and SuperSpeed hubs, UAS and
 arbitrary composite devices are unsupported.
 
-For USB sound use `--usb-audio` in place of `--hda`. The boot-attached
+For USB sound use `--usb-audio` in place of `--hda`. The speaker can also be connected after startup. The
 full-speed UAC1 output must offer alternate setting 1 with a fixed 48 kHz,
 16-bit stereo format and a 192-byte OUT packet every millisecond. It is
 used if neither HDA nor AC97 is available. No isochronous IN or feedback
@@ -255,10 +255,35 @@ python3 xtask/tests/x86_live.py --native --no-build --hub --hda --test-battery
 python3 xtask/tests/x86_live.py --native --no-build --bios --hub --usb-audio --test-battery
 python3 xtask/tests/x86_live.py --native --no-build --bios --hub --mic --test-battery
 python3 xtask/tests/x86_live.py --native --no-build --intx --hda --test-battery
-for name in x86_codec x86_aml x86_ec; do
+python3 xtask/tests/x86_live.py --native --no-build --bios --hub --hotplug-audio --test-battery
+for name in x86_codec x86_aml x86_ec laptop; do
     rustc --edition 2024 --test xtask/tests/$name.rs -o target/$name && target/$name
 done
 ```
+
+### Laptop hardware checks
+
+Phase 21 targets the 2014 MacBook Pro for initial physical testing. Its
+hardware remains unverified. Use the native UEFI image and choose **T** for
+temporary storage. Have an external USB keyboard and mouse available.
+
+1. Open Hardware Inspector. Record the PCI IDs and active drivers. A family
+   match describes potential support. Check the driver field for actual use.
+2. Test keyboard and pointer input together, including a USB receiver with
+   separate boot keyboard and mouse interfaces. Check unplug and reconnect.
+   Two-finger scrolling currently targets Synaptics PS/2 pads. Apple's
+   built-in trackpad needs separate testing.
+3. Disconnect and reconnect AC power. Check direction, capacity and rate.
+   Time estimates use the current rate and may vary with load. Charging
+   remains under firmware control.
+4. Run `sound-test` at a comfortable volume. If onboard output is unavailable,
+   connect a compatible USB speaker after boot and repeat.
+5. Choose **Export report** or run `hardware --report`. Copy the report
+   from the Desktop before restarting a temporary session.
+
+The display uses CPU rendering and firmware scanout. Native Intel GPU
+acceleration, laptop Wi-Fi and Bluetooth, and ACPI suspend/resume remain open.
+Lid notifications alone do not put the machine to sleep.
 
 ### Native USB pointer in Proxmox
 

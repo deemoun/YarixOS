@@ -358,6 +358,7 @@ impl Panel {
 
 /// Everything the panel shows, gathered by the engine.
 pub(crate) struct PanelState<'a> {
+    pub workspace: u8,
     pub pinyin: &'a crate::pinyin::Pinyin,
     pub wins: &'a [Window],
     pub focus: Option<u32>,
@@ -414,11 +415,18 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
     if look.ui.classic {
         c.fill_rect(lb, colors.control);
         look.ui.bevel(&mut c, lb, st.launcher_open || pressed == Some(PanelHit::Launcher));
-        icons.draw_centered(&mut c, Icon::Yarix, Rect::new(lb.x+px(4), lb.y, px(25), lb.h), px(22), colors.accent);
+        let (icon, ink) = if look.dark { (Icon::Star, Color::hex(0xff6145)) } else { (Icon::Yarix, colors.accent) };
+        icons.draw_centered(&mut c, icon, Rect::new(lb.x+px(4), lb.y, px(25), lb.h), px(22), ink);
         let label = Rect::new(lb.x+px(28), lb.y, lb.w-px(32), lb.h);
-        text_centered(&mut c, g, &style(look, 15., colors.text), label, "Start");
+        text_centered(&mut c, g, &style(look, 15., colors.text), label, if look.dark { "Пуск" } else { "Start" });
     } else {
         icons.draw_centered(&mut c, Icon::Yarix, lb, px(28), colors.accent);
+    }
+    // Four workspace marks stay inside the launcher damage band.
+    for n in 0..4 {
+        let left = lb.x + lb.w / 2 - px(11) + px(n * 6);
+        let color = if n == i32::from(st.workspace) { colors.accent } else { colors.border_strong };
+        c.fill_rect(Rect::new(left, lb.bottom() - px(4), px(4), px(2)), color);
     }
     // Separator between launcher and tasks.
     c.fill_rect(Rect::new(lb.right() + px(5), px(14), l, px(PANEL_H - 28)), look.border);

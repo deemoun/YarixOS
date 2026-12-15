@@ -13,6 +13,7 @@
 #![no_main]
 
 extern crate alloc;
+mod draft;
 
 use alloc::format;
 use alloc::string::String;
@@ -41,6 +42,9 @@ const LIVE_SEARCH_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug)]
 enum Msg {
+    Checkpoint,
+    CheckpointDone(u64, yarixos_rt::Result<Option<String>>),
+    Recovered(u64, yarixos_rt::Result<Option<(String,String)>>),
     Changed,
     Cursor,
     Context,
@@ -129,6 +133,7 @@ struct Doc {
 }
 
 struct Editor {
+    draft: draft::Draft,
     cx: Context<Msg>,
     dialogs: Dialogs<Msg>,
     doc: Doc,
@@ -175,14 +180,17 @@ impl Editor {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Editor {
         let mut args = yarixos_rt::process::args().skip(1);
         let mut bench = false;
+        let mut restore = false;
         let mut path = None;
         for a in args.by_ref() {
             match a {
+                "--recover" => restore = true,
                 "--bench" => bench = true,
                 p => path = Some(String::from(p)),
             }
         }
         let mut e = Editor {
+            draft: Default::default(),
             cx: cx.clone(),
             dialogs: Dialogs::new(),
             doc: Doc {
@@ -232,6 +240,7 @@ impl Editor {
         ui.on_close_requested(Msg::Close);
         cx.watch_settings(|s| Msg::Clock(s.tz_minutes, s.clock_24h));
         ui.focus(e.area);
+        if !bench { e.start_drafts(ui, restore && path.is_none()); }
         match path {
             Some(p) => {
                 let p = absolute(&p);
@@ -545,6 +554,7 @@ impl Editor {
         let t2 = now_us();
         let lossy = d.lossy;
         let indent = doc::detect_indent(&d.text);
+        self.forget_draft(ui, false);
         self.doc = Doc {
             path: Some(String::from(path)),
             ending: d.ending,
@@ -587,6 +597,7 @@ impl Editor {
     }
 
     fn reset_doc(&mut self, ui: &mut Ui<Msg>, path: Option<String>) {
+        self.forget_draft(ui, false);
         ui.set_visible(self.preview,false);ui.set_visible(self.area,true);self.preview_request=self.preview_request.wrapping_add(1);
         ui.load_text(self.area, String::new());
         let mut o = ui.text_options(self.area);
@@ -616,6 +627,7 @@ impl Editor {
             Ok(()) => {
                 let was_deleted =
                     self.doc.path.as_deref() == Some(path) && self.doc.mtime != 0 && !existed;
+                self.forget_draft(ui, false);
                 self.doc.path = Some(String::from(path));
                 self.doc.saved_rev = ui.text_revision(self.area);
                 self.doc.mtime = fs::metadata(path).map(|m| m.modified()).unwrap_or(0);
@@ -763,7 +775,7 @@ impl Editor {
                 if self.modified(ui) {
                     println!("editor: closing without saving {}", self.name());
                 }
-                self.cx.quit(0)
+                self.forget_draft(ui, true)
             }
             After::New => {
                 self.reset_doc(ui, None);
@@ -1176,6 +1188,12 @@ fn write_atomic(path: &str, bytes: &[u8]) -> yarixos_rt::Result<()> {
 }
 
 impl App for Editor {
+    fn file_dropped(&mut self, ui: &mut Ui<Msg>, path: String) {
+        if matches!(self.ask, Ask::None) && path.starts_with('/') {
+            self.guard(ui, After::Open(Some(path)));
+        }
+    }
+
     fn script_functions(&self) -> &'static str {
         "open(path) -> path\nsave() -> path\ntext() -> text"
     }
@@ -1257,6 +1275,9 @@ impl Editor {
     fn handle(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         self.refocus(ui, &msg);
         match msg {
+            Msg::Checkpoint => self.checkpoint(ui),
+            Msg::CheckpointDone(rev,r) => self.completed(ui,rev,r),
+            Msg::Recovered(rev,r) => self.recovered(ui,rev,r),
             Msg::Dialog(m) => self.dialogs.update(ui, m),
             Msg::Changed => {
                 self.refresh(ui);

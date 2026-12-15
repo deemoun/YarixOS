@@ -26,7 +26,7 @@ def screenshot(monitor, path):
 
 
 @contextmanager
-def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=None, before_boot=None, backup_disk=None, backup_readonly=True, network_wire=None, network=False, profile="release"):
+def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=None, memory=None, before_boot=None, backup_disk=None, backup_readonly=True, network_wire=None, network=False, profile="release", bootargs="", virgl=False, boot_log=None):
     if memory is None:
         memory = 768 if arch == "x86_64" else 512
     if arch == "aarch64":
@@ -34,8 +34,10 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
         args = ["qemu-system-aarch64", "-machine", "virt,gic-version=2", "-cpu", "cortex-a72",
                 "-kernel", image / "kernel.bin", "-initrd", image / "system.img",
                 "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
-                "-device", "virtio-keyboard-device", "-device", "virtio-gpu-device",
+                "-device", "virtio-keyboard-device", "-device", "virtio-gpu-gl-pci" if virgl else "virtio-gpu-device",
                 "-device", "virtio-blk-device,drive=data"]
+        if bootargs:
+            args.extend(["-append", bootargs])
         if mouse:
             args.extend(["-device", "virtio-mouse-device"])
     else:
@@ -87,14 +89,16 @@ def guest_session(arch, bios=False, seed=None, audio=None, mouse=False, shared=N
                          "-object", "filter-redirector,id=dnsin,netdev=lan,queue=tx,indev=answer"])
         monitor, peer = socket.socketpair()
         with monitor, peer, subprocess.Popen(args + [
-                "-m", str(memory), "-display", "none", "-nic", "none", "-serial", "stdio",
+                "-m", str(memory), "-display", "egl-headless" if virgl else "none", "-nic", "none", "-serial", "stdio",
                 "-chardev", f"socket,id=mon,fd={peer.fileno()}", "-mon", "chardev=mon,mode=readline",
                 "-drive", f"if=none,id=data,format=raw,file={disk}"], pass_fds=(peer.fileno(), *extra_fds),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
             try:
                 if before_boot:
                     before_boot(guest, monitor, Path(tmp))
-                wait_for(guest, b"$ ", b"first frame on screen")
+                log = wait_for(guest, b"$ ", b"first frame on screen")
+                if boot_log is not None:
+                    boot_log.extend(log)
                 yield guest, monitor, Path(tmp)
             finally:
                 guest.kill()

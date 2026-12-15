@@ -127,6 +127,7 @@ pub(crate) struct Fonts {
 }
 
 pub(crate) struct Renderer {
+    pub(crate) accelerator: Option<yarixos_gfx::Accelerator>,
     pub fonts: Fonts,
     pub m: Metrics,
     shadow: Vec<PCell>,
@@ -155,6 +156,7 @@ impl Renderer {
             fonts,
             m,
             shadow: Vec::new(),
+            accelerator: None,
             invalid_row: Vec::new(),
             cols: 0,
             rows: 0,
@@ -209,8 +211,13 @@ impl Renderer {
         let g = self.grid_rect();
         let (cw, ch) = (g.w, self.m.ch);
         let k = n.unsigned_abs() as usize;
+        let mut scroll = |src, at| {
+            if !self.accelerator.as_mut().is_some_and(|gpu| gpu.scroll(cv, src, at)) {
+                cv.copy_within(src, at);
+            }
+        };
         if n > 0 {
-            cv.copy_within(
+            scroll(
                 Rect::new(g.x, g.y + (top + k) as i32 * ch, cw, (h - n) * ch),
                 Point::new(g.x, g.y + top as i32 * ch),
             );
@@ -219,7 +226,7 @@ impl Renderer {
             self.invalid_row.copy_within(top + k..bot + 1, top);
             self.invalid_row[bot + 1 - k..=bot].fill(true);
         } else {
-            cv.copy_within(
+            scroll(
                 Rect::new(g.x, g.y + top as i32 * ch, cw, (h + n) * ch),
                 Point::new(g.x, g.y + (top + k) as i32 * ch),
             );

@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>editor — Open a document or start with a blank one</title>
 <h1>editor — Open a document or start with a blank one</h1>
-<h2>Syntax</h2><pre>editor [--bench] [PATH]</pre>
+<h2>Syntax</h2><pre>editor [--bench] [--recover] [PATH]</pre>
 <p>Open a document or start with a blank one. --bench enables benchmark logging. Quote paths containing spaces.</p>
+<p>Every five seconds the editor checkpoints changed text up to 4 MiB. After an unexpected exit, editor --recover opens the newest available draft as an untitled document. Use Save As to keep it. An explicit path takes priority. Benchmark mode disables recovery.</p>
 <h2>Try it</h2><pre>editor /examples/web.ys</pre>
 <p><a href="index.html">Help home</a> | <a href="commands.html">Command reference</a></p>

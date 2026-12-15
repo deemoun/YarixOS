@@ -371,6 +371,32 @@ impl Theme {
         t
     }
 
+    /// Evening blues, warm phosphor lettering and red enamel highlights.
+    pub fn soviet(fonts: Fonts) -> Theme {
+        let mut t = Theme::dark(fonts);
+        t.classic = true;
+        t.radius = 0.;
+        t.radius_large = 0.;
+        let c = &mut t.colors;
+        c.bg = Color::hex(0x172e50);
+        c.chrome = Color::hex(0x102542);
+        c.surface = Color::hex(0x203d65);
+        c.input = Color::hex(0x0e2039);
+        c.control = Color::hex(0x294b77);
+        c.control_hover = Color::hex(0x375e8e);
+        c.control_pressed = Color::hex(0x162c4c);
+        c.text = Color::hex(0xffeed1);
+        c.text_dim = Color::hex(0xc8d5e7);
+        c.border = Color::hex(0x52749b);
+        c.border_strong = Color::hex(0x7996b5);
+        c.accent = Color::hex(0xbf3528);
+        c.accent_hover = Color::hex(0xd3422f);
+        c.accent_pressed = Color::hex(0x98261c);
+        c.on_accent = Color::hex(0xfff5e1);
+        c.accent_soft = Color::hex(0x593044);
+        t
+    }
+
     /// Draw the highlight and shadow edges of a classic control.
     pub fn bevel(&self, canvas: &mut yarixos_gfx::Canvas<'_>, r: yarixos_gfx::Rect, pressed: bool) {
         use yarixos_gfx::Rect;

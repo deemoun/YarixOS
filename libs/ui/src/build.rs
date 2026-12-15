@@ -125,7 +125,7 @@ impl<'a, M: Clone + 'static> Builder<'a, M> {
     /// A column that scrolls vertically when its content is taller than itself. Give it a
     /// size (usually `.fill()`).
     pub fn scroll(&mut self) -> WidgetRef<'_, M, marker::Container> {
-        self.add(Kind::Scroll(ScrollView { panel: Panel::new(Axis::Column), bar: ScrollBar::default() }))
+        self.add(Kind::Scroll(ScrollView { motion: None, panel: Panel::new(Axis::Column), bar: ScrollBar::default() }))
     }
 
     // --- display ------------------------------------------------------------------------------

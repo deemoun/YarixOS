@@ -242,6 +242,11 @@ fn object_info(h: u32, topic: u64, buf: u64, len: u64) -> SysResult {
                 rights: e.rights,
             },
         ),
+        info::CHANNEL_PROGRESS => {
+            e.require(rights::WRITE)?;
+            let ch = downcast_ref::<Channel>(&e.obj).ok_or(Error::WRONG_TYPE)?;
+            put_info(buf, len, &ch.peer_progress())
+        }
         info::PROCESS => {
             let pr = downcast_ref::<Process>(&e.obj).ok_or(Error::WRONG_TYPE)?;
             put_info(buf, len, &pr.info())

@@ -18,6 +18,7 @@ pub const APPS_CONF: &str = "/etc/apps.conf";
 /// |---|---|
 /// | `swcursor` | draw the pointer into the framebuffer (screenshots show it) |
 /// | `perf` | log frame / latency statistics every few seconds |
+/// | `fps` | show the most recent completed FPS and p95 render time, also enable `perf` |
 /// | `perfpanel` | (measurement) offset every other CPU sample so each status period repaints the panel's gauges: with `perf`, one panel-tick frame per 2 s window |
 /// | `wmlog` | log the window list (geometry, state) whenever it changes (tests) |
 /// | `debugkeys` | Ctrl+Alt+Shift+F12 crashes the compositor on purpose (restart tests) |
@@ -25,6 +26,7 @@ pub const APPS_CONF: &str = "/etc/apps.conf";
 pub struct Options {
     pub sw_cursor: bool,
     pub perf: bool,
+    pub fps: bool,
     pub perf_panel: bool,
     pub wmlog: bool,
     pub debug_keys: bool,
@@ -38,6 +40,10 @@ impl Options {
                 Some(("cursor", "sw")) => o.sw_cursor = true,
                 _ => match a {
                     "swcursor" => o.sw_cursor = true,
+                    "fps" => {
+                        o.perf = true;
+                        o.fps = true;
+                    }
                     "perf" => o.perf = true,
                     "perfpanel" => o.perf_panel = true,
                     "wmlog" => o.wmlog = true,

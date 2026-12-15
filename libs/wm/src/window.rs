@@ -28,6 +28,8 @@ pub enum Mode {
     TiledLeft,
     /// Fills the right half of the work area.
     TiledRight,
+    /// Right and bottom halves respectively.
+    Corner(bool, bool),
     /// Fills the screen, no decorations, above the panel.
     Fullscreen,
 }
@@ -107,6 +109,8 @@ pub(crate) struct Window {
     pub frame: Rect,
     pub restore: Rect,
     pub mode: Mode,
+    pub workspace: u8,
+    pub hidden: bool,
     pub minimized: bool,
     /// Has shown content (first commit done).
     pub mapped: bool,
@@ -180,16 +184,16 @@ impl Window {
 
     /// Visible on screen (or animating)?
     pub fn drawn(&self) -> bool {
-        self.mapped && (!self.minimized || self.anim.is_some())
+        !self.hidden && self.mapped && (!self.minimized || self.anim.is_some())
     }
 
     /// Takes part in input and focus?
     pub fn interactive(&self) -> bool {
-        self.mapped && !self.minimized && !self.dying
+        !self.hidden && self.mapped && !self.minimized && !self.dying
     }
 
     pub fn in_taskbar(&self) -> bool {
-        self.mapped && !self.dying && !self.skip_taskbar && self.kind != WindowKind::Utility
+        !self.hidden && self.mapped && !self.dying && !self.skip_taskbar && self.kind != WindowKind::Utility
     }
 
     pub fn states(&self, focused: bool) -> WindowStates {
@@ -200,7 +204,7 @@ impl Window {
         match self.mode {
             Mode::Maximized => s |= WindowStates::MAXIMIZED,
             Mode::Fullscreen => s |= WindowStates::FULLSCREEN,
-            Mode::TiledLeft | Mode::TiledRight => s |= WindowStates::TILED,
+            Mode::TiledLeft | Mode::TiledRight | Mode::Corner(..) => s |= WindowStates::TILED,
             Mode::Normal => {}
         }
         if self.minimized {
@@ -345,7 +349,7 @@ impl Window {
         let full = Rect::new(0, 0, size.w, size.h);
         c.fill_rounded_rect(full, Radii::top(r), bg);
         if look.ui.classic {
-            let end = if focused { Color::hex(0x7296be) } else { Color::hex(0xbab8b2) };
+            let end = if look.dark { look.ui.colors.chrome } else if focused { Color::hex(0x7296be) } else { Color::hex(0xbab8b2) };
             for x in 0..size.w {
                 c.fill_rect(Rect::new(x, 0, 1, size.h), bg.lerp(end, (x * 255 / size.w) as u8));
             }
@@ -384,7 +388,7 @@ impl Window {
                 let face = rect.inset(look.px(3), look.px(3));
                 c.fill_rect(face, colors.control);
                 look.ui.bevel(&mut c, face, down);
-                ic = Color::BLACK;
+                ic = colors.text;
             } else if hot || down {
                 let fill = match (ctl, down) {
                     (Ctl::Close, false) => colors.danger,
@@ -417,7 +421,7 @@ impl Window {
 pub(crate) fn decor_for(mode: Mode, look: &Look) -> Decor {
     match mode {
         Mode::Fullscreen => Decor { title: 0, border: 0, radius: 0 },
-        Mode::Maximized | Mode::TiledLeft | Mode::TiledRight => Decor { title: look.title_h, border: 0, radius: 0 },
+        Mode::Maximized | Mode::TiledLeft | Mode::TiledRight | Mode::Corner(..) => Decor { title: look.title_h, border: 0, radius: 0 },
         Mode::Normal => Decor { title: look.title_h, border: look.line, radius: look.radius },
     }
 }

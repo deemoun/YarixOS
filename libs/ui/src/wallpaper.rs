@@ -90,3 +90,20 @@ pub fn draw(c: &mut Canvas<'_>, r: Rect, dark: bool) {
     let pin_one = point(-38.0, -38.0);
     c.fill_circle(pin_one.x, pin_one.y, 2.1 * unit, trace);
 }
+
+/// Scale the embedded top-down BGR24 artwork. The small settings thumbnail
+/// uses the same crop as the desktop. Keep the mast and wordmark in view.
+pub fn soviet(c: &mut Canvas<'_>, r: Rect, bmp: &[u8], w: i32, h: i32) {
+    use yarixos_gfx::{Filter, Surface};
+    if r.is_empty() || w <= 0 || h <= 0 || w % 4 != 0 { return; }
+    let Some(data) = bmp.get(54..) else { return };
+    if data.len() != w as usize * h as usize * 3 { return; }
+    let mut src = Surface::new(w, h);
+    for (pixel, bgr) in src.pixels_mut().iter_mut().zip(data.chunks_exact(3)) {
+        *pixel = u32::from_le_bytes([bgr[0], bgr[1], bgr[2], 255]);
+    }
+    let sw = (h * r.w / r.h).clamp(1, w);
+    let sh = (w * r.h / r.w).clamp(h * 9 / 10, h);
+    let x = ((w - sw) * 7 / 10).min(w - sw);
+    c.blit_scaled(&src.view(), Rect::new(x, 0, sw, sh), r, Filter::Bilinear);
+}

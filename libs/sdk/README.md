@@ -137,3 +137,66 @@ Run `game3d --2d` for the sprite demo or `game3d` for textured triangles.
 Append `--bench` to either for a one-second presentation benchmark.
 See [Game 3D](../../user/game3d/src/main.rs) and
 [Vibe Strike](../../user/vibestrike/src/main.rs) for full examples.
+
+## Drawing a batch
+
+Keep a `yarix_sdk::gfx::Software` instance in the app to reuse scaling buffers.
+For example, inside a paint handler with a canvas widget named `id`:
+
+```rust
+use yarix_sdk::gfx::{Color, Draw, Point, Rect, submit};
+
+ui.draw_canvas(id, |target| {
+    let tile = Rect::new(0, 0, 32, 32);
+    submit(&mut self.renderer, &mut target.canvas, &[
+        Draw::Fill(tile, Color::WHITE),
+        Draw::CopyWithin(tile, Point::new(32, 0)),
+    ]);
+});
+```
+
+Commands run in order and honor the canvas clip. Blit and Scale borrow their
+source views until submit returns. A custom Backend can decline an operation
+before modifying the canvas. The CPU then draws it in place. The return value
+counts those fallbacks. Software uses native CPU span routines where available.
+
+## Optional device operations
+
+Call `yarix_sdk::accelerator()` once and keep the returned
+`Option<gfx::Accelerator>` with the window. With `virgl=on`, a verified
+device can scale a packed surface, blend over an opaque canvas, or move
+an overlapping rectangle on the same canvas. Each method returns false
+without changing the target if it cannot finish the operation.
+
+```rust
+use yarix_sdk::gfx::{Accelerator, Filter, Surface};
+
+fn resize(device: &mut Option<Accelerator>, source: &Surface<'_>, target: &mut Surface<'_>) {
+    let filter = Filter::Bilinear;
+    if !device.as_mut().is_some_and(|d| d.scale(source, target, filter)) {
+        let bounds = target.bounds();
+        let mut canvas = target.canvas();
+        canvas.clear(yarix_sdk::gfx::Color::TRANSPARENT);
+        canvas.blit_scaled(&source.view(), source.bounds(), bounds, filter);
+    }
+}
+```
+
+The device path stages the pixels and reads back the result synchronously.
+It can cost more than CPU drawing. Use a worker for expensive offscreen
+jobs. The surfaces remain CPU-owned and no raw GPU commands are exposed.
+
+## Triangle drawing and the render worker
+
+`accelerator()` can return a device that supports only a subset of operations.
+Call `device.triangles(&vertices, &mut surface)` with three vertices per
+triangle, each `[x, y, z, w, red, green, blue, alpha]` in clip space with
+positive w and premultiplied colors. The top row is y = −1 in normalized
+device coordinates. A false return leaves the surface untouched.
+
+`yarix_sdk::RenderQueue::new(draw)` keeps a closure on one worker thread.
+Move owned frame data into `submit`. A busy queue returns the input to the
+caller. Use `collect(false)` at frame boundaries or `collect(true)` to wait
+for outstanding work. An idle queue returns immediately. Submit the next
+frame before presenting the completed one. Dropping the queue stops and
+joins the worker. See [the rotating cube](../../user/game3d/src/triangles.rs).

@@ -174,7 +174,8 @@ impl App for Edit {
                 if !self.editor
                     && !self.local_bitmap
                     && self.menus.iter().flat_map(|(_, m)| m).any(|(cmd, name)| {
-                        *cmd == id && name.split_whitespace().next() == Some("Paste")
+                        *cmd == id && (name.split_whitespace().next() == Some("Paste")
+                            || name.split_once('\t').is_some_and(|(_, key)| key.trim().eq_ignore_ascii_case("Ctrl+V")))
                     })
                 {
                     if self.paste_wait.is_none() && self.paste_text.is_none() {

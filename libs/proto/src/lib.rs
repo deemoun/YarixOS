@@ -649,7 +649,7 @@ impl core::fmt::Display for Resolution {
 pub struct Settings {
     /// Dark theme.
     pub dark: bool,
-    /// Classic desktop appearance.
+    /// Classic geometry. Combined with dark, selects Soviet.
     pub classic: bool,
     /// Keyboard layout: short lower-case name (`"us"`, `"fr"`), ≤ [`MAX_LAYOUT_NAME`] bytes.
     pub layout: String,
@@ -699,6 +699,7 @@ impl Settings {
     pub fn apply(&mut self, s: &Setting) {
         match s {
             Setting::Dark(v) => { self.dark = *v; self.classic = false; }
+            Setting::Soviet => { self.dark = true; self.classic = true; }
             Setting::Classic => { self.dark = false; self.classic = true; }
             Setting::Layouts(v) => self.layouts = *v,
             Setting::Shortcut(v) => self.shortcut = *v,
@@ -726,6 +727,8 @@ impl Settings {
 pub enum Setting {
     /// Select the classic desktop.
     Classic,
+    /// Soviet broadcast palette and wallpaper.
+    Soviet,
     /// Dark (`true`) or light theme.
     Dark(bool),
     /// Keyboard layout by short name (`"us"`, `"fr"`; unknown names are rejected).
@@ -1349,6 +1352,7 @@ impl Setting {
     fn encode(&self, w: &mut W<'_>) -> Result<(), EncodeError> {
         match self {
             Setting::Classic => w.u8(8),
+            Setting::Soviet => w.u8(11),
             Setting::Layouts(v) => { w.u8(9); w.u8(*v); }
             Setting::Shortcut(v) => { w.u8(10); w.u8(*v); }
             Setting::Dark(v) => {
@@ -1388,6 +1392,7 @@ impl Setting {
     fn decode(r: &mut R<'_>) -> Result<Setting, DecodeError> {
         Ok(match r.u8()? {
             8 => Setting::Classic,
+            11 => Setting::Soviet,
             9 => Setting::Layouts(r.u8()?),
             10 => Setting::Shortcut(r.u8()?),
             0 => Setting::Dark(r.bool()?),

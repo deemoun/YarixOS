@@ -259,3 +259,42 @@ fn torn_checksum_extent_split() {
         }
     }
 }
+
+#[test]
+fn interrupted_document_replacements() {
+    let mut fs = new_fs(2 * MIB);
+    let mut old = vec![1; 8189];
+    fs.write_file("/document", &old).unwrap();
+    fs.sync().unwrap();
+    let mut base = fs.into_device().into_image();
+    let mut rng = Rng::new(20205);
+    let mut checks = 0;
+    for generation in 2..=17 {
+        let new = vec![generation; if generation % 2 == 0 { 65539 } else { 997 }];
+        let mut fs = Fs::mount(RecDev::new(base.clone()), MountOptions::default()).unwrap();
+        fs.write_file("/saving", &new).unwrap();
+        fs.sync().unwrap();
+        fs.rename_path("/saving", "/document").unwrap();
+        fs.sync().unwrap();
+        let log = fs.into_device().log.into_inner();
+        for cut in 0..=log.len() {
+            for land in [false, true] {
+                let img = crash_image(&base, &log, cut, &mut rng, land);
+                let mut fs = Fs::mount(MemDevice::from_image(img), MountOptions::default()).unwrap();
+                let got = fs.read_file("/document").unwrap();
+                assert!(got == new || (cut < log.len() && got == old), "generation {generation} cut {cut}");
+                let check = fs.fsck().unwrap();
+                assert!(check.is_clean() && check.orphans == 0);
+                fs.write_file("/retry", &new).unwrap();
+                fs.rename_path("/retry", "/document").unwrap();
+                fs.sync().unwrap();
+                let mut recovered = Fs::mount(fs.into_device(), MountOptions::default()).unwrap();
+                assert_eq!(recovered.read_file("/document").unwrap(), new);
+                checks += 1;
+            }
+        }
+        base = crash_image(&base, &log, log.len(), &mut rng, true);
+        old = new;
+    }
+    println!("document replacements: {checks} recovery checks");
+}

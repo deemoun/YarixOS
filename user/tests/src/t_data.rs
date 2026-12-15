@@ -15,6 +15,7 @@ use yarixos_rt::{AsHandle, Error, println, sys, thread, vmo};
 use crate::{Test, check, check_eq, child, err, raw};
 
 pub static TESTS: &[Test] = &[
+    Test { name: "data::association", f: association },
     Test {
         name: "data::files",
         f: files,
@@ -118,6 +119,25 @@ pub fn pattern(len: usize, seed: u64) -> Vec<u8> {
 
 fn raw_path(n: u64, p: &str) -> i64 {
     raw(n, [p.as_ptr() as u64, p.len() as u64, 0, 0, 0, 0])
+}
+
+fn association() {
+    use yarixos_rt::{desktop::Kind, opener};
+    let Some(d) = test_dir("association") else { return };
+    let file = path::join(&d, "example.Y22test");
+    fs::write(&file, "hello").unwrap();
+    check!(opener::extension("/data/.profile").is_none());
+    check!(opener::extension("/data/a.bad!").is_none());
+    check!(opener::set_text_default(&file, Some(Kind::Program)).is_err());
+    opener::set_text_default("other.y22test", Some(Kind::Html)).unwrap();
+    check!(opener::recognize(&file).unwrap().explain().contains("handler: Browser"));
+    fs::write(&file, [0, 1, 2]).unwrap();
+    check!(!opener::recognize(&file).unwrap().explain().contains("handler: Browser"));
+    opener::set_text_default(&file, None).unwrap();
+    fs::write(&file, "hello").unwrap();
+    check!(opener::recognize(&file).unwrap().explain().contains("handler: Editor"));
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&d).unwrap();
 }
 
 fn files() {

@@ -94,6 +94,9 @@ struct Port {
     buf: usize,
     hid: AtomicUsize,
     previous: AtomicU64,
+    companion: AtomicUsize,
+    other_previous: AtomicU64,
+    ids: AtomicUsize,
 }
 impl Port {
     fn new() -> Self {
@@ -107,11 +110,18 @@ impl Port {
             buf: page(),
             hid: AtomicUsize::new(0),
             previous: AtomicU64::new(0),
+            companion: AtomicUsize::new(0),
+            other_previous: AtomicU64::new(0),
+            ids: AtomicUsize::new(0),
         }
     }
     fn release(&self) {
-        let kind = self.hid.swap(0, Relaxed) >> 24;
-        let old = self.previous.swap(0, Relaxed).to_le_bytes();
+        Self::release_input(&self.companion, &self.other_previous);
+        Self::release_input(&self.hid, &self.previous);
+    }
+    fn release_input(info:&AtomicUsize, previous:&AtomicU64) {
+        let kind = info.swap(0, Relaxed) >> 24;
+        let old = previous.swap(0, Relaxed).to_le_bytes();
         if kind == 1 {
             ps2::usb_keyboard(old, [0; 8])
         } else if kind != 0 && old[0] != 0 {
@@ -201,10 +211,14 @@ impl Host {
         Some(())
     }
     fn arm(&self, d: &Port) {
-        let info = d.hid.load(Relaxed);
+        self.arm_input(d, false);
+    }
+    fn arm_input(&self,d:&Port,other:bool){
+        let (info,ring,buf)=if other{(d.companion.load(Acquire), &d.out, d.buf+128)}else{(d.hid.load(Acquire), &d.input,d.buf)};
+        if info==0{return}
         let ep = (info & 255) as u32;
         let len = ((info >> 8) & 65535) as u32;
-        d.input.put(d.buf, len, (1 << 10) | IOC | 4);
+        ring.put(buf, len, (1 << 10) | IOC | 4);
         self.bell(d.slot.load(Relaxed), ep)
     }
     fn report(&self, ptr: usize, status: u32, flags: u32) {
@@ -231,20 +245,20 @@ impl Host {
         }
         let slot = (flags >> 24) as usize;
         for d in self.devices.iter().filter_map(Once::get) {
-            let info = d.hid.load(Relaxed);
-            if info == 0
-                || d.slot.load(Relaxed) != slot
-                || ptr < d.input.base
-                || ptr >= d.input.base + 4096
-            {
-                continue;
-            }
+            if d.slot.load(Relaxed)!=slot {continue;}
+            let other=(d.out.base..d.out.base+4096).contains(&ptr);
+            let (info,previous,buf)=if other {
+                (d.companion.load(Acquire),&d.other_previous,d.buf+128)
+            } else if (d.input.base..d.input.base+4096).contains(&ptr) {
+                (d.hid.load(Acquire),&d.previous,d.buf)
+            } else {continue};
+            if info==0 || (info&255)!=((flags>>16)&31) as usize {continue}
             if !matches!(status >> 24, 1 | 13) {
-                d.release();
+                Port::release_input(if other { &d.companion } else { &d.hid },previous);
                 return;
             }
             let len = ((info >> 8) & 65535).saturating_sub((status & 0xffffff) as usize);
-            let r = (rd(d.buf) as u64 | ((rd(d.buf + 4) as u64) << 32)).to_le_bytes();
+            let r = (rd(buf) as u64 | ((rd(buf + 4) as u64) << 32)).to_le_bytes();
             let kind = info >> 24;
             if kind == 5 {
                 self.notifications.fetch_or(
@@ -253,15 +267,15 @@ impl Host {
                 );
                 return;
             } else if kind == 1 && len >= 8 && !r[2..].iter().any(|k| matches!(k, 1..=3)) {
-                let old = d.previous.swap(u64::from_le_bytes(r), Relaxed);
+                let old = previous.swap(u64::from_le_bytes(r), Relaxed);
                 ps2::usb_keyboard(old.to_le_bytes(), r);
             } else if kind == 2 && len >= 3 {
                 ps2::usb_mouse(
-                    d.previous.swap(r[0] as u64, Relaxed) as u8,
+                    previous.swap(r[0] as u64, Relaxed) as u8,
                     &r[..len.min(4)],
                 );
             } else if kind == 3 && len >= 6 {
-                let old = d.previous.swap(r[0] as u64, Relaxed);
+                let old = previous.swap(r[0] as u64, Relaxed);
                 ps2::usb_pointer(
                     true,
                     u16::from_le_bytes([r[1], r[2]]) as i32,
@@ -271,7 +285,7 @@ impl Host {
                     r[5] as i8 as i32,
                 );
             }
-            self.arm(d);
+            self.arm_input(d,other);
             break;
         }
     }
@@ -405,6 +419,7 @@ impl Host {
             self.cmd(13, slot, self.ic)?;
         }
         self.control(d, [128, 6, 0, 1, 0, 0, 0, 0], &mut dev)?;
+        d.ids.store((u16::from_le_bytes([dev[8],dev[9]]) as usize)<<16 | u16::from_le_bytes([dev[10],dev[11]]) as usize, Relaxed);
         let mut config = [0u8; 512];
         let get = [128, 6, 0, 2, 0, 0, 0, 0];
         self.control(d, get, &mut config[..9])?;
@@ -490,7 +505,8 @@ impl Host {
             }
         }
         clear(self.ic);
-        let max_ep = pipes.iter().map(|p| dci(p.0)).max()?;
+        let pair=super::hid_pair::find(&config[..n],kind,iface,pipes[1].0,speed);
+        let max_ep = pipes.iter().map(|p| dci(p.0)).max()?.max(pair.map_or(0,|p|dci(p.endpoint)));
         wr(sc, route | (speed << 20) | ((max_ep as u32) << 27));
         wr(sc + 4, ((root + 1) as u32) << 16);
         if route != 0 && speed <= 2 && (rd(self.reg(root)) >> 10) & 15 == 3 {
@@ -530,6 +546,11 @@ impl Host {
                 if ep & 128 != 0 { &d.input } else { &d.out },
             );
         }
+        if let Some(p)=pair {
+            let id=dci(p.endpoint);
+            mask|=1u32<<id;
+            endpoint(sc+id*self.cs,7,p.packet,p.interval,&d.out);
+        }
         wr(self.ic + 4, mask);
         self.cmd(12, slot, self.ic)?;
         self.control(d, [0, 9, config[5], 0, 0, 0, 0, 0], &mut [])?;
@@ -537,6 +558,7 @@ impl Host {
             self.control(d, [1, 11, 1, 0, iface, 0, 0, 0], &mut [])?;
             ISO_EP.store(dci(pipes[0].0), Relaxed);
             SPEAKER.store(i + 1, Release);
+            if !crate::platform::safe(){super::audio::ensure_buffers();}
         } else if kind == 4 {
             let bus = Bus {
                 port: i,
@@ -558,6 +580,12 @@ impl Host {
                 }
             } else if kind != 3 {
                 self.control(d, [33, 11, 0, 0, iface, 0, 0, 0], &mut [])?
+            }
+            if let Some(p)=pair {
+                self.control(d,[33,11,0,0,p.interface,0,0,0],&mut [])?;
+                d.companion.store((p.kind<<24)|(p.packet<<8)|dci(p.endpoint),Release);
+                self.arm_input(d,true);
+                crate::warn!("xHCI port {}: composite keyboard and mouse",i+1);
             }
             d.hid
                 .store((kind << 24) | (pipes[1].1 << 8) | dci(pipes[1].0), Relaxed);
@@ -698,7 +726,7 @@ pub fn keyboard() -> bool {
         h.devices
             .iter()
             .filter_map(Once::get)
-            .any(|d| d.hid.load(Relaxed) >> 24 == 1)
+            .any(|d| d.hid.load(Relaxed) >> 24 == 1 || d.companion.load(Relaxed)>>24==1)
     })
 }
 // IRQ only marks changed ports. Reconfiguration may sleep and runs on kernel entry.
@@ -868,17 +896,21 @@ pub fn inputs() -> impl Iterator<Item = yarixos_abi::hardware::Node> {
     HOST.get()
         .into_iter()
         .flat_map(|h| h.devices.iter().enumerate())
-        .filter_map(|(i, d)| {
-            let (kind, name) = match d.get()?.hid.load(Relaxed) >> 24 {
+        .flat_map(|(i,d)|[(i,d,false),(i,d,true)])
+        .filter_map(|(i, d, other)| {
+            let d=d.get()?;
+            let info=if other{&d.companion}else{&d.hid};
+            let (kind, name) = match info.load(Acquire) >> 24 {
                 1 => (input::KIND_KEYBOARD, "USB keyboard"),
                 2 => (input::KIND_MOUSE, "USB mouse"),
                 3 => (input::KIND_TABLET, "USB tablet"),
                 _ => return None,
             };
-            let id = 0x100 + i as u32;
+            let id = (if other {0x200} else {0x100}) + i as u32;
             let mut dev = hw::Device {
                 category: hw::INPUT,
                 first: id,
+                ids: d.ids.load(Relaxed) as u32,
                 second: kind as u32,
                 ..hw::Device::EMPTY
             };

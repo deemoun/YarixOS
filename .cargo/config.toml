@@ -5,3 +5,6 @@ xtask = "run --quiet --package xtask --"
 # the file, so the kernel maps text/rodata zero-copy from the system image with W^X.
 [target.aarch64-unknown-none]
 rustflags = ["-C", "link-arg=-zmax-page-size=4096", "-C", "link-arg=-zseparate-loadable-segments", "-C", "force-unwind-tables=no"]
+
+[target.aarch64-unknown-none-softfloat]
+rustflags = ["-C", "force-frame-pointers=yes"]

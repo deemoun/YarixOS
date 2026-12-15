@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
+mod triangles;
 use yarixos_app::{
     Event,
     game::{GameWindow, Sprite},
@@ -29,7 +30,13 @@ fn run() -> Result<()> {
     if bench {
         window.set_fps(0);
     }
-    let mut scene: alloc::boxed::Box<dyn FnMut(&mut Canvas, f32)> = if flat {
+    let mut scene: alloc::boxed::Box<dyn FnMut(&mut Canvas, f32)> = if yarixos_rt::process::args().any(|a| a == "--triangles") {
+        triangles::scene(
+            yarixos_rt::process::args().any(|a| a == "--cpu"),
+            yarixos_rt::process::args().any(|a| a == "--async"),
+            bench,
+        )?
+    } else if flat {
         let sprite = Sprite::new(
             &[
                 b"...aa...",
@@ -63,6 +70,10 @@ fn run() -> Result<()> {
         })
     } else {
         let mut gpu = Renderer::new(0, 0);
+        let upscale = yarixos_rt::process::args().any(|arg| arg == "--upscale");
+        let mut device = upscale.then(yarixos_app::accelerator).flatten();
+        let mut output = Surface::new(0, 0);
+        let mut reported = false;
         let textures = [0x38d4bd, 0xffb244, 0x618dff, 0xfc6576, 0xb084fd, 0x5ee6ff].map(|c| {
             let mut tex = Surface::new(64, 64);
             for (i, p) in tex.pixels_mut().iter_mut().enumerate() {
@@ -80,7 +91,12 @@ fn run() -> Result<()> {
         });
 
         alloc::boxed::Box::new(move |canvas, angle| {
-            let bounds = canvas.bounds();
+            let screen = canvas.bounds();
+            let bounds = if upscale {
+                Rect::new(0, 0, (screen.w / 2).max(1), (screen.h / 2).max(1))
+            } else {
+                screen
+            };
             if gpu.view().bounds() != bounds {
                 gpu = Renderer::new(bounds.w, bounds.h);
             }
@@ -106,6 +122,13 @@ fn run() -> Result<()> {
                     v.position[2] += 3.;
                     v
                 });
+                // Opposite corners average to the face centre C + n, where
+                // C=(0,0,3) and n is the outward unit normal. The camera
+                // at zero sees the face only when n dot (C+n) <= 0.
+                let nz = (verts[0].position[2] + verts[2].position[2]) * 0.5 - 3.;
+                if 1. + 3. * nz > 0.00001 {
+                    continue;
+                }
                 gpu.draw(
                     &verts,
                     &[[0, 1, 2], [0, 2, 3]],
@@ -116,7 +139,25 @@ fn run() -> Result<()> {
             let view = gpu.view();
             let rect = view.bounds();
 
-            canvas.blit(&view, rect, Point::ZERO, BlitMode::Copy);
+            if upscale {
+                let filter = yarixos_gfx::Filter::Bilinear;
+                if let Some(accel) = &mut device {
+                    if output.bounds() != screen {
+                        output = Surface::new(screen.w, screen.h);
+                    }
+                    if accel.scale(gpu.color_target(), &mut output, filter) {
+                        if bench && !reported {
+                            yarixos_rt::println!("game3d: device scaling verified");
+                            reported = true;
+                        }
+                        canvas.blit(&output.view(), screen, Point::ZERO, BlitMode::Copy);
+                        return;
+                    }
+                }
+                canvas.blit_scaled(&view, rect, screen, filter);
+            } else {
+                canvas.blit(&view, rect, Point::ZERO, BlitMode::Copy);
+            }
         })
     };
     let mut elapsed = 0.4;

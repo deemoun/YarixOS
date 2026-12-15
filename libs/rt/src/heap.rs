@@ -63,6 +63,45 @@ pub fn fork_snapshot() -> crate::Result<u64> {
 }
 
 static CHUNK_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// Requested sizes, excluding allocator rounding and retained free lists.
+/// Compare at quiescent points. Concurrent snapshots are approximate.
+#[derive(Clone, Copy, Debug)]
+pub struct AllocationStats {
+    pub live_bytes: usize,
+    pub live_blocks: usize,
+    pub peak_bytes: usize,
+    pub allocations: usize,
+}
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static BLOCKS: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn allocation_stats() -> AllocationStats {
+    AllocationStats {
+        live_bytes: LIVE.load(Ordering::Relaxed),
+        live_blocks: BLOCKS.load(Ordering::Relaxed),
+        peak_bytes: PEAK.load(Ordering::Relaxed),
+        allocations: COUNT.load(Ordering::Relaxed),
+    }
+}
+
+fn grow(bytes: usize) {
+    let live = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    if live > PEAK.load(Ordering::Relaxed) {
+        PEAK.fetch_max(live, Ordering::Relaxed);
+    }
+}
+
+fn track(p: *mut u8, layout: Layout) -> *mut u8 {
+    if !p.is_null() {
+        grow(layout.size());
+        BLOCKS.fetch_add(1, Ordering::Relaxed);
+        COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    p
+}
+
 static LARGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Bytes of address space mapped for small-object chunks and for large objects.
@@ -152,7 +191,7 @@ pub struct VibeAlloc;
 unsafe impl GlobalAlloc for VibeAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.size() > MAX_SMALL || layout.align() > PAGE {
-            return alloc_large(layout);
+            return track(alloc_large(layout), layout);
         }
         let class = class_of(layout.size(), layout.align());
         HEAP.lock.lock();
@@ -168,10 +207,12 @@ unsafe impl GlobalAlloc for VibeAlloc {
         };
         // SAFETY: we hold the lock.
         unsafe { HEAP.lock.unlock() };
-        p
+        track(p, layout)
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        BLOCKS.fetch_sub(1, Ordering::Relaxed);
         if layout.size() > MAX_SMALL || layout.align() > PAGE {
             let size = layout.size().next_multiple_of(PAGE);
             LARGE_BYTES.fetch_sub(size, Ordering::Relaxed);
@@ -195,6 +236,11 @@ unsafe impl GlobalAlloc for VibeAlloc {
             && small(new_size)
             && class_of(layout.size(), layout.align()) == class_of(new_size, layout.align())
         {
+            if new_size > layout.size() {
+                grow(new_size - layout.size());
+            } else {
+                LIVE.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
             return p;
         }
         // SAFETY: the layout is valid (same alignment, size checked by the caller contract).

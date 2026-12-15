@@ -758,3 +758,135 @@ fn vibe_racer_launches_from_the_same_folder_as_vibe_strike() {
         assert_eq!(r.actions, vec![HostAction::Launch { command: "/bin/viberacer".into() }]);
     }
 }
+
+#[test]
+fn workspace_focus_tasks_and_quarter_tiles() {
+    let mut r = Raw::new();
+    let c = r.client();
+    r.window(c, 1, 400, 300);
+    r.wait(300);
+    r.key(KEY_LEFTMETA, true);
+    r.tap(KEY_RIGHT);
+    r.key(KEY_LEFTSHIFT, true);
+    r.tap(KEY_DOWN);
+    r.key(KEY_LEFTSHIFT, false);
+    r.wait(300);
+    let w = r.eng.work_area();
+    assert_eq!(r.info(c, 1).frame, Rect::new(w.w/2, w.h/2, w.w-w.w/2, w.h-w.h/2));
+    r.key(KEY_LEFTCTRL, true);
+    r.tap(KEY_RIGHT);
+    assert_eq!(r.eng.focused(), None);
+    assert!(r.eng.taskbar_button(c, 1).is_none());
+    r.window(c, 2, 400, 300);
+    r.tap(KEY_LEFT);
+    assert!(r.info(c, 1).focused);
+    r.key(KEY_LEFTSHIFT, true);
+    r.tap(KEY_RIGHT);
+    assert!(r.info(c, 1).focused);
+    assert!(r.eng.taskbar_button(c, 2).is_some());
+    r.key(KEY_LEFTSHIFT, false);
+    r.tap(KEY_LEFT);
+    assert_eq!(r.eng.focused(), None);
+}
+
+#[test]
+fn single_use_file_drop_and_shared_clipboard() {
+    let mut r = Raw::new();
+    let a = r.client();
+    let b = r.client();
+    r.window(a, 1, 400, 300);
+    r.key(KEY_LEFTMETA, true);
+    r.tap(KEY_LEFT);
+    r.window(b, 2, 400, 300);
+    r.tap(KEY_RIGHT);
+    r.key(KEY_LEFTMETA, false);
+    r.wait(300);
+    r.take(b);
+    r.req(b, Request::WatchFileClipboard);
+    r.req(a, Request::SetFileClipboard { paths: "/data/one\0/data/two".into(), cut: false });
+    r.req(b, Request::GetClipboard);
+    assert!(r.take(b).contains(&Event::Clipboard { text: "/data/one\n/data/two".into() }));
+    r.req(a, Request::SetClipboard { text: "Привет".into() });
+    r.req(b, Request::GetClipboard);
+    let events = r.take(b);
+    assert!(events.contains(&Event::Clipboard { text: "Привет".into() }));
+    assert!(events.contains(&Event::FileClipboard { paths: String::new(), cut: false }));
+    let offer = Request::DropFile { path: "/data/test file".into() };
+    r.req(a, offer.clone());
+    r.drag((300, 200), (900, 200));
+    r.req(a, offer.clone());
+    r.req(a, offer);
+    let drops: Vec<_> = r.take(b).into_iter().filter(|e| matches!(e, Event::FileDropped { .. })).collect();
+    assert_eq!(drops, [Event::FileDropped { window: 2, path: "/data/test file".into() }]);
+}
+
+#[test]
+fn background_dialog_does_not_steal_focus_and_moves_with_parent() {
+    let mut r = Raw::new();
+    let c = r.client();
+    r.window(c, 1, 600, 400);
+    r.key(KEY_LEFTMETA, true);
+    r.key(KEY_LEFTCTRL, true);
+    r.tap(KEY_RIGHT);
+    r.window(c, 3, 400, 300);
+    r.req(c, Request::CreateWindow {
+        window: 2,
+        kind: yarixos_proto::WindowKind::Dialog,
+        parent: 1,
+        flags: WindowFlags::NONE,
+        title: "Confirm".into(),
+        width: 300,
+        height: 120,
+        min_width: 1,
+        min_height: 1,
+        max_width: 0,
+        max_height: 0,
+    });
+    r.show(c, 2, 300, 120, 0xFFFF_FFFF);
+    assert!(r.info(c, 3).focused);
+    r.tap(KEY_LEFT);
+    r.key(KEY_LEFTSHIFT, true);
+    r.tap(KEY_RIGHT);
+    r.key(KEY_LEFTSHIFT, false);
+    assert!(r.eng.taskbar_button(c, 1).is_some());
+    r.tap(KEY_LEFT);
+    assert_eq!(r.eng.focused(), None);
+}
+
+#[test]
+fn corner_drag_restores_original_frame() {
+    let mut r = Raw::new();
+    let c = r.client();
+    r.window(c, 1, 400, 300);
+    r.wait(300);
+    let before = r.info(c, 1);
+    r.drag(title_point(&before), (0, 0));
+    r.wait(300);
+    assert_eq!(r.info(c, 1).mode, Mode::Corner(false, false));
+    r.key(KEY_LEFTMETA, true);
+    r.tap(KEY_DOWN);
+    r.key(KEY_LEFTMETA, false);
+    r.wait(300);
+    assert_eq!(r.info(c, 1).frame, before.frame);
+}
+
+#[test]
+fn restore_placement_before_and_after_client_mapping() {
+    let mut r = Raw::new();
+    let a = r.client();
+    let b = r.client();
+    r.eng.place_client(a, 2);
+    r.window(a, 1, 400, 300);
+    assert_eq!(r.eng.client_workspace(a), Some(2));
+    assert_eq!(r.eng.focused(), None);
+    r.window(b, 2, 400, 300);
+    assert!(r.info(b, 2).focused);
+    r.eng.place_client(b, 3);
+    assert_eq!(r.eng.focused(), None);
+    r.eng.show_workspace(2);
+    assert!(r.info(a, 1).focused);
+    r.eng.show_workspace(3);
+    assert!(r.info(b, 2).focused);
+    r.eng.show_workspace(4);
+    assert_eq!(r.eng.workspace(), 3);
+}

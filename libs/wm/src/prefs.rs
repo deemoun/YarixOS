@@ -5,7 +5,7 @@
 //!
 //! | key | values | default |
 //! |---|---|---|
-//! | `theme` | `light`, `dark`, `classic` | `light` |
+//! | `theme` | `light`, `dark`, `classic`, `soviet` | `light` |
 //! | `keyboard` | `us`, `fr` (also `qwerty`, `azerty`) | `us` |
 //! | `timezone` | offset from UTC: `+01:00`, `-05:30` or minutes (`60`) | `+00:00` |
 //! | `reduce_motion` | `true`/`false` (`yes`/`no`, `on`/`off`, `1`/`0`) | `false` |
@@ -292,6 +292,7 @@ pub fn format_offset(minutes: i32) -> String {
 pub fn entry(s: &Setting) -> (&'static str, String) {
     let b = |v: bool| String::from(if v { "true" } else { "false" });
     match s {
+        Setting::Soviet => (KEY_THEME, String::from("soviet")),
         Setting::Classic => (KEY_THEME, String::from("classic")),
         Setting::Dark(d) => (KEY_THEME, String::from(if *d { "dark" } else { "light" })),
         Setting::Layouts(v) => ("layouts", v.to_string()),
@@ -323,6 +324,7 @@ pub fn apply_file(p: &Prefs, s: &mut Settings, warnings: &mut Vec<String>) {
     }
     if let Some(v) = p.get(KEY_THEME) {
         match v.to_ascii_lowercase().as_str() {
+            "soviet" => s.apply(&Setting::Soviet),
             "classic" => s.apply(&Setting::Classic),
             "dark" => s.apply(&Setting::Dark(true)),
             "light" => s.apply(&Setting::Dark(false)),
@@ -387,7 +389,7 @@ pub fn parse_resolution(v: &str) -> Option<Resolution> {
 /// Settings given on the kernel command line (`None`: not given).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
-    /// `theme=light|dark|classic`.
+    /// `theme=light|dark|classic|soviet`.
     pub dark: Option<bool>,
     /// Classic theme override.
     pub classic: bool,
@@ -426,6 +428,7 @@ impl Overrides {
                     None => warnings.push(format!("unknown keyboard layout '{}'", v)),
                 },
                 Some(("theme", v)) => match v {
+                    "soviet" => { o.classic = true; o.dark = Some(true); }
                     "classic" => { o.classic = true; o.dark = Some(false); }
                     "dark" => { o.classic = false; o.dark = Some(true); }
                     "light" => { o.classic = false; o.dark = Some(false); }
@@ -572,6 +575,18 @@ mod tests {
         assert_eq!(p.get("theme"), Some("light"));
         p.set("theme", "dark");
         assert_eq!(p.to_text(), "x = 1\ntheme = dark\n");
+    }
+
+    #[test]
+    fn soviet_round_trip() {
+        let mut file = Prefs::new();
+        store(&mut file, &Setting::Soviet);
+        let mut settings = resolve(Some(file.to_text().as_bytes()), &Overrides::default()).settings;
+        assert!(settings.classic && settings.dark);
+        settings.apply(&Setting::Classic);
+        assert!(settings.classic && !settings.dark);
+        settings.apply(&Setting::Dark(true));
+        assert!(settings.dark && !settings.classic);
     }
 
     #[test]

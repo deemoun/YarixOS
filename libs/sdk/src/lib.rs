@@ -4,7 +4,9 @@
 extern crate alloc;
 
 pub mod media;
-pub use yarixos_app::{Context, SourceId, WindowOptions, dialogs, game, run};
+pub use yarixos_gfx as gfx;
+pub use yarixos_app::{accelerator, render_queue::RenderQueue, Context, SourceId, WindowOptions, dialogs, game, run};
+pub use yarixos_rt::heap::{AllocationStats, allocation_stats};
 pub use yarixos_rt::{Error, Result, entry, launch, process::args};
 
 /// Short PCM clips for notifications and sound effects.

@@ -20,6 +20,7 @@ pub(crate) const OVERLAY_REACH: i32 = 48;
 
 struct Ctx<'a> {
     look: &'a Look,
+    accelerator: Option<&'a mut yarixos_gfx::Accelerator>,
     shadows: &'a mut ShadowCache,
     corner: &'a [u8],
     corner_r: i32,
@@ -119,7 +120,9 @@ fn draw_window(c: &mut Canvas<'_>, ctx: &mut Ctx<'_>, w: &Window, clip: Rect) {
         let src = if dst.size() == w.frame.size() { w.snap.as_ref() } else { w.scaled.as_ref() };
         if let Some(s) = src {
             let mode = if op == 255 { BlitMode::Over } else { BlitMode::Opacity(op) };
-            c.blit(&s.view(), s.bounds(), dst.origin(), mode);
+            if !ctx.accelerator.as_mut().is_some_and(|gpu| gpu.over(s.view(), c, dst.origin(), op)) {
+                c.blit(&s.view(), s.bounds(), dst.origin(), mode);
+            }
         }
         return;
     }
@@ -151,7 +154,23 @@ fn paint(c: &mut Canvas<'_>, ctx: &mut Ctx<'_>, s: &Scene<'_>, r: Rect, start: O
             }
         }
     }
-    for w in &s.wins[start.unwrap_or(0)..] {
+    // The first opaque layer covers this entire piece. Its own
+    // shadow cannot contribute. Interior damage needs just one copy.
+    if let Some(i) = start {
+        let w = &s.wins[i];
+        let d = w.decor(ctx.look);
+        let content = content_of(w.frame, d);
+        let px = &w.pixels;
+        let interior = Rect::new(content.x, content.y, px.width().min(content.w),
+            px.height().min(content.h - d.radius));
+        if interior.contains_rect(&r) {
+            c.blit(&px.view(), px.bounds(), content.origin(), BlitMode::Copy);
+        } else {
+            draw_body(c, w, w.frame.origin(), ctx.look, ctx.corner, ctx.corner_r, r);
+            c.set_clip(r);
+        }
+    }
+    for w in &s.wins[start.map_or(0, |i| i + 1)..] {
         if !w.drawn() {
             continue;
         }
@@ -249,7 +268,11 @@ impl Engine {
             self.wins[i].refresh_title(&look, focused, &mut self.glyphs, &mut self.icons);
             let w = &mut self.wins[i];
             let Some((dst, _)) = Engine::anim_geom(w, now) else { continue };
-            if w.snap_dirty || w.snap.as_ref().is_none_or(|s| s.size() != w.frame.size()) {
+            let refresh = w.snap_dirty || w.snap.as_ref().is_none_or(|s| s.size() != w.frame.size());
+            if refresh {
+                // Invalidate even during an unscaled tick. A future tick
+                // may revisit a previously cached size after a client commit.
+                w.scaled = None;
                 let mut snap = w.snap.take().filter(|s| s.size() == w.frame.size()).unwrap_or_else(|| Surface::new(w.frame.w, w.frame.h));
                 {
                     let mut c = snap.canvas();
@@ -260,18 +283,24 @@ impl Engine {
                 w.snap = Some(snap);
                 w.snap_dirty = false;
             }
-            if dst.size() != w.frame.size() && dst.w > 0 && dst.h > 0 {
-                let mut sc = w.scaled.take().filter(|s| s.size() == dst.size()).unwrap_or_else(|| Surface::new(dst.w, dst.h));
-                if let Some(snap) = &w.snap {
+            if dst.size() != w.frame.size() && dst.w > 0 && dst.h > 0
+                && w.scaled.as_ref().is_none_or(|s| s.size() != dst.size()) {
+                w.scaled = None;
+                let mut sc = Surface::new(dst.w, dst.h);
+                if let Some(snap) = &w.snap
+                    && !self.accelerator.as_mut().is_some_and(|gpu| gpu.scale(snap, &mut sc, Filter::Bilinear))
+                {
                     let mut c = sc.canvas();
-                    c.clear(Color::TRANSPARENT);
-                    c.blit_scaled(&snap.view(), snap.bounds(), Rect::new(0, 0, dst.w, dst.h), Filter::Bilinear);
+                    let target = Rect::new(0, 0, dst.w, dst.h);
+                    let scale = yarixos_gfx::Draw::Scale(snap.view(), snap.bounds(), target, Filter::Bilinear);
+                    yarixos_gfx::submit(&mut self.renderer, &mut c, &[scale]);
                 }
                 w.scaled = Some(sc);
             }
         }
         if self.panel.dirty || !self.panel.part.is_empty() {
             let st = PanelState {
+                workspace: self.workspace,
                 pinyin: &self.kbd.pinyin,
                 wins: &self.wins,
                 focus: self.focus,
@@ -315,6 +344,7 @@ impl Engine {
         };
         let mut ctx = Ctx {
             look: &self.look,
+            accelerator: self.accelerator.as_mut(),
             shadows: &mut self.shadows,
             corner: &self.corner,
             corner_r: self.corner_r,

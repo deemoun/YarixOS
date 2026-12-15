@@ -201,6 +201,7 @@ pub mod convert;
 pub mod dialogs;
 pub mod format;
 pub mod game;
+pub mod render_queue;
 pub mod storage;
 mod run;
 mod automation;
@@ -257,4 +258,16 @@ pub fn files_dual_default() -> bool {
             .is_ok_and(|s| s.trim() == "dual"),
         Err(_) => false,
     }
+}
+
+/// Return a device only when the guest driver has verified offscreen blits.
+pub fn accelerator() -> Option<yarixos_gfx::Accelerator> {
+    use yarixos_rt::{abi::sys::GPU_BLIT, sys::syscall};
+    use yarixos_gfx::Size;
+    fn transfer(op: u32, src: &[u32], from: Size, dst: &mut [u32], to: Size) -> bool {
+        let pack = |s: Size| s.w as u64 | ((s.h as u64) << 32);
+        syscall(GPU_BLIT, [op as u64, src.as_ptr() as u64, dst.as_mut_ptr() as u64, pack(from), pack(to), 0]) == 0
+    }
+    let mask = syscall(GPU_BLIT, [0; 6]);
+    (mask > 0).then(|| yarixos_gfx::Accelerator::new(mask as u32, transfer))
 }

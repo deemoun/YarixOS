@@ -42,6 +42,7 @@ fn requests() -> Vec<Request> {
         Request::WatchFileClipboard,
         Request::FinishFileCut { paths: "/one".into() },
         Request::GetSettings,
+        Request::SetSetting { setting: Setting::Soviet },
         Request::SetSetting { setting: Setting::Dark(true) },
         Request::SetSetting { setting: Setting::Layout("fr".to_string()) },
         Request::SetSetting { setting: Setting::Layout("x".repeat(MAX_LAYOUT_NAME)) },

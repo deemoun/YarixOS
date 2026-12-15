@@ -66,6 +66,7 @@ mod touchpad;
 mod uhci;
 mod pcio;
 mod xhci;
+mod hid_pair;
 mod removable;
 mod shared;
 mod virtio;

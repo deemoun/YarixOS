@@ -702,7 +702,8 @@ fn main() -> i32 {
     // Full-screen Linux programs such as Directory Navigator need at least 25 rows.
     let rows = 28;
     let cols = 80;
-    let term = Terminal::with_fonts(cols, rows, Config::default(), regular, bold);
+    let mut term = Terminal::with_fonts(cols, rows, Config::default(), regular, bold);
+    term.set_accelerator(yarixos_app::accelerator());
     let px = term.pixel_size_for(cols, rows);
     let min = term.pixel_size_for(20, 5);
     let (path, rest) = match args.split_first() {

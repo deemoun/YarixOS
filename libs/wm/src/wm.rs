@@ -123,6 +123,11 @@ impl Engine {
         let work = self.work_area();
         match mode {
             Mode::Maximized => work,
+            Mode::Corner(right, bottom) => {
+                let (x, y) = (work.w / 2, work.h / 2);
+                Rect::new(work.x + if right { x } else { 0 }, work.y + if bottom { y } else { 0 },
+                    if right { work.w - x } else { x }, if bottom { work.h - y } else { y })
+            }
             Mode::TiledLeft => Rect::new(work.x, work.y, work.w / 2, work.h),
             Mode::TiledRight => Rect::new(work.x + work.w / 2, work.y, work.w - work.w / 2, work.h),
             Mode::Fullscreen => Rect::new(0, 0, self.screen.w, self.screen.h),
@@ -267,7 +272,7 @@ impl Engine {
     /// Focuses and raises a window, restoring it if minimized.
     pub(crate) fn activate(&mut self, id: u32) {
         let Some(i) = self.idx(id) else { return };
-        if self.wins[i].dying || !self.wins[i].mapped {
+        if self.wins[i].hidden || self.wins[i].dying || !self.wins[i].mapped {
             return;
         }
         if self.wins[i].minimized {
@@ -320,6 +325,7 @@ impl Engine {
     /// The first commit made the window visible.
     pub(crate) fn map_window(&mut self, i: usize) {
         self.wins[i].mapped = true;
+        if self.wins[i].hidden { return; }
         let id = self.wins[i].id;
         self.start_anim(i, AnimKind::Open, OPEN_MS, Rect::EMPTY);
         self.damage_win(i);
@@ -489,10 +495,14 @@ impl Engine {
     /// Where an animating window is drawn now, and with which opacity.
     pub(crate) fn anim_geom(w: &Window, now: u64) -> Option<(Rect, u8)> {
         let a = w.anim?;
-        let p = ease_out(progress(a.start, a.dur, now));
+        let phase = progress(a.start, a.dur, now);
+        // Settle at native resolution for the tail of the fade.
+        let zoom = ease_out((phase * 1.45).min(1.0));
+        let fade = ease_out(phase);
+        let p = phase * phase * (3.0 - 2.0 * phase);
         let f = w.frame;
         Some(match a.kind {
-            AnimKind::Open => (scale_rect(f, 0.94 + 0.06 * p), (p * 255.0) as u8),
+            AnimKind::Open => (scale_rect(f, 0.94 + 0.06 * zoom), (fade * 255.0) as u8),
             AnimKind::Close => (scale_rect(f, 1.0 - 0.06 * p), ((1.0 - p) * 255.0) as u8),
             AnimKind::Minimize => (lerp_rect(f, a.target, p), ((1.0 - 0.9 * p) * 255.0) as u8),
             AnimKind::Unminimize => (lerp_rect(a.target, f, p), ((0.1 + 0.9 * p) * 255.0) as u8),

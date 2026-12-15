@@ -288,3 +288,41 @@ pub fn set_user_tls(address:u64) {
     // SAFETY: TPIDR_EL0 holds a user-controlled integer saved across context switches.
     unsafe { asm!("msr tpidr_el0, {}",in(reg)address,options(nostack,nomem,preserves_flags)); }
 }
+
+/// Walk only the mapped portion of the current kernel stack. Bootstrap
+/// stacks outside the scheduler window get a register snapshot only.
+pub fn panic_trace() {
+    use crate::console::panic_write;
+    use crate::mm::layout::{KSTACK_AREA_SIZE, KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT};
+    let (sp, mut fp, lr): (usize, usize, usize);
+    // SAFETY: read-only snapshots of this CPU's registers.
+    unsafe {
+        core::arch::asm!("mov {0}, sp", "mov {1}, x29", "mov {2}, x30",
+            out(reg) sp, out(reg) fp, out(reg) lr, options(nostack, nomem, preserves_flags));
+    }
+    panic_write(format_args!("sp={sp:#x} fp={fp:#x} lr={lr:#x} esr={:#x}\n", read_esr()));
+    if !(KSTACK_BASE..KSTACK_BASE + KSTACK_AREA_SIZE).contains(&sp) {
+        return;
+    }
+    let top = (sp & !(KSTACK_SLOT - 1)) + KSTACK_SLOT;
+    if sp < top - KSTACK_SIZE {
+        return;
+    }
+    let mut low = sp;
+    for depth in 0..24 {
+        if fp < low || fp > top - 16 || fp % 16 != 0 {
+            break;
+        }
+        let (next, pc): (usize, usize);
+        // SAFETY: this aligned pair is entirely inside the mapped stack
+        // above SP. IRQs are disabled and this CPU will never resume.
+        unsafe {
+            core::arch::asm!("ldp {0}, {1}, [{2}]", out(reg) next, out(reg) pc,
+                in(reg) fp, options(nostack, readonly, preserves_flags));
+        }
+        if pc == 0 { break; }
+        panic_write(format_args!("  #{depth:02} {pc:#018x}\n"));
+        low = fp + 16;
+        fp = next;
+    }
+}

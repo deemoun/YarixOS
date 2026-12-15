@@ -1,9 +1,8 @@
-//! virtio-gpu, 2D subset: one scanout backed by a guest framebuffer, damage-rectangle presents
-//! and a hardware cursor.
+//! VirtIO-GPU 2D scanout, hardware cursor and optional offscreen VirGL operations.
 //!
 //! Control queue commands are serialised by `ctrl` (a sleeping mutex). Synchronous commands
 //! (resource setup, cursor image upload) wait for their response; presents are asynchronous:
-//! the TRANSFER_TO_HOST_2D + RESOURCE_FLUSH pairs for all damage rectangles go into one of two
+//! the transfers and flushes for all damage rectangles go into one of two
 //! preallocated command buffers, are published together, notified once, and complete with a
 //! single interrupt (`defer_irq_to_last`). `present` only sleeps when it needs a command buffer
 //! whose previous present is still in flight.
@@ -38,6 +37,8 @@ pub const DRIVER: Driver = Driver {
     name: "virtio-gpu",
     probe,
 };
+
+pub(crate) mod virgl;
 
 mod cmd {
     pub const GET_DISPLAY_INFO: u32 = 0x0100;
@@ -80,9 +81,24 @@ const CURSOR_BYTES: usize = (CURSOR_SIZE * CURSOR_SIZE * 4) as usize;
 
 const DEFAULT_MODE: (u32, u32) = (1280, 800);
 
+/// Allow at most one eighth extra host redraw. Keep distant damage separate.
+pub(super) fn flush_bounds(rects: &[Rect]) -> Option<Rect> {
+    if rects.len() < 2 {
+        return None;
+    }
+    let mut bounds = Rect::default();
+    let mut area = 0u64;
+    for r in rects {
+        bounds = bounds.union(r);
+        area = area.saturating_add(r.area());
+    }
+    (bounds.area() <= area.saturating_add(area / 8)).then_some(bounds)
+}
+
 struct Batch {
     buf: DmaBuf,
-    heads: Vec<u16>,
+    // Descriptor head and response offset. Dense batches omit intermediate flushes.
+    heads: Vec<(u16, usize)>,
     seq: u64,
 }
 
@@ -120,6 +136,7 @@ struct Cursor {
 }
 
 pub struct VirtioGpu {
+    blits: AtomicU32,
     t: Transport,
     ctrlq: Virtqueue,
     cursorq: Virtqueue,
@@ -166,7 +183,12 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
         info!("virtio-gpu: not used (display= names another driver)");
         return Ok(());
     }
-    t.negotiate(feature::RING_EVENT_IDX | feature::RING_INDIRECT_DESC)?;
+    let triangles_only = crate::bootargs::value("virgl") == Some("triangles");
+    let blits_only = crate::bootargs::value("virgl") == Some("blits");
+    let enabled = blits_only || triangles_only || crate::bootargs::value("virgl") == Some("on");
+    let probe_gl = enabled || crate::bootargs::value("virgl") == Some("probe");
+    let extra = if probe_gl { virgl::FEATURE } else { 0 };
+    t.negotiate(feature::RING_EVENT_IDX | feature::RING_INDIRECT_DESC | extra)?;
     let scanouts = t.config_read32(CFG_NUM_SCANOUTS);
     let ctrlq = t.setup_queue(0, 256)?;
     let indirect = t.has_feature(feature::RING_INDIRECT_DESC);
@@ -186,6 +208,7 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
     };
     let placeholder = Arc::new(Framebuffer::new(1, 1, PixelFormat::Xrgb8888).ok_or(no_mem())?);
     let g = leak(VirtioGpu {
+        blits: AtomicU32::new(0),
         ctrl: Mutex::new(Ctrl {
             cmd: DmaBuf::new(4096).ok_or(no_mem())?,
             entries: DmaBuf::new(display::MAX_RUNS * MEM_ENTRY).ok_or(no_mem())?,
@@ -227,6 +250,29 @@ fn probe(mut t: Transport) -> Result<(), VirtioError> {
     register_irq(&g.t, gpu_irq, g)?;
     g.t.driver_ok();
     g.setup().map_err(|_| VirtioError::DeviceError)?;
+    if probe_gl {
+        if !g.t.has_feature(virgl::FEATURE) {
+            info!("virgl: unavailable, keeping 2D scanout");
+        } else {
+            match g.probe_copy() {
+                Ok(()) if enabled => {
+                    let mut mask = 0;
+                    for op in 1..=3 {
+                        if !triangles_only && g.verify_blit(op).is_ok() {
+                            mask |= 1 << op;
+                        }
+                    }
+                    if !blits_only && g.verify_triangle().is_ok() {
+                        mask |= 16;
+                    }
+                    g.blits.store(mask, Ordering::Release);
+                    info!("virgl: texture copy verified, blit mask {:#x}", mask);
+                }
+                Ok(()) => info!("virgl: texture copy verified, keeping 2D scanout"),
+                Err(e) => warn!("virgl: probe failed ({:?}), keeping 2D scanout", e),
+            }
+        }
+    }
     let m = g.mode();
     info!(
         "virtio-gpu: display {}x{} (stride {}, {} scanout(s), queues {}/{}), framebuffer {} KiB at {}",
@@ -491,7 +537,7 @@ impl VirtioGpu {
 
     /// Waits for batch `bi` (if in flight), checks its responses and frees its descriptors.
     fn reclaim(&self, c: &mut Ctrl, bi: usize) {
-        let Some(&last) = c.batches[bi].heads.last() else {
+        let Some(&(last, _)) = c.batches[bi].heads.last() else {
             return;
         };
         self.ctrlq.wait_done(last);
@@ -504,9 +550,9 @@ impl VirtioGpu {
         };
         let mut errors = 0;
         let b = &mut c.batches[bi];
-        for (i, &h) in b.heads.iter().enumerate() {
+        for &(h, response) in &b.heads {
             self.ctrlq.wait(h);
-            if b.buf.read::<u32>((i / 2) * SLOT + 64 + (i % 2) * 128) != cmd::RESP_OK_NODATA {
+            if b.buf.read::<u32>(response) != cmd::RESP_OK_NODATA {
                 errors += 1;
             }
         }
@@ -648,7 +694,11 @@ impl DisplayDevice for VirtioGpu {
         c.next = (bi + 1) % NBATCH;
         self.reclaim(&mut c, bi);
         let per_cmd = if self.indirect { 1 } else { 2 };
-        self.make_room(&mut c, (2 * n * per_cmd) as u16);
+        // Upload exactly the dirty pixels. One host flush can cover adjacent
+        // transfers without transferring gaps from guest memory.
+        let combined = flush_bounds(&rects[..n]);
+        let commands = n + if combined.is_some() { 1 } else { n };
+        self.make_room(&mut c, (commands * per_cmd) as u16);
         c.seq += 1;
         let (seq, res) = (c.seq, c.fb_res);
         let b = &mut c.batches[bi];
@@ -664,23 +714,24 @@ impl DisplayDevice for VirtioGpu {
             );
             t.write::<u32>(base + HDR + 24, res);
             t.write::<u32>(base + HDR + 28, 0);
+            let xfer = [Buf::out(t.pa(base), 56), Buf::inp(t.pa(base + 64), 24)];
+            let h = self.add_cmd(b, base + 224, &xfer).ok_or(DisplayError::Device)?;
+            b.heads.push((h, base + 64));
+            if combined.is_some() && i + 1 < n {
+                continue;
+            }
             hdr(t, base + 128, cmd::RESOURCE_FLUSH);
-            rect(t, base + 128 + HDR, *r);
+            rect(t, base + 128 + HDR, combined.unwrap_or(*r));
             t.write::<u32>(base + 128 + HDR + 16, res);
             t.write::<u32>(base + 128 + HDR + 20, 0);
-            let xfer = [Buf::out(t.pa(base), 56), Buf::inp(t.pa(base + 64), 24)];
             let flush = [
                 Buf::out(t.pa(base + 128), 48),
                 Buf::inp(t.pa(base + 192), 24),
             ];
-            for (k, chain) in [&xfer, &flush].into_iter().enumerate() {
-                let h = self
-                    .add_cmd(b, base + 224 + 32 * k, chain)
-                    .ok_or(DisplayError::Device)?;
-                b.heads.push(h);
-            }
+            let h = self.add_cmd(b, base + 256, &flush).ok_or(DisplayError::Device)?;
+            b.heads.push((h, base + 192));
         }
-        let last = *b.heads.last().unwrap_or(&0);
+        let last = b.heads.last().ok_or(DisplayError::Device)?.0;
         self.inflight.lock()[bi] = (seq, last);
         self.ctrlq.defer_irq_to_last();
         self.ctrlq.kick();
@@ -798,5 +849,16 @@ impl DisplayDevice for VirtioGpu {
 
     fn mode_event_pending(&self) -> bool {
         self.mode_event.load(Ordering::Acquire)
+    }
+}
+
+
+impl VirtioGpu {
+    pub fn blit_mask(&self) -> u32 {
+        self.blits.load(Ordering::Acquire)
+    }
+
+    pub fn disable_blits(&self) {
+        self.blits.store(0, Ordering::Release);
     }
 }

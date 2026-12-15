@@ -196,6 +196,9 @@ fn draw_run(canvas: &mut Canvas<'_>, cache: &mut GlyphCache, style: &TextStyle<'
     }
     let cap = font.cap_height() as f32 * font.y_scale(size);
     let steps = SUBPIXEL_STEPS as f32;
+    // Materialize coverage × ink once per color for long runs. Short
+    // labels and isolated glyphs retain the cheaper byte lookup.
+    let ink = (text.len() >= 16).then(|| cache.ink_for(color));
     let lut = *cache.lut_for(color);
     let mut visible_end = true;
     let width = layout(style, text, &mut |byte, p| {
@@ -215,7 +218,7 @@ fn draw_run(canvas: &mut Canvas<'_>, cache: &mut GlyphCache, style: &TextStyle<'
                 let face = if p.fallback { style.fallback.unwrap_or(font) } else { font };
                 if let Some(e) = cache.get(face, g, size, sub) {
                     let at = Point::new(xi + e.left, y + e.top);
-                    canvas.fill_coverage_lut(&e.data, e.w as i32, e.h as i32, at, color, Some(&lut));
+                    canvas.fill_coverage_lut(&e.data, e.w as i32, e.h as i32, at, color, Some(&lut), ink.as_ref());
                 }
             }
             None if p.advance >= 3.0 => {
@@ -270,7 +273,7 @@ pub fn draw_glyph(
     let sub = if oblique { sub | OBLIQUE_BIT } else { sub };
     if let Some(e) = cache.get(style.font, glyph, size, sub) {
         let at = Point::new(xi + e.left, y + e.top);
-        canvas.fill_coverage_lut(&e.data, e.w as i32, e.h as i32, at, style.color, Some(&lut));
+        canvas.fill_coverage_lut(&e.data, e.w as i32, e.h as i32, at, style.color, Some(&lut), None);
     }
 }
 
@@ -363,6 +366,7 @@ pub struct GlyphCache {
     raster: Rasterizer,
     path: Path,
     stats: CacheStats,
+    ink: Option<(Color, [u32; 256])>,
     contrast: f32,
     /// Coverage remapping per text-luminance bucket (dark .. light).
     luts: [[u8; 256]; LUT_BUCKETS],
@@ -408,6 +412,7 @@ impl GlyphCache {
             raster: Rasterizer::new(),
             path: Path::new(),
             stats: CacheStats::default(),
+            ink: None,
             contrast: DEFAULT_TEXT_CONTRAST,
             luts: build_luts(DEFAULT_TEXT_CONTRAST),
         }
@@ -419,16 +424,27 @@ impl GlyphCache {
     pub fn set_text_contrast(&mut self, contrast: f32) {
         let c = if contrast.is_finite() { contrast.clamp(0.0, 3.0) } else { 0.0 };
         self.contrast = c;
+        self.ink = None;
         self.luts = build_luts(c);
     }
 
     /// Select one-bit coverage for pixel-style text without changing font metrics.
     pub fn set_monochrome(&mut self, enabled: bool) {
+        self.ink = None;
         self.luts = if enabled {
             [core::array::from_fn(|i| if i >= 98 { 255 } else { 0 }); LUT_BUCKETS]
         } else {
             build_luts(self.contrast)
         };
+    }
+
+    fn ink_for(&mut self, color: Color) -> [u32; 256] {
+        if let Some((key, table)) = &self.ink && *key == color {
+            return *table;
+        }
+        let table = self.lut_for(color).map(|a| crate::mul_alpha(color.0, a as u32));
+        self.ink = Some((color, table));
+        table
     }
 
     /// Coverage LUT for text of color `c`.
@@ -624,6 +640,21 @@ mod tests {
         let misses = cache.stats().misses;
         let _ = cache.get(&font, g, 20.0, 0);
         assert_eq!(cache.stats().misses, misses);
+    }
+
+    #[test]
+    fn cached_ink_tracks_color_and_contrast() {
+        let mut cache = GlyphCache::new(4096);
+        for mono in [false, true, false] {
+            cache.set_monochrome(mono);
+            for color in [Color::WHITE, Color::rgba(80, 120, 240, 128), Color::BLACK] {
+                let expected = cache.lut_for(color).map(|m| crate::mul_alpha(color.0, m.into()));
+                assert_eq!(cache.ink_for(color), expected);
+                assert_eq!(cache.ink_for(color), expected);
+            }
+        }
+        cache.set_text_contrast(0.0);
+        assert_eq!(cache.ink_for(Color::BLACK)[120], crate::mul_alpha(Color::BLACK.0, 120));
     }
 
     #[test]

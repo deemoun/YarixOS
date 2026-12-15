@@ -323,6 +323,7 @@ impl Out {
 
 /// Event context: the widget's situation plus the effect collector.
 pub(crate) struct WCx<'a> {
+    pub smooth_scroll: bool,
     pub t: &'a Theme,
     pub now: u64,
     pub id: WidgetId,
@@ -507,6 +508,7 @@ impl Kind {
     /// True while a widget-specific animation (knob slide, pill slide) is running.
     pub fn animating(&self, now: u64) -> bool {
         match self {
+            Kind::Scroll(s) => s.motion.is_some(),
             Kind::Check(c) => c.anim.running(now),
             Kind::Segmented(s) => s.anim.running(now),
             Kind::TextArea(a) => a.autoscroll.is_some(),

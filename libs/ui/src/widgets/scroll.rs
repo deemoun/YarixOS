@@ -156,7 +156,7 @@ impl ScrollBar {
             WEvent::Scroll { dy, .. } if dy != 0 => {
                 // Unconsumed at the limits, so an outer scroller can take over.
                 let o = self.offset;
-                self.set_offset(o + dy).then_some(true)
+                self.set_offset(o.saturating_add(dy)).then_some(true)
             }
             _ => None,
         }
@@ -167,10 +167,45 @@ impl ScrollBar {
 pub(crate) struct ScrollView {
     pub panel: Panel,
     pub bar: ScrollBar,
+    // Start time, initial offset and accumulated wheel target.
+    pub motion: Option<(u64, i32, i32)>,
 }
 
 impl ScrollView {
+    pub fn tick(&mut self, now: u64, enabled: bool) -> bool {
+        let Some((start, from, to)) = self.motion else { return false };
+        let remaining = 96u64.saturating_sub(now.saturating_sub(start)) as i64;
+        if !enabled || remaining == 0 {
+            self.motion = None;
+            return self.bar.set_offset(to);
+        }
+        let delta = (to - from) as i64 * remaining.pow(3) / 96i64.pow(3);
+        self.bar.set_offset(to - delta as i32)
+    }
+
     pub fn event(&mut self, e: &WEvent<'_>, cx: &mut WCx<'_>) -> bool {
+        if let WEvent::Scroll { dy, .. } = *e
+            && dy != 0 && cx.smooth_scroll && self.bar.grab.is_none()
+        {
+            let current = self.bar.offset;
+            let base = self.motion.map_or(current, |(_, _, target)| {
+                if (target - current).signum() == dy.signum() { target.min(self.bar.max_offset()) } else { current }
+            });
+            let target = base.saturating_add(dy).clamp(0, self.bar.max_offset());
+            if target == base {
+                if base == current { self.motion = None; }
+                return false;
+            }
+            let from = current + (target - current) / 3;
+            self.bar.set_offset(from);
+            self.motion = Some((cx.now, from, target));
+            cx.animate();
+            cx.out.rearrange();
+            return true;
+        }
+        if matches!(e, WEvent::Down { .. } | WEvent::Scroll { .. }) {
+            self.motion = None;
+        }
         match self.bar.event(e, cx.rect, cx) {
             Some(changed) => {
                 if changed {

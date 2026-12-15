@@ -24,6 +24,7 @@ const FB_RIGHTS: u32 = rights::BASIC | rights::READ | rights::MAP;
 
 pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
     match nr {
+        sys::GPU_BLIT => gpu_blit(a),
         sys::DISPLAY_INFO => display_info(hv(a[0])?, a[1], a[2]),
         sys::DISPLAY_FRAMEBUFFER => display_framebuffer(hv(a[0])?, a[1]),
         sys::DISPLAY_PRESENT => display_present(hv(a[0])?, a[1], a[2]),
@@ -188,4 +189,109 @@ fn input_info(h: u32, buf: u64, len: u64) -> SysResult {
     }
     usercopy::write_user(buf as usize, &q.info())?;
     Ok(size_of::<InputQueueInfo>() as u64)
+}
+
+// One bounded offscreen context. Transactions own both DMA buffers until
+// completion. Never reuse the pair across process boundaries.
+use crate::drivers::virtio::{dma::DmaBuf, gpu};
+static JOB: crate::sync::Mutex<Option<(u64, gpu::virgl::Pair)>> = crate::sync::Mutex::new(None);
+
+pub(crate) fn release_gpu_job(pid: u64) {
+    let Some(device) = gpu::device() else { return };
+    let mut cache = JOB.lock();
+    if cache.as_ref().is_some_and(|(owner, _)| *owner == pid)
+        && let Some((_, old)) = cache.take()
+        && device.release_pair(old).is_err()
+    {
+        device.disable_blits();
+    }
+}
+
+// No caller supplies a resource id, a device address or command stream.
+fn gpu_blit(a: &[u64; 6]) -> SysResult {
+    let device = gpu::device().ok_or(Error::UNSUPPORTED)?;
+    if a[0] == 0 {
+        return Ok(device.blit_mask() as u64);
+    }
+    if !(1..=4).contains(&a[0]) {
+        return Err(Error::INVALID);
+    }
+    let size = |v: u64| {
+        let (w, h) = (v as u32, (v >> 32) as u32);
+        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 1024 * 1024 {
+            return Err(Error::INVALID);
+        }
+        Ok([w, h])
+    };
+    let sizes = [size(a[3])?, size(a[4])?];
+    // The fixed vertex layout is two vec4s. Only complete triangles
+    // are accepted. All other resource types use a normal image.
+    let triangles = a[0] == 4;
+    if triangles && (sizes[0][1] != 1 || !sizes[0][0].is_multiple_of(24)) {
+        return Err(Error::INVALID);
+    }
+    let [src, dst] = [a[1] as usize, a[2] as usize];
+    let [n, m] = sizes.map(|[w, h]| (4 * w * h) as usize);
+    check_range(src, n)?;
+    check_range(dst, m)?;
+    let mut cache = JOB.lock();
+    if device.blit_mask() & (1 << a[0]) == 0 {
+        return Err(Error::UNSUPPORTED);
+    }
+    let pid = proc::current().pid();
+    if cache.as_ref().is_some_and(|(owner, pair)| {
+        *owner != pid || pair.sizes != sizes || pair.triangles != triangles
+    }) {
+        if let Some((_, old)) = cache.take() {
+            device.release_pair(old).map_err(|_| {
+                device.disable_blits();
+                Error::IO
+            })?;
+        }
+    }
+    if cache.is_none() {
+        let buffers = [
+            DmaBuf::new(n).ok_or(Error::NO_MEMORY)?,
+            DmaBuf::new(m).ok_or(Error::NO_MEMORY)?,
+        ];
+        let pair = device.create_pair(buffers, sizes, triangles).map_err(|_| {
+            device.disable_blits();
+            Error::IO
+        })?;
+        *cache = Some((pid, pair));
+    }
+    let (_, pair) = cache.as_mut().ok_or(Error::IO)?;
+    let [from, to] = &pair.buffers;
+    let mut chunk = vec![0u8; 4096];
+    for (addr, len, buf) in [(src, n, from), (dst, if a[0] == 3 { m } else { 0 }, to)] {
+        for off in (0..len).step_by(4096) {
+            let bytes = &mut chunk[..4096.min(len - off)];
+            copy_from_user(bytes, addr + off)?;
+            buf.write_bytes(off, bytes);
+        }
+    }
+    if device.draw_pair(pair, a[0] as u32).is_err() {
+        device.disable_blits();
+        if let Some((_, failed)) = cache.take() {
+            let _ = device.release_pair(failed);
+        }
+        return Err(Error::IO);
+    }
+    let output = &pair.buffers[1];
+    for off in (0..m).step_by(4096) {
+        let bytes = &mut chunk[..4096.min(m - off)];
+        output.read_bytes(off, bytes);
+        copy_to_user(dst + off, bytes)?;
+    }
+    // Diagnostic mode keeps the same rendering commands but recreates
+    // the resources for each submission for an apples-to-apples timing.
+    if crate::bootargs::has("virgl-nocache")
+        && let Some((_, old)) = cache.take()
+    {
+        device.release_pair(old).map_err(|_| {
+            device.disable_blits();
+            Error::IO
+        })?;
+    }
+    Ok(0)
 }

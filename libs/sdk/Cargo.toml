@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+yarixos-gfx.workspace = true
 yarixos-app.workspace = true
 yarixos-ui.workspace = true
 yarixos-rt.workspace = true

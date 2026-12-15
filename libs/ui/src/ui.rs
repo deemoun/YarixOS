@@ -323,6 +323,11 @@ impl<M: Clone + 'static> Ui<M> {
         self.core.full = true;
     }
 
+    /// Animate wheel input in scroll containers. The app runtime follows Reduce Motion.
+    pub fn set_smooth_scroll(&mut self, enabled: bool) {
+        self.core.smooth_scroll = enabled;
+    }
+
     /// When to wake the app up next: absolute time in ms for the next animation frame,
     /// caret blink, tooltip or [`Ui::after`] timer; `None` when nothing is scheduled (the
     /// app can sleep until the next input event). At that time, send [`Event::Tick`].
@@ -367,7 +372,10 @@ impl<M: Clone + 'static> Ui<M> {
             let k = |v: i32| (v as i64 * new.percent() as i64 / old.percent() as i64) as i32;
             for n in self.core.nodes.iter_mut().filter(|n| n.alive) {
                 match &mut n.kind {
-                    Kind::Scroll(sv) => sv.bar.offset = k(sv.bar.offset),
+                    Kind::Scroll(sv) => {
+                        sv.motion = None;
+                        sv.bar.offset = k(sv.bar.offset);
+                    }
                     Kind::List(l) => l.bar.offset = k(l.bar.offset),
                     Kind::TextArea(a) => a.rescale_offsets(k),
                     _ => {}

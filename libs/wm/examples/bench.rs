@@ -128,6 +128,23 @@ fn main() {
         s.eng.pointer_button(s.now, Button::Left, false);
         println!("{w}x{h}  window drag frame ({area} px damaged)    {drag:8.0} µs");
 
+        // Count the first eight 16 ms ticks after a new client maps.
+        // Exclude creation, client painting and the initial desktop setup.
+        let mut samples = Vec::new();
+        for _ in 0..9 {
+            let mut scene = Sim::new(Config { screen: Size::new(w,h), ..Config::default() });
+            scene.settle();
+            scene.spawn(Box::new(Painter::new(800, 540, 0x3A6EA5)), 0);
+            let start = Instant::now();
+            for _ in 0..8 {
+                scene.now += 16;
+                std::hint::black_box(scene.eng.render(scene.now, &mut fb.canvas()));
+            }
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("{w}x{h}  open 800x540 (8 ticks)                 {:8} µs", samples[4]);
+
         // Idle tick: nothing to do.
         s.settle();
         let t = s.now;

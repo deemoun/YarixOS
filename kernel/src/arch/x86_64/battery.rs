@@ -161,6 +161,16 @@ pub fn init() {
         NEXT.store(0, Relaxed);
     }
 }
+pub fn capacity(i:usize, cell:Battery)->hw::Node {
+    let live=PROGRAMS[i].is_ready();
+    let current=if live{READINGS[i][1].load(Acquire) as u32}else{cell.remaining};
+    let rate=if live{(READINGS[i][0].load(Acquire)>>32) as u32}else{cell.rate};
+    let d=hw::Device{category:hw::BATTERY_CAPACITY,first:current,second:cell.full,
+        ids:cell.unit,blocks:rate as u64,..hw::Device::EMPTY};
+    let mut n=hw::Node::new(d,i as u32,hw::BUS_PLATFORM,hw::DETECTED,"ACPI capacity");
+    n.parent=((hw::BATTERY as u64)<<32)|i as u64;
+    n
+}
 pub fn node(i: usize, mut cell: Battery) -> hw::Node {
     if !PROGRAMS[i].is_ready() {
         return cell.node(i as u32);

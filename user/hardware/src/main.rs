@@ -2,6 +2,7 @@
 #![no_main]
 
 extern crate alloc;
+mod compat;
 use alloc::{format, string::String, vec, vec::Vec};
 use yarixos_app::format::size;
 use yarixos_rt::{abi::hardware as hw, net, sysinfo};
@@ -43,7 +44,7 @@ fn snapshot() -> Rows {
     }
     match sysinfo::hardware_nodes() {
         Ok(devices) => {
-            for node in devices {
+            for node in &devices {
                 let d = node.device;
                 let name = sysinfo::name_str(&d.name);
                 match d.category {
@@ -62,6 +63,16 @@ fn snapshot() -> Rows {
                         let rate=(d.blocks>>32) as u32;
                         let unit=d.blocks as u32;
                         if rate!=u32::MAX && unit<=1{reading.push_str(&format!(" · {rate} {}",if unit==0{"mW"}else{"mA"}));}
+                        if let Some(cap) = devices.iter().find(|v|v.parent==node.id && v.device.category==hw::BATTERY_CAPACITY) {
+                            let c=cap.device;
+                            if c.ids<=1 && c.first!=u32::MAX && !matches!(c.second,0|u32::MAX) {
+                                reading.push_str(&format!(" · {}/{} {}",c.first,c.second,if c.ids==0{"mWh"}else{"mAh"}));
+                                if sysinfo::name_str(&node.driver)=="ACPI live"
+                                    && let Some(t)=compat::minutes(d.second,c.first,c.second,c.blocks as u32,c.ids){
+                                    reading.push_str(&format!(" · ~{}h {:02}m {}",t/60,t%60,if d.second&2!=0{"to full"}else{"left"}));
+                                }
+                            }
+                        }
                         add(if sysinfo::name_str(&node.driver)=="ACPI live"{"Battery"}else{"Battery (boot)"},reading)
                     }
                     hw::BOARD => add("Board", name.into()),
@@ -78,16 +89,18 @@ fn snapshot() -> Rows {
                             }
                         ),
                     ),
+                    hw::INPUT if node.bus==hw::BUS_USB && d.ids!=0 => add("USB input",format!("{name} · {:04x}:{:04x} · {}",d.ids>>16,d.ids&65535,sysinfo::name_str(&node.driver))),
                     hw::INPUT => add("Input", format!("#{id} · {name}", id = d.first)),
                     hw::PCI => add(
                         "PCI",
                         format!(
-                            "{:02x}:{:02x}.{} · {:04x}:{:04x} · {name} · {}",
+                            "{:02x}:{:02x}.{} · {:04x}:{:04x} · {} · {}",
                             d.first >> 8,
                             (d.first >> 3) & 31,
                             d.first & 7,
                             d.ids >> 16,
                             d.ids & 65535,
+                            compat::pci(d.ids,d.second).unwrap_or(name),
                             if node.state == hw::BOUND {
                                 format!("Active ({})", sysinfo::name_str(&node.driver))
                             } else {

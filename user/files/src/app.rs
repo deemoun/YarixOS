@@ -60,6 +60,8 @@ pub enum Cmd {
 #[derive(Clone)]
 pub enum Msg {
     OpenWithLinux(String, String),
+    OpenBrowser(String),
+    TextDefault(String, Option<yarixos_rt::desktop::Kind>),
     Opened(Option<(String, bool)>),
     FileClipboard(String, bool),
     TabAction(TabAction),
@@ -1066,6 +1068,14 @@ impl Files {
                             items.push(MenuItem::new(&format!("Open with {}",bundle.name),Msg::OpenWithLinux(root,target.clone())));
                         }
                     }
+                }
+            }
+            items.push(MenuItem::new("Open with Browser", Msg::OpenBrowser(target.clone())));
+            if let Some(ext) = yarixos_rt::opener::extension(&target) {
+                use yarixos_rt::desktop::Kind;
+                for (label, kind) in [("Editor", Some(Kind::Text)), ("Browser", Some(Kind::Html)), ("Automatic", None)] {
+                    items.push(MenuItem::new(&format!("Text .{ext} default · {label}"),
+                        Msg::TextDefault(target.clone(), kind)));
                 }
             }
             items.push(
@@ -2377,6 +2387,15 @@ impl App for Files {
         match msg {
             Msg::Opened(Some((message, error))) => self.info(ui, &message, error),
             Msg::Opened(None) => {}
+            Msg::OpenBrowser(path) => self.open_job(ui, move || {
+                yarixos_rt::desktop::Kind::Html.open(&path).err().map(|e|(format!("Open failed ({e})"),true))
+            }),
+            Msg::TextDefault(path, kind) => self.open_job(ui, move || {
+                Some(match yarixos_rt::opener::set_text_default(&path, kind) {
+                    Ok(()) => (String::from("Text file preference saved"), false),
+                    Err(e) => (format!("Cannot save preference ({e})"), true),
+                })
+            }),
             Msg::OpenWithLinux(root,path) => self.open_job(ui,move || {
                 yarixos_rt::bundle::Bundle::load(&root).and_then(|b|b.open_document(&path)).err()
                     .map(|e|(format!("Open failed ({e})"),true))

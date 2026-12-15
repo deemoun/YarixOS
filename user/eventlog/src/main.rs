@@ -49,8 +49,30 @@ fn w16_event(line: &str) -> Option<(u64, &str, &'static str)> {
     Some((pid.parse().ok()?, image, level))
 }
 
-const TABS: [&str; 3] = ["All events", "LinuxRun", "W16Run"];
-const PICKERS: [&str; 3] = ["All processes", "All LinuxRun calls", "All W16Run events"];
+const TABS: [&str; 4] = ["All events", "LinuxRun", "W16Run", "Notifications"];
+
+fn notifications() -> bool {
+    yarixos_rt::process::args().nth(1) == Some("--notifications")
+}
+
+fn notice(line: &str) -> Option<(&'static str, &str)> {
+    let body = message(line).strip_prefix("compositor: ")?;
+    let level = if body.starts_with("crash ") || body.starts_with("cannot ")
+        || body.starts_with("session save failed") {
+        "Error"
+    } else if ["stalled ", "restart paused", "memory pressure=1", "memory pressure=2",
+        "critical memory", "launch queue full", "force close", "too many clients"]
+        .iter().any(|p| body.starts_with(p)) {
+        "Warning"
+    } else if body.starts_with("restored ") || body.starts_with("memory pressure=0")
+        || body.starts_with("launched ") {
+        "Info"
+    } else {
+        return None;
+    };
+    Some((level, body))
+}
+const PICKERS: [&str; 4] = ["All processes", "All LinuxRun calls", "All W16Run events", "Desktop"];
 
 fn snapshot(file: bool) -> Rows {
     let result = if file {
@@ -79,7 +101,7 @@ fn snapshot(file: bool) -> Rows {
             .rev()
             .map(|s| {
                 let text = message(s).to_ascii_lowercase();
-                let level = if let Some((_, _, level)) = w16_event(s) { level } else if let Some((_, _, failed)) = linux_call(s) {
+                let level = if let Some((level, _)) = notice(s) { level } else if let Some((_, _, level)) = w16_event(s) { level } else if let Some((_, _, failed)) = linux_call(s) {
                     if failed { "Error" } else { "Info" }
                 } else if text.starts_with("[info]") {
                     "Info"
@@ -107,6 +129,7 @@ enum Msg {
     Saved(yarixos_rt::Result<()>),
     Dialog(DialogMsg),
     Dismiss,
+    ClearNotices,
     Changed,
     Live,
     File,
@@ -127,6 +150,8 @@ struct LogViewer {
     table: WidgetId,
     picker: WidgetId,
     filter: WidgetId,
+    clear: WidgetId,
+    dismissed: Option<String>,
     processes: Vec<(u64, String)>,
     tab: usize,
     selection: usize,
@@ -150,6 +175,8 @@ impl LogViewer {
         let mut items = Vec::new();
         let mut current_boot = true;
         self.visible_rows.clear();
+        ui.set_visible(self.clear, self.tab == 3 && !self.file);
+        ui.set_visible(self.picker, self.tab != 3);
         for (index, (level, line)) in self.rows.iter().enumerate() {
             if message(line) == "--- YarixOS boot ---" {
                 current_boot = false;
@@ -162,7 +189,11 @@ impl LogViewer {
             if let Some((pid, image)) = call.filter(|_| current_boot) {
                 processes.entry(pid).or_insert_with(|| String::from(image));
             }
-            if self.tab != 0 && call.is_none()
+            if self.tab == 3 && !self.file && self.dismissed.as_ref() == Some(line) {
+                break;
+            }
+            if self.tab == 3 && notice(line).is_none()
+                || matches!(self.tab, 1 | 2) && call.is_none()
                 || selected.as_ref().is_some_and(|(id, _)| !current_boot || call.map(|v| v.0) != Some(*id))
                 || self.failures && level != "Warning" && level != "Error"
             {
@@ -172,7 +203,9 @@ impl LogViewer {
             let time = line.strip_suffix(body).unwrap_or("").trim().trim_matches(['[', ']']);
             self.visible_rows.push(index);
             let mut row = ListItem::new(time).cell(level);
-            if let (2, Some((pid, image))) = (self.tab, call) {
+            if self.tab == 3 {
+                row = row.cell(notice(line).unwrap().1);
+            } else if let (2, Some((pid, image))) = (self.tab, call) {
                 let detail = body.split_once('\t').and_then(|(_, s)| s.split_once(' '))
                     .map_or(body, |(_, detail)| detail);
                 row = row.cell(&format!("{image} (PID {pid})  ·  {detail}"));
@@ -234,7 +267,9 @@ impl LogViewer {
             picker: WidgetId::NONE,
             filter: WidgetId::NONE,
             processes: Vec::new(),
-            tab: 0,
+            tab: if notifications() { 3 } else { 0 },
+            clear: WidgetId::NONE,
+            dismissed: None,
             selection: 0,
             rows: Vec::new(),
             refresh: WidgetId::NONE,
@@ -258,12 +293,13 @@ impl LogViewer {
                     b.button("Save As…").script_id("save-as").on_click(Msg::SaveAs);
                     b.caption("").script_id("status").bind(&mut app.status);
                 });
-                b.tabs(&TABS, 0).script_id("source").on_select(Msg::Tab);
+                b.tabs(&TABS, app.tab).script_id("source").on_select(Msg::Tab);
                 b.row().spacing(8).children(|b| {
                     b.dropdown(&[PICKERS[0]], 0)
                         .script_id("process")
                         .on_select(Msg::Process)
                         .bind(&mut app.picker);
+                    b.button("Dismiss all").script_id("dismiss").on_click(Msg::ClearNotices).bind(&mut app.clear);
                     b.button("Failures only")
                         .script_id("failures")
                         .on_click(Msg::Filter)
@@ -281,6 +317,8 @@ impl LogViewer {
                     .bind(&mut app.table);
             });
         });
+        ui.set_visible(app.clear, app.tab == 3);
+        ui.set_visible(app.picker, app.tab != 3);
         ui.set_enabled(app.picker, false);
         ui.on_key(|key, mods, _| (mods.ctrl && mods.shift && matches!(key, Key::Char('s' | 'S'))).then_some(Msg::SaveAs));
         if let Ok(w) = yarixos_rt::sysinfo::LogWatch::new()
@@ -300,6 +338,10 @@ impl App for LogViewer {
         let file = self.file;
 
         match msg {
+            Msg::ClearNotices if self.tab == 3 && !self.file => {
+                self.dismissed = self.rows.iter().find(|(_, line)| notice(line).is_some()).map(|(_, line)| line.clone());
+                self.render(ui);
+            }
             Msg::SaveAs => {
                 use core::fmt::Write;
                 let mut text = String::from("Since boot  Level  Event (newest first)\n");
@@ -393,7 +435,7 @@ impl App for LogViewer {
 }
 fn main() -> i32 {
     run(
-        WindowOptions::new("System Log", 850, 500)
+        WindowOptions::new(if notifications() { "Notification Center" } else { "System Log" }, 850, 500)
             .min_size(420, 280)
             .app("System Log", Icon::Cpu)
             .open_functions(),

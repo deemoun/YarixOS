@@ -91,6 +91,10 @@ def desktop_terminal(sock, scratch, report, vm):
                 if time.monotonic() >= deadline:
                     raise AssertionError("xHCI keyboard did not reconnect")
                 time.sleep(.1)
+        if options.hotplug_audio:
+            request("device_add", {"driver":"usb-audio", "id":"speaker", "bus":"hid.0",
+                                    "port":"4", "audiodev":"sound"})
+            await_log(b"USB audio ready")
         if options.test_battery:
             keys("ctrl", "alt", "f1")
             await_log(b"Display brightness 90%")
@@ -125,6 +129,7 @@ parser.add_argument("--intx", action="store_true", help="force xHCI legacy PCI I
 parser.add_argument("--hub", action="store_true", help="place xHCI keyboard behind USB hub")
 parser.add_argument("--xhci", action="store_true", help="use xHCI keyboard and tablet without PS/2")
 parser.add_argument("--mic", action="store_true", help="exercise HDA input with a synthetic silent source")
+parser.add_argument("--hotplug-audio", action="store_true", help="attach the only speaker after the desktop starts")
 parser.add_argument("--hda", action="store_true", help="use Intel HD Audio output")
 parser.add_argument("--usb-hid", action="store_true", help="exercise UHCI keyboard and tablet with PS/2 disabled (native optical ISO)")
 storage = parser.add_mutually_exclusive_group()
@@ -140,6 +145,10 @@ if (options.data or options.live_only) and not options.native:
     parser.error("persistent data options require the native kernel")
 if options.test_battery and (not options.native or options.interactive):
     parser.error("--test-battery is only for automated native tests")
+if options.hotplug_audio:
+    if options.interactive or not options.native:
+        parser.error("--hotplug-audio requires automated native mode")
+    options.usb_audio = True
 if options.mic: options.hda=True
 if options.usb_audio and options.hda: parser.error("choose one audio controller")
 if options.hub or options.usb_audio or options.intx: options.xhci=True
@@ -239,7 +248,8 @@ with tempfile.TemporaryDirectory() as tmp:
             print(f"Persistent /data: {data}", flush=True)
         sound_device = (["-device", "intel-hda", "-device", "hda-duplex,audiodev=sound" if options.mic or options.interactive else "hda-output,audiodev=sound"]
                         if options.hda else ["-device", "AC97,audiodev=sound"])
-        if options.usb_audio: sound_device=["-device","usb-audio,bus=hid.0,port=4,audiodev=sound"]
+        if options.hotplug_audio: sound_device=[]
+        elif options.usb_audio: sound_device=["-device","usb-audio,bus=hid.0,port=4,audiodev=sound"]
         if options.interactive:
             folder = root / "Shared"
             if folder.is_dir():

@@ -14,7 +14,7 @@ use crate::conn::{Connection, Window, WindowOptions};
 use crate::context::Context;
 use crate::convert::{proto_cursor, to_ui_events};
 
-/// Exit code of [`run`] when the compositor went away (it crashed or restarted).
+/// Exit code of [`run`] when a desktop connection was refused or lost.
 pub const EXIT_DISCONNECTED: i32 = 3;
 
 /// The program name (`argv[0]`), prefix of the loop's log lines.
@@ -51,8 +51,12 @@ where
     A: App,
     F: FnOnce(&mut Ui<A::Msg>, &Context<A::Msg>) -> A,
 {
-    match WindowSession::open(&opts, build)
-        .and_then(|mut session| session.pump(None, |_| false).map(|code| code.unwrap_or(1)))
+    let opening = WindowSession::open(&opts, build);
+    if matches!(opening, Err(Error::PEER_CLOSED)) {
+        println!("{}: desktop connection closed during startup. Check memory and window limits.", prog_name());
+        return EXIT_DISCONNECTED;
+    }
+    match opening.and_then(|mut session| session.pump(None, |_| false).map(|code| code.unwrap_or(1)))
     {
         Ok(code) => code,
         Err(Error::PEER_CLOSED) => {
@@ -198,7 +202,7 @@ impl<A: App> WindowSession<A> {
         }
         let mut ui = Ui::new(
             (if conn.settings.as_ref().is_some_and(|s| s.classic) {
-                yarixos_ui::Theme::classic(fonts)
+                if conn.dark { yarixos_ui::Theme::soviet(fonts) } else { yarixos_ui::Theme::classic(fonts) }
             } else {
                 crate::theme(fonts, conn.dark)
             })
@@ -206,6 +210,7 @@ impl<A: App> WindowSession<A> {
             .scaled(k),
             win.configured_size(),
         );
+        ui.set_smooth_scroll(!conn.settings.as_ref().is_some_and(|s| s.reduce_motion));
         let mut app = build(&mut ui, &cx);
         let l = Looper {
             app_icon: opts.icon,
@@ -363,10 +368,11 @@ impl<M: Clone + 'static> Looper<M> {
                     }
                 }
                 PEvent::Settings { settings } | PEvent::FullSettings { settings } => {
+                    ui.set_smooth_scroll(!settings.reduce_motion);
                     // A new scale: re-theme now; the compositor's Configure with the window's
                     // new pixel size follows and resizes the buffer.
-                    if !ui.theme().classic_3x && settings.classic != ui.theme().classic && let Ok(f) = crate::fonts() {
-                        let t = if settings.classic { yarixos_ui::Theme::classic(f) } else { crate::theme(f, settings.dark) };
+                    if !ui.theme().classic_3x && (settings.classic != ui.theme().classic || settings.dark != ui.theme().dark) && let Ok(f) = crate::fonts() {
+                        let t = if settings.classic && settings.dark { yarixos_ui::Theme::soviet(f) } else if settings.classic { yarixos_ui::Theme::classic(f) } else { crate::theme(f, settings.dark) };
                         ui.set_theme(t.for_app(self.app_icon).scaled(ui.scale()));
                     }
                     let k = self.conn.scale;
