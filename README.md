@@ -1,13 +1,13 @@
 # YarixOS
 
-YarixOS is Dmitry Yarygin’s personal fork of vibeOS, an ARM64 operating system written in Rust.
-It boots to a graphical desktop on QEMU’s `virt` machine and includes tools for APK inspection, desktop automation and network analysis.
+YarixOS is an experimental desktop OS written in Rust. It has its own kernel,
+filesystem and window manager, and it can run software built for **Windows 3.x,
+Linux and DOS** alongside native apps.
 
-## Windows 3.x, Linux and DOS software on YarixOS
+Open Paintbrush, type in Notepad and switch to FeatherPad using the same taskbar.
+The screenshot below shows all three running together on the ARM64 desktop in QEMU.
 
-**W16Run** runs original 16-bit Windows applications in separate YarixOS windows.
-Here, Paintbrush, Solitaire, Program Manager and Notepad share the desktop with FeatherPad.
-Both editors show Cyrillic text.
+[Build and run](#build-and-run) · [Prebuilt image](#run-a-prebuilt-image) · [Compatibility](#what-runs-today) · [Inside YarixOS](#what-is-inside) · [Limits](#limits)
 
 ![Paintbrush, Solitaire, Program Manager, Notepad and FeatherPad running together on YarixOS](docs/screenshots/w16run-desktop.png)
 
@@ -16,9 +16,506 @@ Both editors show Cyrillic text.
 | [![Midnight Commander and htop in YarixOS terminals](docs/screenshots/linuxrun-terminal.png)](docs/screenshots/linuxrun-terminal.png) | [![Disney’s Aladdin running in DOSBox Pure on YarixOS](docs/screenshots/dosbox-aladdin.png)](docs/screenshots/dosbox-aladdin.png) |
 | Browse files with Midnight Commander and monitor processes with htop. | Play DOS games such as Disney’s Aladdin from the YarixOS desktop. |
 
-[View the native desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
+## What runs today
+
+**[W16Run](#w16run)** runs selected 16-bit Windows applications in their own
+desktop windows. It interprets x86 code and translates calls for windows,
+drawing and files into YarixOS operations. In [Word 6.0](#microsoft-word-60),
+you can dismiss the startup tip and type a document using Word’s original
+toolbars. Formatting and saving still need testing.
+
+**[LinuxRun](#linuxrun)** runs compatible Linux binaries for the guest CPU.
+You can open Bash, manage files with Directory Navigator or Midnight Commander,
+and inspect processes with htop. Support depends on which Linux system calls
+and libraries a program needs.
+
+**[DOSBox Pure](#dosbox-pure)** emulates a DOS PC inside a YarixOS window.
+It handles the game’s graphics, keyboard and sound. Copy your own programs
+to `/data/DosSoftware` to keep them between sessions.
+
+### Try all three
+
+After booting YarixOS, open **Terminal**. These examples use files included
+in the system image. Bring your own copies of commercial applications and games.
+
+| Run in YarixOS | What to expect |
+| --- | --- |
+| `w16run /examples/w16/hello.exe` | A 16-bit program opens a message box. Click **OK** to close it. |
+| `linuxrun /linux/bin/sh -c "echo hello"` | A Linux shell prints `hello` and exits. |
+| `dosbox /examples/dos/TONE.COM` | A DOS program plays a 440 Hz tone. Press any key to stop it. |
+
+### Native desktop
+
+[Explore the desktop](docs/screenshots/desktop.png), [inspect an Android APK](#inspect-and-compare-android-apks)
+or [write a desktop app](#write-a-desktop-app). Native apps use the YarixOS SDK.
+The system stores persistent files on [YarixFS](#yarixfs-integrity-and-recovery) under `/data`.
+
+YarixOS is Dmitry Yarygin’s personal fork of vibeOS. ARM64 on QEMU is the
+main development target. See also the [x86-64 desktop](#x86-64-live-desktop)
+and [Raspberry Pi Zero 2 W](#raspberry-pi-zero-2-w) builds.
+
+## Build and run
+
+Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
+run `./run.sh` to build the system image and open the desktop.
+Rustup fetches the pinned toolchain and cross-compilation targets on first use.
+
+```sh
+./run.sh                   # boot to the desktop in a QEMU window
+./run.sh --theme dark      # ... with the dark theme
+./run.sh --share ~/APKs     # use this host folder as /shared
+./run.sh --headless        # serial console only: a shell in your terminal
+./run.sh --webui           # print the URL for the headless graphical desktop
+./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 yarix@127.0.0.1
+cargo xtask screenshot out.png    # boot headless and save the screen
+```
+
+The native desktop launchers `./run.sh`, `./run-img.sh` and `./run-x86.sh` use an absolute tablet so the pointer can leave the QEMU window. For games that need continuous turning, launch with `YARIX_GAME_MOUSE=1 ./run.sh` (or the equivalent image or x86 launcher).
+
+For an interactive browser desktop, run `./run.sh --webui` and open the full URL printed after **YarixOS desktop**. QEMU runs headless in the foreground. The browser displays the guest and sends keyboard and pointer input. Closing the tab leaves the guest running, so you can reopen the same URL. Ctrl-C in the launch terminal stops the session. This mode uses Python 3 on the host and works without guest networking or a browser plugin.
+
+The default listener uses a free loopback port. Use `./run.sh --webui 6080` for a fixed port, or add `--ssh` to use SSH alongside the desktop. For a future container, run `./run.sh --webui 6080 --webui-bind 0.0.0.0` inside it and publish `-p 127.0.0.1:6080:6080`. The URL fragment grants desktop control for that run.
+
+Each desktop or headless run shares the checkout’s `Shared/` directory with the guest at
+`/shared`. The launcher creates the empty directory on first use, and Git ignores its contents.
+Open **Files → Locations → Shared** to browse it. Both sides read and write the same files,
+including renames and deletions. Pass `--share DIR` to share an existing directory instead.
+Relative paths are resolved from the directory where you invoke `run.sh`.
+
+Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
+`--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.
+
+Run `./build-img.sh` to build and verify the ARM64 UEFI disk image at
+`target/vibeos/release/vibeos.img`. Building the image does not require QEMU.
+Use `./build-img.sh --data-mib 512` for a 512 MiB data partition.
+
+The speaker slider on the bottom panel controls playback volume. Right-click it and
+choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS and
+PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
+`qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
+
+## Run a prebuilt image
+
+Download `run-img.sh` and the matching `.img.gz` from the release assets into the same writable folder. The image already contains YarixOS and its apps.
+
+| Host | Install QEMU and ARM64 UEFI firmware |
+| --- | --- |
+| macOS | Run `brew install qemu` in Terminal. |
+| Debian, Ubuntu, or MX Linux | Run `sudo apt update && sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-system-gui`. |
+| Windows 11 | Run `wsl --install -d Ubuntu` in an administrator PowerShell and restart if prompted. In the Ubuntu terminal, use the Debian/Ubuntu command above. Run the launcher inside WSL 2 with WSLg for the graphical window. |
+
+For other Linux distributions, install the packages providing `qemu-system-aarch64`, a graphical display backend, and ARM64 EDK2 firmware. [QEMU downloads and installation options](https://www.qemu.org/download/).
+
+Open a terminal in the download folder. On Windows, a file in your Windows Downloads folder is accessible from Ubuntu under `/mnt/c/Users/<username>/Downloads`. Run the command with your downloaded filename:
+
+```sh
+sh run-img.sh YarixOS-v0.2.0-arm64-uefi.img.gz
+```
+
+On first launch the script expands the archive beside the download. Subsequent launches reuse the writable `.img` and keep your guest files and settings. You can also pass the `.img` directly. The guest sees the launcher's `Shared/` folder at `/shared`. To share another folder, append `--share "/path/to/folder"`. For a serial console, append `--headless`.
+
+## x86-64 live desktop
+
+Run `./build-x86.sh` to build the full native desktop at `target/x86-native/YarixOS-x86_64.iso` or
+`./run-x86.sh` to build and boot it in QEMU. Use `--img` for a raw disk
+or `./build-x86.sh --both` for both formats. The separate **Build x86-64
+live media** GitHub Actions workflow runs manually.
+See [native hardware and recovery](boot/x86-live/README.md#native-recovery-and-hardware-reports) for safe boot (S), diagnostics (D), crash logs, Ethernet and laptop controls.
+
+The native QEMU launcher keeps a 512 MiB personal disk across boots and image rebuilds. Use `--data PATH` for a separate workspace or `--live-only` for a diskless boot.
+Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
+The BIOS and UEFI images share the ARM desktop application catalog. Use
+`--standalone` for the older firmware desktop with the F3 hardware inspector.
+Native x86-64 supports xHCI input and storage, a single external USB hub,
+UAC1 speaker output, Intel HD Audio playback and short privileged input
+captures. Battery readings update on a limited subset of ACPI firmware.
+See the [live boot guide](boot/x86-live/README.md).
+
+## Raspberry Pi Zero 2 W
 
 An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and SDHOST or SDHCI storage. The optional `--image --firmware DIR` build packages a FAT32 boot partition and a separate data partition. The experimental `--gadget` profile provides a USB shell and desktop preview through [Connect.html](boards/pi-zero-2w/Connect.html) on trusted hosts. QEMU `virt` remains the desktop target.
+
+## LinuxRun
+
+Open [Bash Terminal](#bash-terminal) from the launcher or type `dn` in
+Terminal to start [Directory Navigator](#directory-navigator) in the current
+directory. Both use your YarixOS account permissions.
+
+To run another Linux executable, use `linuxrun /path/to/program` followed by
+its arguments. Choose an ARM64 binary for the ARM64 guest or an x86-64 binary
+for the x86-64 guest.
+
+- `linuxrun --compat` checks the bundled programs.
+- `linuxrun --missing` shows recent unsupported or denied calls.
+- **Environment Debug** shows how LinuxRun and W16Run resolve paths and
+  environment variables. Try `$HOME` and `%TEMP%` to compare them.
+
+## DOSBox Pure
+
+DOSBox Pure creates `/data/DosSoftware` on startup and mounts it as drive
+`S:` when that letter is free. Copy DOS programs there, then type `S:` and
+`DIR` at the DOS prompt. DOS programs can modify files in this folder.
+
+DOSBox Pure sends its mixer output through the same guest audio device and volume
+control. Run `dosbox /examples/dos/TONE.COM` for a 440 Hz PC speaker tone and
+press a key to stop it. Native Rust apps can submit 48 kHz signed 16-bit stereo
+frames through `yarixos_rt::audio::Playback`. C and C++ apps can include
+`<yarix/audio.h>` and use `yarix_audio_open`, `yarix_audio_write` and
+`yarix_audio_close`. Writes report how many frames fit in the playback queue.
+
+In a DOS game's setup, choose **Sound Blaster 16** for effects (address 220h,
+IRQ 7, DMA 1, high DMA 5) and **General MIDI / MPU-401** for music (port 330h).
+DOSBox Pure synthesizes MIDI inside the guest using its AdLib/OPL instruments.
+Both sources follow the YarixOS speaker volume. For the shareware DOOM guest
+test, supply DOS `DOOM.EXE` and `DOOM1.WAD` in one directory and run
+`python3 xtask/tests/dosbox_game_audio.py arm64 GAME_DIR OUTPUT_DIR`
+or substitute `x86_64`. It records the game's first demo with music, effects,
+both enabled, and both disabled.
+
+## W16Run
+
+W16Run is an experimental userspace layer for Windows 3.x binary compatibility.
+Try the original 16-bit NE samples from a desktop terminal.
+
+```sh
+w16run --inspect /examples/w16/hello.exe
+w16run /examples/w16/hello.exe
+```
+
+The first command loads and links the file without executing it. The second
+calls USER.MessageBox and waits for OK. The chain.exe sample calls
+KERNEL.lstrlen twice through chained relocations and returns 46.
+
+### Total Commander 6.58
+
+Open **tc16v658/INSTALL.EXE** in W16Run File Manager and confirm
+installation. The adapter reads the companion INSTALL.INF and numbered
+ZIP payloads, validates the NE entry point, then publishes a fresh directory.
+It skips setup code and optional language packs. Existing installations
+are reused. Only use trusted packages. This format covers a subset of installers.
+
+    w16run --install /shared/tc16v658/INSTALL.EXE
+    w16run /data/w16run/apps/TOTALCMD/TCMD16.EXE
+
+Open **Environment Debug** (envdebug) for installed launchers, guest path
+lookup and W16Run and LinuxRun environment defaults. Try %TEMP% or $HOME.
+The installed program receives a read-only snapshot of package files and
+private DOS storage. On clean exit, INI files and string registry values
+are saved in the package's .settings file. Installed apps also save their private C: drive changes
+in .drive on clean exit (4 MiB per file, 8 MiB of file data in total).
+Copies, moves and deletions affect that app's view only. TEMP is discarded.
+Standalone programs run with temporary storage. Close the app before restarting.
+The original Total Commander 6.58 executable supplies its own controls.
+Guest owner-draw callbacks populate both file lists and the upper toolbar.
+Icons for external programs require those executables in the private drive.
+Double-click opens a folder, Backspace goes up and Tab switches panes.
+F5 copies, F6 moves and F8 asks before deleting. Existing .workspace
+archives are left untouched.
+
+### Microsoft Word 6.0
+
+To probe Word 6.0 from local 1.44 MB disk images, run
+`python3 xtask/tests/w16_word.py --output Shared/WORD6` once, then
+`w16run --probe /shared/WORD6/WINWORD.EXE` in the guest. This stages
+the executable, seven DLLs and the original WINWORD6.RE_ registration
+data as W16RUN.REG. For standalone launches, this optional sibling file
+seeds the guest's class registry from legacy REGEDIT default string entries.
+No keys are written to the host. Running the script without --output
+uses a temporary directory and runs the Word startup regression.
+Word opens Document1. Click OK or press Enter to dismiss the startup tip,
+then click the document and type. The original toolbar bitmaps, ruler,
+status bar and multiline text render in the ARM64 guest. Font rendering
+uses substitute faces.
+
+Try **Tools → Options** to switch tabs, then **File → Save As** to name a
+test document. Quit Word cleanly and use **File → Open** after relaunch.
+W16Run saves the private C: drive on a successful exit. For standalone
+apps with `W16RUN.REG`, the drive lives under `/data/w16run/standalone/`.
+Its filename depends on the executable path and contents. Moving or
+replacing the executable selects a different drive. Files stay off
+`/shared`. Each drive holds up to 8 MiB with a 4 MiB limit per file.
+
+For a quick editing check, select text with Ctrl+A and try Ctrl+B, Ctrl+I
+and Ctrl+U. Copy with Ctrl+C, press End, paste with Ctrl+V and undo with
+Ctrl+Z. Use **Table → Insert Table** and Tab between cells. The Word
+regression checks text and formatting after three saves and a reopen.
+
+Use disposable documents and run one copy at a time. Ctrl+S updates the
+guest document, but a crash before clean exit can still lose the session.
+Alt+F4 opens Word's save prompt after edits. After copying, Word may also
+ask to discard a large clipboard because metafile export is unavailable.
+The desktop clipboard supports plain text. Printing, embedded objects
+and complex document layouts remain unverified.
+
+Run the 14 menu commands and a save/reopen test with staged English media using
+`cargo test -p yarixos-w16 --test word -- --ignored`. After `cargo xtask build`,
+`python3 xtask/tests/w16_word_guest.py` uses the local disk images and a
+disposable ARM64 guest to check typing and closing without saving. It also
+saves a named document and compares both lines after a cold boot.
+
+W16Run displays NE icons, provides a 3.11 compatibility About dialog and
+opens supported sibling HLP manuals as searchable text. Help macros,
+hyperlinks and phrase compression are unsupported.
+The last session to save wins. Run
+**python3 xtask/tests/w16_install.py** with local 6.58 media after an ARM
+debug build to test installation and offline relaunch.
+
+Launch **osFree Notepad** from the desktop menu or run
+`w16run /examples/w16/notepad.exe`. This [reduced source port](ports/osfree-notepad/README.md)
+runs as a 16-bit NE executable. Use Ctrl+N, Ctrl+O, Ctrl+S and Alt+F4.
+The native Save picker asks before replacing an existing file. The guest sees NOTE.TXT
+for the selected document. Keep UTF-8 files under 30,001 bytes including CRLF.
+The source and LGPL license are in `/examples/w16/notepad-source.zip`.
+
+For a user-supplied Windows 3.x Notepad binary, check its imports first.
+The report works without linking or executing the application. A mapped
+entry means partial dispatch support, not full behavioral compatibility.
+
+```sh
+w16run --imports /data/NOTEPAD.EXE
+w16run --probe /data/NOTEPAD.EXE
+w16run /examples/w16/edit.exe
+w16run --document /data/new.txt /examples/w16/document.exe
+```
+
+The last two commands run project test programs. They register
+a class, create a frame and a multiline EDIT child from a guest callback,
+then use the native text area and clipboard. Alt+F4 returns the edited text
+to the guest. The document sample uses up to 383 bytes, including CRLF,
+and returns the byte count on successful creation. Use a new path for each
+save. Existing files open for reading only and changes are discarded on
+close. No guest path reaches the filesystem directly. Only NOTE.TXT maps
+to the explicit document argument, with no overwrite permission.
+
+### Testing additional 3.11 applications
+
+With the shared folder mounted, try these in a freshly booted image.
+
+```sh
+w16run --probe /shared/CLOCK.EXE
+w16run --probe /shared/WINMINE.EXE
+w16run --probe /shared/NOTEPAD.EXE
+```
+
+Run `python3 xtask/tests/w16_shared.py` to check the three local executables
+in a disposable ARM64 guest. Add `--arch x86_64` for native PC media.
+The script checks the digital clock for a visible update, checks the board,
+edits a blank document and closes all three applications. The pointer test
+runs on ARM64. Application startup does not guarantee menu or feature coverage.
+
+For the English 3.11 Program Manager, run `w16run --probe /shared/PROGMAN.EXE`.
+Double-click an icon or use the arrow keys and Enter, then confirm Run.
+Alternatively, use File > Run (Ctrl+R) and type
+`NOTEPAD.EXE`. The original executable handles the menus and dialogs.
+W16Run draws a temporary Programs group from sibling EXEs, using their
+32×32 four-bit NE icons when available. Listing a file does
+not guarantee compatibility. Only confirmed local names without arguments
+can start another W16Run process. Exit closes Program Manager alone.
+Legacy GRP files, MDI group editing, minimized launch and shell hooks
+are unsupported. Test with `python3 xtask/tests/w16_progman.py` using
+local PROGMAN.EXE and NOTEPAD.EXE in Shared.
+
+To triage another folder, run
+`cargo run -p yarixos-w16 --example check -- --probe Shared/*.EXE`.
+This executes interpreted code using a simulated clock and requests a close
+on the first frame. The probe reports the first blocker on that path. Use
+`--trace` to see the guest address preceding the failure. Host probes do
+not verify desktop rendering, input or timing.
+
+For local English 3.11 accessories, run `w16run --probe /shared/CALC.EXE`
+or select a program in Program Manager. Keep the original CARDS.DLL beside
+the card games. W16Run reads the card bitmaps from that file. Run
+`cargo test -p yarixos-w16 --test accessories -- --ignored` with the local
+files in Shared to check startup, close and Calculator arithmetic.
+After building the desktop, run `python3 xtask/tests/w16_shared.py --documents`
+to check Clock, Minesweeper, Notepad and the File menus in Cardfile and
+Object Packager. Append `--arch x86_64` for native PC media.
+
+| Program | Tested behavior and limits |
+| --- | --- |
+| CALC | Keyboard addition, subtraction, multiplication and division. Scientific functions remain incomplete. |
+| SOL, MSHEARTS | Initial deal using local card resources. Enter a player name in Hearts. Network play is unavailable. |
+| CHARMAP | Character grid and selection dialog. Font selection is limited. |
+| TERMINAL | Escape dismisses the default port dialog and opens the main window. No serial device is connected. |
+| WINFILE | Up to four read-only host panes map C: to the executable directory. Double-click folders or press Enter, Backspace goes up, F5 refreshes. Lists up to 2048 entries. |
+| WINHELP | Frame and menus open. Help content remains unavailable. |
+| CARDFILE, PACKAGER | Cardfile draws its status text. Packager draws the appearance and contents panes. Editing and embedding remain unverified. |
+| SOUNDREC | Opens the control dialog with audio enabled. Without a device it first warns about missing drivers. Closing returns guest exit code 1. Recording is unavailable and playback from this dialog is unverified. |
+| RECORDER | Opens the macro recorder window and menus with RECORDER.DLL beside the EXE. Macro recording is unverified. |
+| MPLAYER | Opens transport controls when the host has audio output. Without output it reports missing MCI drivers and exits. The host transport plays WAV through the mixer. Use Open or <code>w16run --probe --document /shared/tone.wav /shared/MPLAYER.EXE</code>. |
+| PBRUSH | Opens the untitled canvas and menus with PBRUSH.DLL present. Supports the palette, brush, rectangle, ellipse, bucket and rectangular selection copy/paste. Other tools remain experimental. |
+| WINMETER | Reports that sharing is required and exits. Local DDE registration does not provide a network sharing service. |
+
+These checks exercise startup and selected actions. OLE client and server
+registration is local to one task. W16Run can deliver a server release
+callback, but does not exchange embedded objects with other programs.
+Wave input, MIDI and auxiliary devices remain unavailable. The MCI subset
+exposes one WaveAudio device for session-private PCM WAV data. It supports
+basic open, capability, play, stop, seek, status and close commands.
+Playback notifications and general MCI command strings remain unsupported.
+WRITE supports basic editing in an untitled document. Native WRI file persistence is unverified.
+Fixed-layout applications use a centered, proportional viewport with matching pointer coordinates.
+Terminal dial and hangup and Packager command-line and object actions are disabled.
+Run `cargo test -p yarixos-w16 --test menus -- --ignored` with local English 3.11 binaries to exercise menu dispatch with canceled dialogs.
+
+<details>
+<summary>W16Run development history and compatibility tests</summary>
+
+### W16Run Phase 9
+
+The [import inventory](docs/w16-imports.md) lists all 83 additional exports,
+their callers and the remaining service limits. All static system imports in
+the 23 local sample binaries now resolve. Network shares, microphone capture
+and external OLE servers remain unavailable. System Log identifies optional
+pen-input probes from Solitaire, Write and Program Manager by function name.
+
+### W16Run Phase 8
+
+The local 3.11 sample scan resolves all referenced USER, GDI and KERNEL
+imports. Of 163 previously unresolved system imports, 83 remained at the end of Phase 8 across other
+modules. Some handlers support only a subset of the original behavior.
+See [Phase 8 features and limits](docs/w16-phase-8.md) and the
+[per-application inventory](docs/w16-imports.md).
+
+### W16Run Phase 7
+
+Run `w16run --probe /shared/WINFILE.EXE`. Use Ctrl+N to open another pane,
+Shift+F4 to tile vertically, Ctrl+F6 to switch, and Ctrl+F4 to close a pane.
+Use Alt+Enter on an NE executable to see its file version.
+
+Drag a small text file from Files to the original Notepad. The guest edits a
+**temporary copy**. Use Save As to keep changes outside the session.
+See the [Phase 7 scope and checks](docs/w16-phase-7.md).
+
+### W16Run Phase 6
+
+Run `w16run --probe /shared/WRITE.EXE` with a locally supplied English 3.11
+binary. Type two lines, select the current line with Shift+Home and use Ctrl+C.
+Open Notepad and press Ctrl+V. The reverse direction also works. Desktop
+clipboard exchange uses plain text. A Paste gesture imports text into a
+task-local handle. Bitmap selections stay within the Paintbrush task.
+
+Run `w16run --probe /shared/PBRUSH.EXE` with PBRUSH.DLL beside it.
+Choose a color, draw a closed ellipse, then click inside it with the bucket.
+The font picker offers System, Courier and MS Sans Serif with approximate
+host rendering. Metafile recording and embedded object transfers remain
+unavailable.
+
+See the [Phase 6 checks](docs/w16-phase-6.md) and
+[import inventory](docs/w16-imports.md). The ordered host tests use
+local binaries and keep document text out of their trace history.
+
+### W16Run Phase 5
+
+Classic mode is the default. Use `--native` to follow the desktop theme or
+`--classic` to request the compact 3.x controls explicitly. The compositor
+still owns the outer window frame. W16Run uses the installed fonts with
+one-bit glyph coverage, compact menus, a white document and gray scrollbars.
+The file chooser still uses YarixOS paths and its own layout.
+
+For a local copy of the English 3.11 editor, run
+`w16run --probe /shared/NOTEPAD.EXE` with the shared folder mounted.
+Use Alt+F, Alt+E, Alt+S or Alt+H and the arrow keys, then Enter.
+Time/Date (F5) uses UTC. Word Wrap replaces the guest EDIT handle while
+preserving the text. Page Setup uses the guest dialog template.
+Find uses the editor search bar. Enter or F3 repeats the search and Escape
+returns to the document. This is a host search facility, with no guest
+modeless dialog handle. No printer or legacy Help viewer is available.
+Default-printer queries fail silently and interactive requests report the
+limitation. About displays guest-supplied text.
+
+The optional host test runs all 22 menu commands from a local
+`Shared/NOTEPAD.EXE`, including both Page Setup results. Run
+`cargo test -p yarixos-w16 --test original -- --ignored`.
+The QEMU test below also exercises file dialog cancellation, menu navigation,
+wrap toggling and copying reopened text to a second 16-bit program.
+For the ARM64 pointer and palette check, run
+`python3 xtask/tests/w16_original.py Shared/NOTEPAD.EXE --pointer`.
+
+### W16Run 4.5–4.7
+
+The default loader checks all imports, including supported sibling DLLs.
+Use `--probe` for an application with optional features that W16Run lacks.
+This executes real code. It resolves built-ins and stops at the first call
+to an unresolved far function. Unknown data imports still fail at load time.
+Use `--trace` to log up to 1,024 API calls with guest addresses. Faults show
+registers, flags and instruction bytes. The percentage in `--imports` counts
+mapped relocation records, including duplicates. It cannot predict behavior.
+
+The session-private C: drive supports nested directories, relative paths,
+a current directory, SYSTEM and TEMP, virtual temporary file reservation,
+DOS file deletion, legacy OpenFile and INI key reads,
+updates and deletion. Files and settings disappear on exit. Only the root
+NOTE.TXT alias reaches a single document chosen by the user. Use
+`--document PATH` for reading or exclusive creation. To allow replacement
+of that specific file, use `--replace PATH`. Existing-file writes are staged
+beside the original, synced and renamed on successful close. External edits
+detected before replacement abort the save. This is not a directory mount.
+
+For a locally supplied English 3.11 Notepad, use File > Save As, File > New
+and File > Open.
+Run `python3 xtask/tests/w16_original.py PATH_TO_NOTEPAD.EXE` after building
+ARM64 or append `--arch x86_64` for the PC image. The test seeds a disposable
+data volume. No third-party OS files are distributed. To check another local
+build, run `cargo run -p yarixos-w16 --example check -- --probe --trace FILE`.
+The host example closes the first editor and has no native document grant.
+
+### W16Run Phase 4.1–4.4
+
+Run `w16run /examples/w16/phase4.exe` to try a numeric dialog template.
+The guest computes 42, sets an edit control in WM_INITDIALOG, reads it in
+WM_COMMAND and returns the chosen number through EndDialog. Try 57 and
+check `echo $?`. The timer.exe sample keeps a frame timer running during
+editing and returns 61 on close after the first tick. In osFree Notepad,
+Alt+F opens the File popup. The editor window survives commands and cancelled
+close requests. Run `python3 xtask/tests/janus_editor.py` for the round trip
+or append `x86_64` for the native PC image.
+
+This phase adds KERNEL heap flags, selector and module queries, string
+comparison, USER window state, ticks, invalidation and modal APIs, and GDI
+device caps, background state, pixel output and MulDiv. The upstream
+OpenWatcom executable remains untested.
+
+### W16Run Phase 3 compatibility checks
+
+```sh
+w16run /examples/w16/phase3.exe
+w16run /examples/w16/draw.exe
+```
+
+The first sample returns **49** after testing segment copies, local and global
+heaps, a posted message and a call into HELPER.DLL. The second displays a
+rectangle, text and a small bitmap. Close it with Alt+F4. Ctrl+F opens search
+in the multiline editor. Execution errors include the guest CS:IP.
+
+| Area | Current scope |
+| --- | --- |
+| CPU | 16-bit ModR/M, segment overrides, arithmetic flags, conditional jumps, repeated string operations, indirect calls and near/far returns. Includes ENTER, shifts, rotates, signed and unsigned multiply/divide, near Jcc, SETcc and byte extension. Small programs start with 300,000 steps and receive 1,000,000 per input event. Large segmented programs can use up to 60 million steps per slice. A subset of x87 uses binary64 precision. General 386 support and native execution are unavailable. |
+| Memory | NE-declared local arena, up to 64 global segments of 64 KiB, lock counts and stable handles. No compaction or huge allocations. |
+| Modules | Built-ins and linked sibling MODULE.DLL files support names and ordinals. Multi-segment libraries support relocations, data, dependency initialization and local heaps. Up to 16 sibling DLLs, 512 KiB per file. LoadLibrary looks up built-ins and already linked modules. The import report checks built-ins only. |
+| Messages | One persistent frame with an EDIT child or canvas and up to 256 child slots. Child surfaces retain guest drawing, clip to ancestors and route primary clicks. Standard controls and MDI support are partial. Synchronous calls, bounded queue, filtered peeks, resize, paint invalidation and frame timers with optional guest callbacks. Canvas input covers characters and primary button events. |
+| UI | Numeric strings, popup menus and accelerators. Nested commands are flattened within each menu. One numeric modal dialog with labels, edits, checkboxes, radio buttons and push buttons positioned in approximate dialog units. Limited modeless dialog support, including a Character Map grid. Native editing includes selection, undo, clipboard and search. |
+| Drawing | Shared graphics state with separate child drawing lists, solid pens/brushes, rectangles, lines, text with approximate metrics and bottom-up 1/4/8-bit indexed and 24-bit RGB DIB scans, plus limited memory DC bitmap copies. Presentation happens when the guest waits for input. |
+| Audio | One PCM output via the desktop mixer. waveOut accepts 8/16-bit mono or stereo at 4–48 kHz. sndPlaySound reads memory or session files. Buffers are limited to 64 KiB. Window callbacks return buffers after copying. Position tracks submitted samples, not device time. |
+| Files | Up to 32 user directories, 16 private files and one open file at a time. Regular files are limited to 65,535 bytes. Temporary files under C:\TEMP can grow to 2 MiB within a 3 MiB write budget. One explicit document grant. |
+
+Run `python3 xtask/tests/w16_guest.py` after `cargo xtask build` or add
+`x86_64` after building native PC media. These checks use original NE
+fixtures. The separate original-editor test uses a user-supplied executable.
+Run `python3 xtask/tests/w16_runtime.py` (optional `x86_64`) to verify DLL
+initialization and detect a 500 Hz guest tone in QEMU audio capture.
+The executable limit is 4 MiB. Mapped executable and DLL segments share
+a separate 4 MiB budget.
+
+The dispatch table uses a subset of [Mullion](https://github.com/MullionOS/mullion)
+API specifications ([MIT notice](libs/w16/MULLION-LICENSE)). The runtime
+uses YarixOS services and contains no original Windows system binaries.
+Regenerate the samples with `python3 xtask/tests/w16_fixture.py` and run
+`cargo test -p yarixos-w16` for host checks.
+
+</details>
+
+## Help and terminal history
 
 Open **Help** in the desktop launcher or read the same offline manuals in Terminal.
 Use `man --list` for the command index. Quote punctuation such as `man '['`.
@@ -437,418 +934,6 @@ Each native open captures a read-only view of `/proc/meminfo`,
   latest eligible fault as a private ELF64 register-only core. It contains
   no process memory pages. A later fault or reboot replaces the record.
 
-## x86-64 live desktop
-
-Run `./build-x86.sh` to build the full native desktop at `target/x86-native/YarixOS-x86_64.iso` or
-`./run-x86.sh` to build and boot it in QEMU. Use `--img` for a raw disk
-or `./build-x86.sh --both` for both formats. The separate **Build x86-64
-live media** GitHub Actions workflow runs manually.
-See [native hardware and recovery](boot/x86-live/README.md#native-recovery-and-hardware-reports) for safe boot (S), diagnostics (D), crash logs, Ethernet and laptop controls.
-
-The native QEMU launcher keeps a 512 MiB personal disk across boots and image rebuilds. Use `--data PATH` for a separate workspace or `--live-only` for a diskless boot.
-Install Clang for the BIOS loader. Use `./run-x86.sh --bios` for SeaBIOS.
-The BIOS and UEFI images share the ARM desktop application catalog. Use
-`--standalone` for the older firmware desktop with the F3 hardware inspector.
-Native x86-64 supports xHCI input and storage, a single external USB hub,
-UAC1 speaker output, Intel HD Audio playback and short privileged input
-captures. Battery readings update on a limited subset of ACPI firmware.
-See the [live boot guide](boot/x86-live/README.md).
-
-## Run a prebuilt image
-
-Download `run-img.sh` and the matching `.img.gz` from the release assets into the same writable folder. The image already contains YarixOS and its apps.
-
-| Host | Install QEMU and ARM64 UEFI firmware |
-| --- | --- |
-| macOS | Run `brew install qemu` in Terminal. |
-| Debian, Ubuntu, or MX Linux | Run `sudo apt update && sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-system-gui`. |
-| Windows 11 | Run `wsl --install -d Ubuntu` in an administrator PowerShell and restart if prompted. In the Ubuntu terminal, use the Debian/Ubuntu command above. Run the launcher inside WSL 2 with WSLg for the graphical window. |
-
-For other Linux distributions, install the packages providing `qemu-system-aarch64`, a graphical display backend, and ARM64 EDK2 firmware. [QEMU downloads and installation options](https://www.qemu.org/download/).
-
-Open a terminal in the download folder. On Windows, a file in your Windows Downloads folder is accessible from Ubuntu under `/mnt/c/Users/<username>/Downloads`. Run the command with your downloaded filename:
-
-```sh
-sh run-img.sh YarixOS-v0.2.0-arm64-uefi.img.gz
-```
-
-On first launch the script expands the archive beside the download. Subsequent launches reuse the writable `.img` and keep your guest files and settings. You can also pass the `.img` directly. The guest sees the launcher's `Shared/` folder at `/shared`. To share another folder, append `--share "/path/to/folder"`. For a serial console, append `--headless`.
-
-## Build and run
-
-In the **Draft YarixOS release** workflow, the default **latest** choice uses the highest version in the workspace, Git tags, or GitHub releases. If a tag or release already occupies that version, it selects the next free patch. Rerunning a job that already created its draft reuses that draft. You can also select **patch**, **minor**, or **major** explicitly.
-
-Install Rust via rustup, Clang (for the C utilities), and QEMU (on macOS, `brew install qemu`). From the checkout,
-run `./run.sh` to build the system image and open the desktop.
-Rustup fetches the pinned toolchain and cross-compilation targets on first use.
-
-```sh
-./run.sh                   # boot to the desktop in a QEMU window
-./run.sh --theme dark      # ... with the dark theme
-./run.sh --share ~/APKs     # use this host folder as /shared
-./run.sh --headless        # serial console only: a shell in your terminal
-./run.sh --webui           # print the URL for the headless graphical desktop
-./run.sh --ssh --ssh-key KEY.pub    # an ed25519 public key; then: ssh -p 2222 yarix@127.0.0.1
-cargo xtask screenshot out.png    # boot headless and save the screen
-```
-
-The native desktop launchers `./run.sh`, `./run-img.sh` and `./run-x86.sh` use an absolute tablet so the pointer can leave the QEMU window. For games that need continuous turning, launch with `YARIX_GAME_MOUSE=1 ./run.sh` (or the equivalent image or x86 launcher).
-
-For an interactive browser desktop, run `./run.sh --webui` and open the full URL printed after **YarixOS desktop**. QEMU runs headless in the foreground. The browser displays the guest and sends keyboard and pointer input. Closing the tab leaves the guest running, so you can reopen the same URL. Ctrl-C in the launch terminal stops the session. This mode uses Python 3 on the host and works without guest networking or a browser plugin.
-
-The default listener uses a free loopback port. Use `./run.sh --webui 6080` for a fixed port, or add `--ssh` to use SSH alongside the desktop. For a future container, run `./run.sh --webui 6080 --webui-bind 0.0.0.0` inside it and publish `-p 127.0.0.1:6080:6080`. The URL fragment grants desktop control for that run.
-
-Each desktop or headless run shares the checkout’s `Shared/` directory with the guest at
-`/shared`. The launcher creates the empty directory on first use, and Git ignores its contents.
-Open **Files → Locations → Shared** to browse it. Both sides read and write the same files,
-including renames and deletions. Pass `--share DIR` to share an existing directory instead.
-Relative paths are resolved from the directory where you invoke `run.sh`.
-
-Options worth knowing: `--release`, `--smp N`, `--mem MB`, `--res 1920x1200`, `--scale 150`,
-`--kbd fr`, `--uefi`, `--bus pci`. `cargo xtask` without arguments lists everything.
-
-Run `./build-img.sh` to build and verify the ARM64 UEFI disk image at
-`target/vibeos/release/vibeos.img`. Building the image does not require QEMU.
-Use `./build-img.sh --data-mib 512` for a 512 MiB data partition.
-
-The speaker slider on the bottom panel controls playback volume. Right-click it and
-choose **Test Sound** to play three notes. Windowed QEMU uses CoreAudio on macOS and
-PulseAudio on Linux. Set `YARIX_AUDIO_DRIVER` to another backend listed by
-`qemu-system-aarch64 -audio driver=help`, or to `off` to boot without a sound card.
-
-DOSBox Pure creates `/data/DosSoftware` on startup and mounts it as drive
-`S:` when that letter is free. Copy DOS programs there, then type `S:` and
-`DIR` at the DOS prompt. DOS programs can modify files in this folder.
-
-DOSBox Pure sends its mixer output through the same guest audio device and volume
-control. Run `dosbox /examples/dos/TONE.COM` for a 440 Hz PC speaker tone and
-press a key to stop it. Native Rust apps can submit 48 kHz signed 16-bit stereo
-frames through `yarixos_rt::audio::Playback`. C and C++ apps can include
-`<yarix/audio.h>` and use `yarix_audio_open`, `yarix_audio_write` and
-`yarix_audio_close`. Writes report how many frames fit in the playback queue.
-
-In a DOS game's setup, choose **Sound Blaster 16** for effects (address 220h,
-IRQ 7, DMA 1, high DMA 5) and **General MIDI / MPU-401** for music (port 330h).
-DOSBox Pure synthesizes MIDI inside the guest using its AdLib/OPL instruments.
-Both sources follow the YarixOS speaker volume. For the shareware DOOM guest
-test, supply DOS `DOOM.EXE` and `DOOM1.WAD` in one directory and run
-`python3 xtask/tests/dosbox_game_audio.py arm64 GAME_DIR OUTPUT_DIR`
-or substitute `x86_64`. It records the game's first demo with music, effects,
-both enabled, and both disabled.
-
-## W16Run
-
-W16Run is an experimental userspace layer for Windows 3.x binary compatibility.
-Try the original 16-bit NE samples from a desktop terminal.
-
-```sh
-w16run --inspect /examples/w16/hello.exe
-w16run /examples/w16/hello.exe
-```
-
-The first command loads and links the file without executing it. The second
-calls USER.MessageBox and waits for OK. The chain.exe sample calls
-KERNEL.lstrlen twice through chained relocations and returns 46.
-
-Open **tc16v658/INSTALL.EXE** in W16Run File Manager and confirm
-installation. The adapter reads the companion INSTALL.INF and numbered
-ZIP payloads, validates the NE entry point, then publishes a fresh directory.
-It skips setup code and optional language packs. Existing installations
-are reused. Only use trusted packages. This format covers a subset of installers.
-
-    w16run --install /shared/tc16v658/INSTALL.EXE
-    w16run /data/w16run/apps/TOTALCMD/TCMD16.EXE
-
-Open **Environment Debug** (envdebug) for installed launchers, guest path
-lookup and W16Run and LinuxRun environment defaults. Try %TEMP% or $HOME.
-The installed program receives a read-only snapshot of package files and
-private DOS storage. On clean exit, INI files and string registry values
-are saved in the package's .settings file. Installed apps also save their private C: drive changes
-in .drive on clean exit (4 MiB per file, 8 MiB of file data in total).
-Copies, moves and deletions affect that app's view only. TEMP is discarded.
-Standalone programs run with temporary storage. Close the app before restarting.
-The original Total Commander 6.58 executable supplies its own controls.
-Guest owner-draw callbacks populate both file lists and the upper toolbar.
-Icons for external programs require those executables in the private drive.
-Double-click opens a folder, Backspace goes up and Tab switches panes.
-F5 copies, F6 moves and F8 asks before deleting. Existing .workspace
-archives are left untouched.
-
-To probe Word 6.0 from local 1.44 MB disk images, run
-`python3 xtask/tests/w16_word.py --output Shared/WORD6` once, then
-`w16run --probe /shared/WORD6/WINWORD.EXE` in the guest. This stages
-the executable, seven DLLs and the original WINWORD6.RE_ registration
-data as W16RUN.REG. For standalone launches, this optional sibling file
-seeds the guest's class registry from legacy REGEDIT default string entries.
-No keys are written to the host. Running the script without --output
-uses a temporary directory and runs the Word startup regression.
-Word opens Document1. Click OK or press Enter to dismiss the startup tip,
-then click the document and type. The original toolbar bitmaps, ruler,
-status bar and multiline text render in the ARM64 guest. Font rendering
-uses substitute faces. Formatting and file operations need further testing.
-Use disposable documents only. Alt+F4 opens Word's save prompt after edits.
-Run the startup and shutdown regression with staged English media using
-`cargo test -p yarixos-w16 --test word -- --ignored`. After `cargo xtask build`,
-`python3 xtask/tests/w16_word_guest.py` uses the local disk images and a
-disposable ARM64 guest to verify two visible lines of text and close without saving.
-
-W16Run displays NE icons, provides a 3.11 compatibility About dialog and
-opens supported sibling HLP manuals as searchable text. Help macros,
-hyperlinks and phrase compression are unsupported.
-The last session to save wins. Run
-**python3 xtask/tests/w16_install.py** with local 6.58 media after an ARM
-debug build to test installation and offline relaunch.
-
-Launch **osFree Notepad** from the desktop menu or run
-`w16run /examples/w16/notepad.exe`. This [reduced source port](ports/osfree-notepad/README.md)
-runs as a 16-bit NE executable. Use Ctrl+N, Ctrl+O, Ctrl+S and Alt+F4.
-The native Save picker asks before replacing an existing file. The guest sees NOTE.TXT
-for the selected document. Keep UTF-8 files under 30,001 bytes including CRLF.
-The source and LGPL license are in `/examples/w16/notepad-source.zip`.
-
-For a user-supplied Windows 3.x Notepad binary, check its imports first.
-The report works without linking or executing the application. A mapped
-entry means partial dispatch support, not full behavioral compatibility.
-
-```sh
-w16run --imports /data/NOTEPAD.EXE
-w16run --probe /data/NOTEPAD.EXE
-w16run /examples/w16/edit.exe
-w16run --document /data/new.txt /examples/w16/document.exe
-```
-
-The last two commands run project test programs. They register
-a class, create a frame and a multiline EDIT child from a guest callback,
-then use the native text area and clipboard. Alt+F4 returns the edited text
-to the guest. The document sample uses up to 383 bytes, including CRLF,
-and returns the byte count on successful creation. Use a new path for each
-save. Existing files open for reading only and changes are discarded on
-close. No guest path reaches the filesystem directly. Only NOTE.TXT maps
-to the explicit document argument, with no overwrite permission.
-
-### Testing additional 3.11 applications
-
-With the shared folder mounted, try these in a freshly booted image.
-
-```sh
-w16run --probe /shared/CLOCK.EXE
-w16run --probe /shared/WINMINE.EXE
-w16run --probe /shared/NOTEPAD.EXE
-```
-
-Run `python3 xtask/tests/w16_shared.py` to check the three local executables
-in a disposable ARM64 guest. Add `--arch x86_64` for native PC media.
-The script checks the digital clock for a visible update, checks the board,
-edits a blank document and closes all three applications. The pointer test
-runs on ARM64. Application startup does not guarantee menu or feature coverage.
-
-For the English 3.11 Program Manager, run `w16run --probe /shared/PROGMAN.EXE`.
-Double-click an icon or use the arrow keys and Enter, then confirm Run.
-Alternatively, use File > Run (Ctrl+R) and type
-`NOTEPAD.EXE`. The original executable handles the menus and dialogs.
-W16Run draws a temporary Programs group from sibling EXEs, using their
-32×32 four-bit NE icons when available. Listing a file does
-not guarantee compatibility. Only confirmed local names without arguments
-can start another W16Run process. Exit closes Program Manager alone.
-Legacy GRP files, MDI group editing, minimized launch and shell hooks
-are unsupported. Test with `python3 xtask/tests/w16_progman.py` using
-local PROGMAN.EXE and NOTEPAD.EXE in Shared.
-
-To triage another folder, run
-`cargo run -p yarixos-w16 --example check -- --probe Shared/*.EXE`.
-This executes interpreted code using a simulated clock and requests a close
-on the first frame. The probe reports the first blocker on that path. Use
-`--trace` to see the guest address preceding the failure. Host probes do
-not verify desktop rendering, input or timing.
-
-For local English 3.11 accessories, run `w16run --probe /shared/CALC.EXE`
-or select a program in Program Manager. Keep the original CARDS.DLL beside
-the card games. W16Run reads the card bitmaps from that file. Run
-`cargo test -p yarixos-w16 --test accessories -- --ignored` with the local
-files in Shared to check startup, close and Calculator arithmetic.
-After building the desktop, run `python3 xtask/tests/w16_shared.py --documents`
-to check Clock, Minesweeper, Notepad and the File menus in Cardfile and
-Object Packager. Append `--arch x86_64` for native PC media.
-
-| Program | Tested behavior and limits |
-| --- | --- |
-| CALC | Keyboard addition, subtraction, multiplication and division. Scientific functions remain incomplete. |
-| SOL, MSHEARTS | Initial deal using local card resources. Enter a player name in Hearts. Network play is unavailable. |
-| CHARMAP | Character grid and selection dialog. Font selection is limited. |
-| TERMINAL | Escape dismisses the default port dialog and opens the main window. No serial device is connected. |
-| WINFILE | Up to four read-only host panes map C: to the executable directory. Double-click folders or press Enter, Backspace goes up, F5 refreshes. Lists up to 2048 entries. |
-| WINHELP | Frame and menus open. Help content remains unavailable. |
-| CARDFILE, PACKAGER | Cardfile draws its status text. Packager draws the appearance and contents panes. Editing and embedding remain unverified. |
-| SOUNDREC | Opens the control dialog with audio enabled. Without a device it first warns about missing drivers. Closing returns guest exit code 1. Recording is unavailable and playback from this dialog is unverified. |
-| RECORDER | Opens the macro recorder window and menus with RECORDER.DLL beside the EXE. Macro recording is unverified. |
-| MPLAYER | Opens transport controls when the host has audio output. Without output it reports missing MCI drivers and exits. The host transport plays WAV through the mixer. Use Open or <code>w16run --probe --document /shared/tone.wav /shared/MPLAYER.EXE</code>. |
-| PBRUSH | Opens the untitled canvas and menus with PBRUSH.DLL present. Supports the palette, brush, rectangle, ellipse, bucket and rectangular selection copy/paste. Other tools remain experimental. |
-| WINMETER | Reports that sharing is required and exits. Local DDE registration does not provide a network sharing service. |
-
-These checks exercise startup and selected actions. OLE client and server
-registration is local to one task. W16Run can deliver a server release
-callback, but does not exchange embedded objects with other programs.
-Wave input, MIDI and auxiliary devices remain unavailable. The MCI subset
-exposes one WaveAudio device for session-private PCM WAV data. It supports
-basic open, capability, play, stop, seek, status and close commands.
-Playback notifications and general MCI command strings remain unsupported.
-WRITE supports basic editing in an untitled document. Native WRI file persistence is unverified.
-Fixed-layout applications use a centered, proportional viewport with matching pointer coordinates.
-Terminal dial and hangup and Packager command-line and object actions are disabled.
-Run `cargo test -p yarixos-w16 --test menus -- --ignored` with local English 3.11 binaries to exercise menu dispatch with canceled dialogs.
-
-### W16Run Phase 9
-
-The [import inventory](docs/w16-imports.md) lists all 83 additional exports,
-their callers and the remaining service limits. All static system imports in
-the 23 local sample binaries now resolve. Network shares, microphone capture
-and external OLE servers remain unavailable. System Log identifies optional
-pen-input probes from Solitaire, Write and Program Manager by function name.
-
-### W16Run Phase 8
-
-The local 3.11 sample scan resolves all referenced USER, GDI and KERNEL
-imports. Of 163 previously unresolved system imports, 83 remained at the end of Phase 8 across other
-modules. Some handlers support only a subset of the original behavior.
-See [Phase 8 features and limits](docs/w16-phase-8.md) and the
-[per-application inventory](docs/w16-imports.md).
-
-### W16Run Phase 7
-
-Run `w16run --probe /shared/WINFILE.EXE`. Use Ctrl+N to open another pane,
-Shift+F4 to tile vertically, Ctrl+F6 to switch, and Ctrl+F4 to close a pane.
-Use Alt+Enter on an NE executable to see its file version.
-
-Drag a small text file from Files to the original Notepad. The guest edits a
-**temporary copy**. Use Save As to keep changes outside the session.
-See the [Phase 7 scope and checks](docs/w16-phase-7.md).
-
-### W16Run Phase 6
-
-Run `w16run --probe /shared/WRITE.EXE` with a locally supplied English 3.11
-binary. Type two lines, select the current line with Shift+Home and use Ctrl+C.
-Open Notepad and press Ctrl+V. The reverse direction also works. Desktop
-clipboard exchange uses plain text. A Paste gesture imports text into a
-task-local handle. Bitmap selections stay within the Paintbrush task.
-
-Run `w16run --probe /shared/PBRUSH.EXE` with PBRUSH.DLL beside it.
-Choose a color, draw a closed ellipse, then click inside it with the bucket.
-The font picker offers System, Courier and MS Sans Serif with approximate
-host rendering. Metafile recording and embedded object transfers remain
-unavailable.
-
-See the [Phase 6 checks](docs/w16-phase-6.md) and
-[import inventory](docs/w16-imports.md). The ordered host tests use
-local binaries and keep document text out of their trace history.
-
-### W16Run Phase 5
-
-Classic mode is the default. Use `--native` to follow the desktop theme or
-`--classic` to request the compact 3.x controls explicitly. The compositor
-still owns the outer window frame. W16Run uses the installed fonts with
-one-bit glyph coverage, compact menus, a white document and gray scrollbars.
-The file chooser still uses YarixOS paths and its own layout.
-
-For a local copy of the English 3.11 editor, run
-`w16run --probe /shared/NOTEPAD.EXE` with the shared folder mounted.
-Use Alt+F, Alt+E, Alt+S or Alt+H and the arrow keys, then Enter.
-Time/Date (F5) uses UTC. Word Wrap replaces the guest EDIT handle while
-preserving the text. Page Setup uses the guest dialog template.
-Find uses the editor search bar. Enter or F3 repeats the search and Escape
-returns to the document. This is a host search facility, with no guest
-modeless dialog handle. No printer or legacy Help viewer is available.
-Default-printer queries fail silently and interactive requests report the
-limitation. About displays guest-supplied text.
-
-The optional host test runs all 22 menu commands from a local
-`Shared/NOTEPAD.EXE`, including both Page Setup results. Run
-`cargo test -p yarixos-w16 --test original -- --ignored`.
-The QEMU test below also exercises file dialog cancellation, menu navigation,
-wrap toggling and copying reopened text to a second 16-bit program.
-For the ARM64 pointer and palette check, run
-`python3 xtask/tests/w16_original.py Shared/NOTEPAD.EXE --pointer`.
-
-### W16Run 4.5–4.7
-
-The default loader checks all imports, including supported sibling DLLs.
-Use `--probe` for an application with optional features that W16Run lacks.
-This executes real code. It resolves built-ins and stops at the first call
-to an unresolved far function. Unknown data imports still fail at load time.
-Use `--trace` to log up to 1,024 API calls with guest addresses. Faults show
-registers, flags and instruction bytes. The percentage in `--imports` counts
-mapped relocation records, including duplicates. It cannot predict behavior.
-
-The session-private C: drive supports nested directories, relative paths,
-a current directory, SYSTEM and TEMP, virtual temporary file reservation,
-DOS file deletion, legacy OpenFile and INI key reads,
-updates and deletion. Files and settings disappear on exit. Only the root
-NOTE.TXT alias reaches a single document chosen by the user. Use
-`--document PATH` for reading or exclusive creation. To allow replacement
-of that specific file, use `--replace PATH`. Existing-file writes are staged
-beside the original, synced and renamed on successful close. External edits
-detected before replacement abort the save. This is not a directory mount.
-
-For a locally supplied English 3.11 Notepad, use File > Save As, File > New
-and File > Open.
-Run `python3 xtask/tests/w16_original.py PATH_TO_NOTEPAD.EXE` after building
-ARM64 or append `--arch x86_64` for the PC image. The test seeds a disposable
-data volume. No third-party OS files are distributed. To check another local
-build, run `cargo run -p yarixos-w16 --example check -- --probe --trace FILE`.
-The host example closes the first editor and has no native document grant.
-
-### W16Run Phase 4.1–4.4
-
-Run `w16run /examples/w16/phase4.exe` to try a numeric dialog template.
-The guest computes 42, sets an edit control in WM_INITDIALOG, reads it in
-WM_COMMAND and returns the chosen number through EndDialog. Try 57 and
-check `echo $?`. The timer.exe sample keeps a frame timer running during
-editing and returns 61 on close after the first tick. In osFree Notepad,
-Alt+F opens the File popup. The editor window survives commands and cancelled
-close requests. Run `python3 xtask/tests/janus_editor.py` for the round trip
-or append `x86_64` for the native PC image.
-
-This phase adds KERNEL heap flags, selector and module queries, string
-comparison, USER window state, ticks, invalidation and modal APIs, and GDI
-device caps, background state, pixel output and MulDiv. The upstream
-OpenWatcom executable remains untested.
-
-### W16Run Phase 3 compatibility checks
-
-```sh
-w16run /examples/w16/phase3.exe
-w16run /examples/w16/draw.exe
-```
-
-The first sample returns **49** after testing segment copies, local and global
-heaps, a posted message and a call into HELPER.DLL. The second displays a
-rectangle, text and a small bitmap. Close it with Alt+F4. Ctrl+F opens search
-in the multiline editor. Execution errors include the guest CS:IP.
-
-| Area | Current scope |
-| --- | --- |
-| CPU | 16-bit ModR/M, segment overrides, arithmetic flags, conditional jumps, repeated string operations, indirect calls and near/far returns. Includes ENTER, shifts, rotates, signed and unsigned multiply/divide, near Jcc, SETcc and byte extension. Small programs start with 300,000 steps and receive 1,000,000 per input event. Large segmented programs can use up to 60 million steps per slice. A subset of x87 uses binary64 precision. General 386 support and native execution are unavailable. |
-| Memory | NE-declared local arena, up to 64 global segments of 64 KiB, lock counts and stable handles. No compaction or huge allocations. |
-| Modules | Built-ins and linked sibling MODULE.DLL files support names and ordinals. Multi-segment libraries support relocations, data, dependency initialization and local heaps. Up to 16 sibling DLLs, 512 KiB per file. LoadLibrary looks up built-ins and already linked modules. The import report checks built-ins only. |
-| Messages | One persistent frame with an EDIT child or canvas and up to 256 child slots. Child surfaces retain guest drawing, clip to ancestors and route primary clicks. Standard controls and MDI support are partial. Synchronous calls, bounded queue, filtered peeks, resize, paint invalidation and frame timers with optional guest callbacks. Canvas input covers characters and primary button events. |
-| UI | Numeric strings, popup menus and accelerators. Nested commands are flattened within each menu. One numeric modal dialog with labels, edits, checkboxes, radio buttons and push buttons positioned in approximate dialog units. Limited modeless dialog support, including a Character Map grid. Native editing includes selection, undo, clipboard and search. |
-| Drawing | Shared graphics state with separate child drawing lists, solid pens/brushes, rectangles, lines, text with approximate metrics and bottom-up 1/4/8-bit indexed and 24-bit RGB DIB scans, plus limited memory DC bitmap copies. Presentation happens when the guest waits for input. |
-| Audio | One PCM output via the desktop mixer. waveOut accepts 8/16-bit mono or stereo at 4–48 kHz. sndPlaySound reads memory or session files. Buffers are limited to 64 KiB. Window callbacks return buffers after copying. Position tracks submitted samples, not device time. |
-| Files | Up to 32 user directories, 16 private files and one open file at a time. Regular files are limited to 65,535 bytes. Temporary files under C:\TEMP can grow to 2 MiB within a 3 MiB write budget. One explicit document grant. |
-
-Run `python3 xtask/tests/w16_guest.py` after `cargo xtask build` or add
-`x86_64` after building native PC media. These checks use original NE
-fixtures. The separate original-editor test uses a user-supplied executable.
-Run `python3 xtask/tests/w16_runtime.py` (optional `x86_64`) to verify DLL
-initialization and detect a 500 Hz guest tone in QEMU audio capture.
-The executable limit is 4 MiB. Mapped executable and DLL segments share
-a separate 4 MiB budget.
-
-The dispatch table uses a subset of [Mullion](https://github.com/MullionOS/mullion)
-API specifications ([MIT notice](libs/w16/MULLION-LICENSE)). The runtime
-uses YarixOS services and contains no original Windows system binaries.
-Regenerate the samples with `python3 xtask/tests/w16_fixture.py` and run
-`cargo test -p yarixos-w16` for host checks.
-
 ## Play Vibe Strike
 
 Open **Games → Vibe Strike** or run `vibestrike` in Terminal. Choose a map
@@ -1020,6 +1105,8 @@ The test suite includes host unit tests, guest tests and desktop tests that inje
 build tool starts on the host's loopback address, and nothing reaches the Internet.
 
 ## Working on YarixOS
+
+In the **Draft YarixOS release** workflow, the default **latest** choice uses the highest version in the workspace, Git tags, or GitHub releases. If a tag or release already occupies that version, it selects the next free patch. Rerunning a job that already created its draft reuses that draft. You can also select **patch**, **minor**, or **major** explicitly.
 
 Start in `user/files/` for the file manager, `libs/ui/` for shared widgets or `libs/wm/` for desktop behaviour. The [contributor guide](AGENTS.md) maps the rest of the workspace and documents
 the ABI, build commands and tests.

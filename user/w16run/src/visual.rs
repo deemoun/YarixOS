@@ -138,6 +138,42 @@ pub fn guest_style(fonts: Fonts, height: f32, fixed: bool, color: u32) -> TextSt
         Color::hex(color),
     )
 }
+pub fn paint_text(
+    canvas: &mut yarixos_gfx::Canvas<'_>,
+    cache: &mut yarixos_gfx::GlyphCache,
+    font: &TextStyle<'_>,
+    pos: Point,
+    s: &str,
+    effects: yarixos_w16::FontEffects,
+) {
+    if effects == Default::default() {
+        draw_text(canvas, cache, font, pos, s);
+        return;
+    }
+    let mut x = pos.x as f32;
+    for ch in s.chars() {
+        let Some(g) = font
+            .font
+            .glyph_index(ch)
+            .or_else(|| font.font.glyph_index('?'))
+        else {
+            continue;
+        };
+        yarixos_gfx::draw_glyph(canvas, cache, font, g, x, pos.y, effects.italic);
+        if effects.bold {
+            yarixos_gfx::draw_glyph(canvas, cache, font, g, x + 1., pos.y, effects.italic);
+        }
+        x += font.font.advance(g) as f32 * font.font.scale(font.size);
+    }
+    for (on, y) in [
+        (effects.underline, pos.y + 1),
+        (effects.strike, pos.y - (font.size * 0.3) as i32),
+    ] {
+        if on {
+            canvas.fill_rect(Rect::new(pos.x, y, (x + 0.5) as i32 - pos.x, 1), font.color);
+        }
+    }
+}
 fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
     let px = |v: i16| scale.px(v as i32);
     let bounds = d.canvas.bounds();
@@ -205,13 +241,14 @@ fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
                     }
                 }
             }
-            Draw::Text(x, y, ref s, size, color) | Draw::FixedText(x, y, ref s, size, color) => {
-                let font = guest_style(
-                    d.theme.fonts,
-                    scale.px(size as i32) as f32,
-                    matches!(op, Draw::FixedText(..)),
-                    color,
-                );
+            Draw::Text(x, y, ref s, size, color)
+            | Draw::FixedText(x, y, ref s, size, color)
+            | Draw::StyledText(x, y, ref s, size, color, ..) => {
+                let (fixed, effects) = match op {
+                    Draw::StyledText(_, _, _, _, _, fixed, effects) => (*fixed, *effects),
+                    _ => (matches!(op, Draw::FixedText(..)), Default::default()),
+                };
+                let font = guest_style(d.theme.fonts, scale.px(size as i32) as f32, fixed, color);
                 // Owner-drawn lists position fields individually. Fit the
                 // measured run into its column, retaining a small gutter.
                 let mut font = font;
@@ -221,7 +258,9 @@ fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
                     .take(8)
                     .take_while(|v| !matches!(v, Draw::Clip(None)))
                     .find_map(|v| match v {
-                        Draw::Text(nx, ny, ..) | Draw::FixedText(nx, ny, ..) => Some((*nx, *ny)),
+                        Draw::Text(nx, ny, ..)
+                        | Draw::FixedText(nx, ny, ..)
+                        | Draw::StyledText(nx, ny, ..) => Some((*nx, *ny)),
                         _ => None,
                     })
                     .filter(|&(nx, ny)| ny == y && nx > x && nx as i32 - x as i32 >= 16)
@@ -233,19 +272,20 @@ fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
                             d.theme.fonts,
                             scale.px(size as i32) as f32
                                 * (available as f32 / width as f32).max(0.80),
-                            matches!(op, Draw::FixedText(..)),
+                            fixed,
                             color,
                         );
                         d.canvas
                             .intersect_clip(Rect::new(px(x), 0, available, bounds.h));
                     }
                 }
-                draw_text(
+                paint_text(
                     &mut d.canvas,
                     d.glyphs,
                     &font,
                     Point::new(px(x), px(y) + scale.px(size as i32) * 4 / 5),
                     s,
+                    effects,
                 );
                 d.canvas.set_clip(previous);
             }

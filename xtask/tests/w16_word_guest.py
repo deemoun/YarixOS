@@ -1,10 +1,71 @@
 """Verify the original English Word 6 UI on the default ARM64 debug desktop."""
 from pathlib import Path
+import shutil
 import tempfile
 import time
 
 from linux_qt import guest_session, root, screenshot, wait_for
 from w16_word import prepare
+
+
+def document_round_trip(folder, disk):
+    """Save through the real menus and compare both lines after a cold boot."""
+    def seed(target):
+        shutil.copyfile(disk, target)
+
+    for reopen in (False, True):
+        with guest_session("aarch64", profile="debug", shared=folder, mouse=True,
+                           seed=seed if reopen else None) as (guest, monitor, work):
+            guest.stdin.write(b"w16run --probe /shared/WINWORD.EXE &\r")
+            guest.stdin.flush()
+            wait_for(guest, b"w16run: window shown")
+            time.sleep(1)
+            x, y = 640, 400
+
+            def click(tx, ty):
+                nonlocal x, y
+                while (x, y) != (tx, ty):
+                    dx = max(-60, min(60, tx - x))
+                    dy = max(-60, min(60, ty - y))
+                    monitor.sendall(f"mouse_move {dx} {dy}\n".encode())
+                    x, y = x + dx, y + dy
+                    time.sleep(.06)
+                monitor.sendall(b"mouse_button 1\n")
+                time.sleep(.1)
+                monitor.sendall(b"mouse_button 0\n")
+                time.sleep(.3)
+
+            def keys(*names):
+                for name in names:
+                    monitor.sendall(f"sendkey {name} 60\n".encode())
+                    time.sleep(.35)
+
+            def lines():
+                rgb = screenshot(monitor, work / "document.ppm")
+                # Ignore the selection background and the caret below the text.
+                return [tuple(rgb[(row * 1280 + col) * 3] < 130
+                              for row in range(top, top + 11) for col in range(344, 390))
+                        for top in (214, 227)]
+
+            keys("ret")
+            if not reopen:
+                click(440, 240)
+                keys(*"hello", "ret", *"word")
+                expected = lines()
+                assert all(sum(line) > 25 for line in expected)
+            keys("alt-f")
+            click(348, 157 if reopen else 200)  # File > Open or Save
+            keys(*"yarix", "ret")
+            time.sleep(1)
+            if reopen:
+                assert lines() == expected, "document text changed after reboot"
+            keys("alt-f4")
+            wait_for(guest, b"probe finished, code 0")
+            if not reopen:
+                monitor.sendall(b"stop\n")
+                time.sleep(.3)
+                shutil.copyfile(work / "data.img", disk)
+    print("Word 6 saved and reopened two lines across a cold boot")
 
 
 def run():
@@ -61,6 +122,8 @@ def run():
             monitor.sendall(b"mouse_button 0\n")
             wait_for(guest, b"probe finished, code 0")
             print("Word 6 guest startup, multiline rendering and exit passed")
+        with tempfile.TemporaryDirectory() as storage:
+            document_round_trip(Path(folder), Path(storage) / "word.img")
 
 
 if __name__ == "__main__":

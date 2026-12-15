@@ -1310,6 +1310,7 @@ version = "0.2.0"
 dependencies = [
  "yarix-sdk",
  "yarixos-app",
+ "yarixos-crypto",
  "yarixos-gfx",
  "yarixos-rt",
  "yarixos-ui",

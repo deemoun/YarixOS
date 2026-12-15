@@ -7,6 +7,7 @@ use alloc::{
 };
 #[derive(Default)]
 pub(super) struct Drive {
+    pub(super) registered: bool,
     pub(super) media_descriptor: Option<u16>,
     pub(super) last_error: u16,
     pub(super) dta: Option<(u16, u16)>,
@@ -301,7 +302,7 @@ impl Drive {
             bytes.len() as i64
         } else if name.starts_with("TEMP\\") {
             2 * 1024 * 1024
-        } else if self.install_dir.is_some() {
+        } else if self.registered || self.install_dir.is_some() {
             4194304
         } else {
             65535
@@ -323,7 +324,7 @@ impl Drive {
         let end = *pos + src.len();
         let limit = if name.starts_with("TEMP\\") {
             2 * 1024 * 1024
-        } else if self.install_dir.is_some() {
+        } else if self.registered || self.install_dir.is_some() {
             4194304
         } else {
             65535

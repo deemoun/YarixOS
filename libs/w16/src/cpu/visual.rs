@@ -1,6 +1,13 @@
 use super::*;
 mod extra;
 mod raster;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontEffects {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
     Scroll(i16, i16, i16, i16, i16, i16),
@@ -10,6 +17,7 @@ pub enum Draw {
     Line(i16, i16, i16, i16, u32),
     Rect(i16, i16, i16, i16, u32, u32),
     Text(i16, i16, String, u16, u32),
+    StyledText(i16, i16, String, u16, u32, bool, FontEffects),
     FixedText(i16, i16, String, u16, u32),
     Bitmap(i16, i16, u16, Vec<u32>),
 }
@@ -122,14 +130,43 @@ impl Graphics {
         1
     }
 
+    fn effects(&self) -> FontEffects {
+        let Some(f) = self.logfonts.get(self.font.wrapping_sub(256) as usize) else {
+            return FontEffects::default();
+        };
+        FontEffects {
+            bold: u16::from_le_bytes([f[8], f[9]]) >= 600,
+            italic: f[10] != 0,
+            underline: f[11] != 0,
+            strike: f[12] != 0,
+        }
+    }
+    // Each suspended DC's selected font is saved by the DC above it.
+    fn saved_font_index(&self, dc: u16) -> Option<usize> {
+        let i = if dc == 1 {
+            0
+        } else {
+            self.targets.iter().rposition(|t| t.0 == dc)? + 1
+        };
+        (i < self.targets.len()).then_some(i)
+    }
+    fn dc_font(&self, dc: u16) -> u16 {
+        self.saved_font_index(dc)
+            .map_or(self.font, |i| self.prior_fonts[i])
+    }
     fn fixed(&self) -> bool {
-        matches!(self.font, 510 | 511 | 514)
-            || (256..320).contains(&self.font)
-                && self.fixed_fonts & (1u64 << (self.font - 256)) != 0
+        self.fixed_for(self.font)
     }
     fn height(&self) -> u16 {
+        self.height_for(self.font)
+    }
+    fn fixed_for(&self, font: u16) -> bool {
+        matches!(font, 510 | 511 | 514)
+            || (256..320).contains(&font) && self.fixed_fonts & (1u64 << (font - 256)) != 0
+    }
+    fn height_for(&self, font: u16) -> u16 {
         self.fonts
-            .get(self.font.wrapping_sub(256) as usize)
+            .get(font.wrapping_sub(256) as usize)
             .copied()
             .unwrap_or(15)
     }
@@ -190,10 +227,15 @@ impl Graphics {
         (r > l && b > t).then_some([l, t, r, b])
     }
     pub(super) fn record(&mut self, mut op: Draw) -> Result<u16> {
-        if self.fixed()
-            && let Draw::Text(x, y, s, h, c) = op
-        {
-            op = Draw::FixedText(x, y, s, h, c)
+        if let Draw::Text(x, y, s, h, c) = op {
+            let effects = self.effects();
+            op = if effects != FontEffects::default() {
+                Draw::StyledText(x, y, s, h, c, self.fixed(), effects)
+            } else if self.fixed() {
+                Draw::FixedText(x, y, s, h, c)
+            } else {
+                Draw::Text(x, y, s, h, c)
+            };
         }
         let point = |x: &mut i16, y: &mut i16| self.map_point(x, y);
         match &mut op {
@@ -205,9 +247,10 @@ impl Graphics {
                 point(x, y);
                 point(r, t);
             }
-            Draw::Text(x, y, ..) | Draw::FixedText(x, y, ..) | Draw::Bitmap(x, y, ..) => {
-                point(x, y)
-            }
+            Draw::Text(x, y, ..)
+            | Draw::FixedText(x, y, ..)
+            | Draw::StyledText(x, y, ..)
+            | Draw::Bitmap(x, y, ..) => point(x, y),
             Draw::Clip(_) => {}
         }
         // Two adjacent inversions of the same area restore the original pixels.
@@ -235,7 +278,9 @@ impl Graphics {
             self.ops.retain(|prev| {
                 let (x, y, right, bottom) = match prev {
                     Draw::Rect(x, y, u, v, ..) => (*x, *y, *u, *v),
-                    Draw::Text(x, y, text, h, _) | Draw::FixedText(x, y, text, h, _) => (
+                    Draw::Text(x, y, text, h, _)
+                    | Draw::FixedText(x, y, text, h, _)
+                    | Draw::StyledText(x, y, text, h, ..) => (
                         *x,
                         *y,
                         x.saturating_add((text.len() * h.div_ceil(2) as usize).min(32767) as i16),
@@ -325,6 +370,22 @@ impl Menu {
             }
         }
         None
+    }
+    pub(super) fn popup_at(&self, group: usize) -> Option<(u16, u16)> {
+        let (index, item) = self
+            .lists
+            .first()?
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.child != 0
+                    && self
+                        .lists
+                        .get(item.child.wrapping_sub(100) as usize)
+                        .is_some_and(|l| !l.is_empty())
+            })
+            .nth(group)?;
+        Some((item.child, index as u16))
     }
     fn flatten(&mut self, i: usize) {
         for j in 0..self.lists[i].len() {
@@ -508,7 +569,7 @@ impl Cpu {
             return false;
         };
         let (a, b) = g.memory_origin[(dc - 2) as usize];
-        let (height, fixed) = (g.height(), g.fixed());
+        let (height, fixed, effects) = (g.height(), g.fixed(), g.effects());
         let Some(Some((w, p))) = g.bitmaps.get_mut(i) else {
             return false;
         };
@@ -519,11 +580,25 @@ impl Cpu {
             text,
             height,
             fixed,
+            effects,
             g.text_color,
         )
     }
     fn active_dc(&self, dc: u16) -> bool {
         self.graphics.targets.last().map_or(1, |t| t.0) == dc
+    }
+    // begin_dc swaps each child's drawing with the current surface. Follow
+    // those swaps to find a suspended surface without disturbing the DC stack.
+    pub(super) fn surface_ops(&self, mut slot: Option<usize>) -> &[Draw] {
+        for target in &self.graphics.targets {
+            let next = Some((target.0 - 0x400) as usize);
+            if slot == next {
+                slot = None;
+            } else if slot.is_none() {
+                slot = next;
+            }
+        }
+        slot.map_or(&self.graphics.ops, |i| &self.user.children[i].ops)
     }
     pub(super) fn begin_dc(&mut self, h: u16, clear: bool) -> Result<u16> {
         if matches!(h, 0 | 1 | 0x201) {
@@ -588,6 +663,15 @@ impl Cpu {
                 g.released[i] = true;
                 g.nested[i] = 0;
             }
+        }
+        // A live DC stores its predecessor in child.ops until unwind.
+        if !g.targets.iter().any(|t| t.0 == hwnd)
+            && let Some(child) = self
+                .user
+                .children
+                .get_mut(hwnd.wrapping_sub(0x400) as usize)
+        {
+            child.ops.clear();
         }
         self.unwind_dc();
     }
@@ -782,6 +866,31 @@ impl Cpu {
                 self.menu.refresh();
                 Ok(h)
             }
+            SetMenuItemBitmaps => {
+                let checked = self.pop()?;
+                let unchecked = self.pop()?;
+                let flags = self.pop()?;
+                let item = self.pop()?;
+                let menu = self.pop()?;
+                // The toolkit provides a standard check glyph. Support restoring it,
+                // but report custom glyphs as unsupported.
+                let valid = self
+                    .menu
+                    .lists
+                    .get(menu.wrapping_sub(100) as usize)
+                    .is_some_and(|list| {
+                        if flags & 0x400 != 0 {
+                            (item as usize) < list.len()
+                        } else {
+                            list.iter().any(|v| v.id == item)
+                        }
+                    });
+                Ok((valid && checked == 0 && unchecked == 0) as u16)
+            }
+            GetMenuCheckMarkDimensions => {
+                self.reg[2] = 13;
+                Ok(13)
+            }
             GetSubMenu | GetMenuItemID | GetMenuItemCount => {
                 let index = if matches!(api, GetMenuItemCount) {
                     0
@@ -931,7 +1040,7 @@ impl Cpu {
                     if t.len() > 511 {
                         return Ok(0);
                     }
-                    t.replace('&', "")
+                    t.replace('&', "").replace('\x08', "\t")
                 };
                 let entry = MenuItem { id, child, label };
                 if modify {
@@ -973,6 +1082,27 @@ impl Cpu {
                 self.pop()?;
                 self.pop()?;
                 Ok(0)
+            }
+            GetUpdateRgn => {
+                let _erase = self.pop()?;
+                let id = self.pop()?;
+                let hwnd = self.pop()?;
+                if self.text(hwnd).is_err() {
+                    return Ok(0);
+                }
+                let (w, h) = if self.needs_paint(hwnd) {
+                    self.child_size(hwnd)
+                } else {
+                    (0, 0)
+                };
+                let Some(Some(region)) =
+                    self.graphics.regions.get_mut(id.wrapping_sub(800) as usize)
+                else {
+                    return Ok(0);
+                };
+                *region = [0, 0, w, h];
+                self.graphics.shapes.retain(|a| a.0 != id);
+                Ok(if w == 0 || h == 0 { 1 } else { 2 })
             }
             CreateRectRgnIndirect | CreateRectRgn | SetRectRgn => {
                 let r = if matches!(api, CreateRectRgnIndirect) {
@@ -1562,6 +1692,20 @@ impl Cpu {
                 self.pop()?;
                 Ok(core::mem::replace(&mut self.graphics.align, a))
             }
+            InvertRgn => {
+                let region = self.pop()?;
+                let dc = self.pop()?;
+                let Some(parts) = self.graphics.shape(region) else {
+                    return Ok(0);
+                };
+                if !self.active_dc(dc) {
+                    return Ok(0);
+                }
+                for [x, y, r, b] in parts {
+                    self.graphics.record(Draw::Invert(x, y, r, b))?;
+                }
+                Ok(1)
+            }
             InvertRect | FrameRect => {
                 let brush = if matches!(api, FrameRect) {
                     self.pop()?
@@ -1865,12 +2009,13 @@ impl Cpu {
                 let p = self.ptr()?;
                 let last = self.pop()?;
                 let first = self.pop()?;
-                self.pop()?;
+                let dc = self.pop()?;
+                let font = self.graphics.dc_font(dc);
                 if last < first || last > 255 {
                     return Ok(0);
                 }
-                let height = self.graphics.height();
-                let fixed = self.graphics.fixed();
+                let height = self.graphics.height_for(font);
+                let fixed = self.graphics.fixed_for(font);
                 for (v, cell) in (first..=last).zip(
                     self.buffer(p, 2 * (last - first + 1) as usize)?
                         .chunks_exact_mut(2),
@@ -1882,22 +2027,40 @@ impl Cpu {
             }
             GetTextMetrics => {
                 let ptr = self.ptr()?;
-                self.pop()?;
-                let h = self.graphics.height();
+                let dc = self.pop()?;
+                let font = self.graphics.dc_font(dc);
+                let h = self.graphics.height_for(font);
                 let descent = h / 5;
-                let fixed = self.graphics.fixed();
+                let fixed = self.graphics.fixed_for(font);
                 let avg = host
                     .text_width("abcdefghijklmnopqrstuvwxyz", h, fixed)
                     .div_ceil(26);
                 let max = host.text_width("W", h, fixed).max(avg);
+                let log = self
+                    .graphics
+                    .logfonts
+                    .get(font.wrapping_sub(256) as usize)
+                    .copied()
+                    .unwrap_or([0; 50]);
+                let weight = u16::from_le_bytes([log[8], log[9]]);
                 let buf = self.buffer(ptr, 31)?;
                 buf.fill(0);
-                for (i, v) in [h, h - descent, descent, 0, 0, avg, max, 400]
-                    .iter()
-                    .enumerate()
+                for (i, v) in [
+                    h,
+                    h - descent,
+                    descent,
+                    0,
+                    0,
+                    avg,
+                    max,
+                    if weight == 0 { 400 } else { weight },
+                ]
+                .iter()
+                .enumerate()
                 {
                     buf[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
                 }
+                buf[16..19].copy_from_slice(&log[10..13]);
                 buf[23] = u8::from(!fixed);
                 buf[19..23].copy_from_slice(&[32, 255, 63, 32]);
                 buf[27] = 96;
@@ -2026,8 +2189,9 @@ impl Cpu {
             GetTextExtent => {
                 let n = self.pop()?;
                 let (sel, off) = self.ptr()?;
-                self.pop()?;
-                let h = self.graphics.height();
+                let dc = self.pop()?;
+                let font = self.graphics.dc_font(dc);
+                let h = self.graphics.height_for(font);
                 self.reg[2] = h;
                 if n == 0 {
                     return Ok(0);
@@ -2039,7 +2203,7 @@ impl Cpu {
                 else {
                     return Ok(0);
                 };
-                Ok(host.text_width(&clipboard::decode(bytes), h, self.graphics.fixed()))
+                Ok(host.text_width(&clipboard::decode(bytes), h, self.graphics.fixed_for(font)))
             }
             CreatePen | CreateSolidBrush | CreatePatternBrush | CreateHatchBrush => {
                 let (h, l) = if matches!(api, CreatePatternBrush) {
@@ -2133,7 +2297,14 @@ impl Cpu {
                         g.fonts[(h - 256) as usize] = 0;
                         return Ok(1);
                     }
-                    let old = core::mem::replace(&mut g.font, h);
+                    // A frame or suspended window can be measured while a child
+                    // keeps its document DC open. Preserve the active selection.
+                    let slot = if let Some(i) = g.saved_font_index(dc) {
+                        &mut g.prior_fonts[i]
+                    } else {
+                        &mut g.font
+                    };
+                    let old = core::mem::replace(slot, h);
                     return Ok(if old == 0 { 513 } else { old });
                 }
                 if (500..=508).contains(&h) {
@@ -2573,10 +2744,12 @@ impl Graphics {
         if w == 0
             || h == 0
             || w * h > 524288
-            || self
-                .ops
-                .iter()
-                .any(|o| matches!(o, Draw::Text(..) | Draw::FixedText(..) | Draw::Clip(_)))
+            || self.ops.iter().any(|o| {
+                matches!(
+                    o,
+                    Draw::Text(..) | Draw::FixedText(..) | Draw::StyledText(..) | Draw::Clip(_)
+                )
+            })
         {
             return false;
         }

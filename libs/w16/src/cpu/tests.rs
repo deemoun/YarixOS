@@ -1426,8 +1426,15 @@ fn destroyed_popup_releases_nested_dcs_back_to_document() {
         .push(Draw::Text(1, 2, "sample".into(), 12, 0));
     c.begin_dc(tip, false).unwrap();
     c.begin_dc(tip, false).unwrap();
-    c.user.children[(tip - 0x400) as usize].destroyed = true;
-    c.discard_window_dcs(tip);
+    assert!(c.surface_ops(None).is_empty());
+    assert!(
+        matches!(c.surface_ops(Some((doc-0x400) as usize)),[Draw::Text(_,_,s,..)] if s=="sample")
+    );
+    assert!(c.surface_ops(Some((tip - 0x400) as usize)).is_empty());
+    assert_eq!(
+        call(&mut c, Api::DestroyWindow, &[tip], &mut Mock::default()),
+        1
+    );
     assert_eq!(c.graphics.active_child(), Some((doc - 0x400) as usize));
     assert!(matches!(c.graphics.ops.as_slice(),[Draw::Text(_,_,s,..)] if s=="sample"));
 }

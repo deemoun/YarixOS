@@ -58,6 +58,7 @@ enum Action {
     Properties(u32, String),
     Resize(yarixos_gfx::Size),
     Menu(usize),
+    ShowMenu(usize),
     Mnemonic(char),
     MoveMenu(bool),
     Canvas(CanvasEvent),
@@ -84,6 +85,9 @@ struct Edit {
     group: Option<group::Group>,
     area: WidgetId,
     menu_index: usize,
+    opening: Option<usize>,
+    initialized_menu: bool,
+    deferred_key: Option<char>,
     mnemonics: Vec<Option<char>>,
     menu_flags: Vec<(u16, u16)>,
     menus: Vec<(WidgetId, Vec<(u16, String)>)>,
@@ -161,6 +165,9 @@ impl App for Edit {
                 return;
             }
             Action::Command(id) => {
+                if !self.editor {
+                    ui.focus(self.area);
+                }
                 // A user-selected Paste grants plain text to a canvas guest.
                 // The guest cannot initiate an asynchronous desktop read itself.
                 if !self.editor
@@ -195,7 +202,11 @@ impl App for Edit {
                 }
                 return;
             }
-            Action::Menu(i) => {
+            Action::Menu(i) if !self.editor && !self.launcher && self.browser.is_none() => {
+                ui.focus(self.area);
+                [0x117, i as u16, 0, 0]
+            }
+            Action::Menu(i) | Action::ShowMenu(i) => {
                 if i >= self.mnemonics.len() {
                     return;
                 }
@@ -211,6 +222,7 @@ impl App for Edit {
                                 return MenuItem::separator();
                             }
                             let (label, shortcut) = name.split_once('\t').unwrap_or((name, ""));
+                            let shortcut = shortcut.trim();
                             let flags = self
                                 .menu_flags
                                 .iter()
@@ -261,6 +273,26 @@ impl App for Edit {
                 self.update(ui, Action::Mnemonic(ch.to_ascii_lowercase()));
                 return;
             }
+            // Some guests add shortcut strings only on WM_INITMENU.
+            Action::Canvas(CanvasEvent::KeyDown {
+                key: Key::Char(ch),
+                mods,
+            }) if mods.ctrl
+                && !mods.alt
+                && !mods.shift
+                && !self.initialized_menu
+                && !self.editor
+                && self.group.is_none()
+                && self.browser.is_none()
+                && self
+                    .menus
+                    .iter()
+                    .flat_map(|(_, items)| items)
+                    .any(|(id, name)| *id != 0 && name.trim().is_empty()) =>
+            {
+                self.initialized_menu = true;
+                [0x116, ch as u16, 0, 0]
+            }
             Action::Canvas(CanvasEvent::KeyDown {
                 key: Key::Char(ch),
                 mods,
@@ -272,7 +304,7 @@ impl App for Edit {
                 && let Some((id, _)) =
                     self.menus.iter().flat_map(|(_, m)| m).find(|(_, name)| {
                         name.split_once('\t')
-                            .and_then(|(_, key)| key.strip_prefix("Ctrl+"))
+                            .and_then(|(_, key)| key.trim().strip_prefix("Ctrl+"))
                             .is_some_and(|key| {
                                 key.len() == 1
                                     && key.as_bytes()[0] as char == ch.to_ascii_uppercase()
@@ -435,6 +467,7 @@ fn api_label(module: &[u8], name: &[u8], ordinal: u16) -> String {
 }
 
 struct Desktop<'a> {
+    drive_path: String,
     bitmap_glyphs: core::cell::RefCell<yarixos_gfx::GlyphCache>,
     icon: Option<alloc::boxed::Box<[u32; 1024]>>,
     warnings_left: u8,
@@ -474,6 +507,7 @@ impl Host for Desktop<'_> {
         text: &str,
         height: u16,
         fixed: bool,
+        effects: yarixos_w16::FontEffects,
         color: u32,
     ) -> bool {
         let Ok(fonts) = yarixos_app::fonts() else {
@@ -486,12 +520,13 @@ impl Host for Desktop<'_> {
             return false;
         };
         let style = visual::guest_style(fonts, height as f32, fixed, color);
-        yarixos_gfx::draw_text(
+        visual::paint_text(
             &mut surface.canvas(),
             &mut self.bitmap_glyphs.borrow_mut(),
             &style,
             yarixos_gfx::Point::new(x, y + height as i32 * 4 / 5),
             text,
+            effects,
         );
         for v in pixels
             .iter_mut()
@@ -550,7 +585,7 @@ impl Host for Desktop<'_> {
         Some((folder.into(), state))
     }
     fn load_drive(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        let p = alloc::format!("{}/.drive", self.dir);
+        let p = self.drive_path.as_str();
         if !yarixos_rt::fs::exists(&p) {
             return Ok(None);
         }
@@ -559,8 +594,11 @@ impl Host for Desktop<'_> {
             .ok_or(Error::Format)
     }
     fn save_drive(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
-        let p = alloc::format!("{}/.drive", self.dir);
-        yarixos_rt::fs::write_atomic(&p, bytes).map_err(|_| {
+        let p = self.drive_path.as_str();
+        if let Some((parent, _)) = p.rsplit_once('/') {
+            yarixos_rt::fs::create_dir_all(parent).map_err(|_| Error::Limit)?;
+        }
+        yarixos_rt::fs::write_atomic(p, bytes).map_err(|_| {
             event(
                 self.executable,
                 "Warning",
@@ -1224,6 +1262,9 @@ impl Host for Desktop<'_> {
                         menus,
                         mnemonics: Vec::new(),
                         menu_index: 0,
+                        opening: None,
+                        initialized_menu: false,
+                        deferred_key: None,
                         menu_flags: Vec::new(),
                         pending: VecDeque::new(),
                         drawing: Vec::new(),
@@ -1275,6 +1316,18 @@ impl Host for Desktop<'_> {
         app.local_bitmap = frame.local_bitmap;
         if app.menu_flags != frame.menu_flags {
             app.menu_flags = frame.menu_flags.to_vec();
+        }
+        if let Some(ch) = app.deferred_key.take() {
+            app.update(
+                ui,
+                Action::Canvas(CanvasEvent::KeyDown {
+                    key: Key::Char(ch),
+                    mods: Modifiers::CTRL,
+                }),
+            );
+        }
+        if let Some(i) = app.opening.take() {
+            app.update(ui, Action::ShowMenu(i));
         }
         if app.editor != editor {
             return Err(Error::UnsupportedWindow);
@@ -1328,6 +1381,12 @@ impl Host for Desktop<'_> {
             None
         };
         let mut event = app.pending.pop_front();
+        if let Some([0x117, i, _, _]) = event {
+            app.initialized_menu = true;
+            app.opening = Some(i as usize);
+        } else if let Some([0x116, key, _, _]) = event {
+            app.deferred_key = char::from_u32(key as u32);
+        }
         if let Some([0x111, id, 0, 0]) = event
             && let Some((_, name)) = app
                 .menus
@@ -1625,6 +1684,19 @@ fn main() -> i32 {
         Image::load_with(&bytes, sibling_dll)
     }
     .and_then(|img| {
+        let drive_path = if install::folder(dir).is_none()
+            && yarixos_rt::fs::exists(&alloc::format!("{dir}/W16RUN.REG"))
+        {
+            use yarixos_crypto::hash::{Hash, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(absolute.as_bytes());
+            hash.update(&[0]);
+            hash.update(&bytes);
+            let id = u128::from_le_bytes(hash.finalize()[..16].try_into().unwrap());
+            alloc::format!("{}/standalone/{id:032x}.drive", yarixos_w16::package::ROOT)
+        } else {
+            alloc::format!("{dir}/.drive")
+        };
         let icon = yarixos_w16::icon::application_icon(&bytes);
         drop(bytes);
         if inspect {
@@ -1641,6 +1713,7 @@ fn main() -> i32 {
             Ok(0)
         } else {
             let mut desktop = Desktop {
+                drive_path,
                 bitmap_glyphs: core::cell::RefCell::new(yarixos_gfx::GlyphCache::new(32768)),
                 icon,
                 transport: None,

@@ -76,7 +76,9 @@ impl Host for Guest {
             for op in f.drawing {
                 match op {
                     Draw::Clip(area) => clip = *area,
-                    Draw::Text(x, y, s, ..) | Draw::FixedText(x, y, s, ..)
+                    Draw::Text(x, y, s, ..)
+                    | Draw::FixedText(x, y, s, ..)
+                    | Draw::StyledText(x, y, s, ..)
                         if clip.is_none_or(|[l, t, r, b]| {
                             (l..r).contains(x) && (t..b).contains(y)
                         }) =>
@@ -91,7 +93,7 @@ impl Host for Guest {
             }
             // Only the guest knows which item belongs to each drive view.
             for label in ["test0", "test10", "[totalcmd]"] {
-                assert!(f.drawing.iter().any(|o|matches!(o,yarixos_w16::Draw::Text(_,_,s,..) if s.eq_ignore_ascii_case(label))),"{label}");
+                assert!(f.drawing.iter().any(|o|matches!(o,Draw::Text(_,_,s,..)|Draw::StyledText(_,_,s,..)|Draw::FixedText(_,_,s,..) if s.eq_ignore_ascii_case(label))),"{label}");
             }
         }
         self.frame = true;

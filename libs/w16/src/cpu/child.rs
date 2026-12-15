@@ -20,6 +20,8 @@ pub(super) struct Child {
     pub direct: bool,
     pub ops: Vec<Draw>,
     pub destroyed: bool,
+    pub edit_range: Option<(usize, usize)>,
+    pub destroying: bool,
 }
 impl Child {
     pub fn new(
@@ -50,6 +52,8 @@ impl Child {
             direct: false,
             ops: Vec::new(),
             destroyed: false,
+            destroying: false,
+            edit_range: class.eq_ignore_ascii_case("EDIT").then_some((0, 0)),
         }
     }
     // A maximized child extends its outer frame beyond the workspace.
@@ -365,15 +369,12 @@ impl Cpu {
             .chain(all.filter(move |(i, _)| front(*i)))
     }
     pub(super) fn compose_children(&self, out: &mut Vec<Draw>) {
-        let active = self.graphics.active_child();
         for (i, c) in self.child_order() {
             let Some(([x, y], r)) = self.child_bounds(i) else {
                 continue;
             };
             if out.is_empty() {
-                out.extend_from_slice(
-                    active.map_or(&self.graphics.ops, |k| &self.user.children[k].ops),
-                )
+                out.extend_from_slice(self.surface_ops(None))
             }
             if c.high_style & 0x80c0 == 0x80c0 && !c.title.is_empty() {
                 let [l, t, right, bottom] = r;
@@ -423,12 +424,36 @@ impl Cpu {
             {
                 out.push(Draw::Rect(0, 0, c.rect[2], c.rect[3], 0, 0xc0c0c0));
             }
-            c.render(out, 0x400 + i as u16 == self.user.workspace.active);
-            out.extend_from_slice(if active == Some(i) {
-                &self.graphics.ops
+            if let Some((a, b)) = c.edit_range {
+                let h = c.rect[3];
+                let selected = a != b
+                    && self.user.focus == 0x400 + i as u16
+                    && a.min(b) == 0
+                    && a.max(b) == c.title.len();
+                out.push(Draw::Rect(
+                    0,
+                    0,
+                    c.rect[2],
+                    h,
+                    0,
+                    if selected { 0x80 } else { 0xffffff },
+                ));
+                let text = if c.style & 32 != 0 {
+                    "*".repeat(c.title.len())
+                } else {
+                    c.title.clone()
+                };
+                out.push(Draw::Text(
+                    2,
+                    1,
+                    text,
+                    h.saturating_sub(2).clamp(8, 14) as u16,
+                    if selected { 0xffffff } else { 0 },
+                ));
             } else {
-                &c.ops
-            });
+                c.render(out, 0x400 + i as u16 == self.user.workspace.active);
+            }
+            out.extend_from_slice(self.surface_ops(Some(i)));
             if let Some(Some((width, pixels))) = self
                 .graphics
                 .bitmaps
@@ -469,7 +494,10 @@ impl Cpu {
                         *u = u.saturating_add(x);
                         *v = v.saturating_add(y)
                     }
-                    Draw::Text(a, b, ..) | Draw::FixedText(a, b, ..) | Draw::Bitmap(a, b, ..) => {
+                    Draw::Text(a, b, ..)
+                    | Draw::FixedText(a, b, ..)
+                    | Draw::StyledText(a, b, ..)
+                    | Draw::Bitmap(a, b, ..) => {
                         *a = a.saturating_add(x);
                         *b = b.saturating_add(y)
                     }
@@ -549,7 +577,7 @@ impl Cpu {
                 .children
                 .get(self.user.focus.wrapping_sub(0x400) as usize)
             && !child.destroyed
-            && (child.proc != (0, 0) || child.list.is_some())
+            && (child.proc != (0, 0) || child.list.is_some() || child.edit_range.is_some())
         {
             return [self.user.focus, msg, wp, lo, hi];
         }
@@ -625,7 +653,7 @@ impl Cpu {
                 if matches!(c.class.as_str(), "BUTTON" | "TBUTTON") && msg == 0x202 {
                     return [c.parent, 0x111, c.id, h, 0];
                 }
-                if c.proc != (0, 0) || c.list.is_some() {
+                if c.proc != (0, 0) || c.list.is_some() || c.edit_range.is_some() {
                     return [
                         h,
                         msg,

@@ -647,6 +647,10 @@ impl Cpu {
                 if n == 0
                     || n > 65536
                     || (global
+                        && n > pool[i].size
+                        && pool.iter().map(|b| b.size).sum::<usize>() + n - pool[i].size
+                            > 4 * 1024 * 1024)
+                    || (global
                         && self
                             .heap
                             .local_arenas
@@ -747,7 +751,12 @@ impl Cpu {
                 let (hi, lo) = self.ptr()?;
                 let flags = self.pop()?;
                 let n = ((hi as usize) << 16 | lo as usize).max(1);
-                if n > 65536 || self.heap.globals.len() >= 64 {
+                // Office keeps many small blocks open while writing templates.
+                // Bound descriptors separately from the existing 4 MiB budget.
+                if n > 65536
+                    || self.heap.globals.len() >= 256
+                    || self.heap.globals.iter().map(|b| b.size).sum::<usize>() + n > 4 * 1024 * 1024
+                {
                     return Ok(0);
                 }
                 let segs = &mut self.image.segments;

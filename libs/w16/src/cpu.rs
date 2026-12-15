@@ -12,7 +12,7 @@ mod drive;
 mod messages;
 
 mod visual;
-pub use visual::Draw;
+pub use visual::{Draw, FontEffects};
 mod clipboard;
 mod interaction;
 mod kernel;
@@ -53,6 +53,7 @@ pub trait Host {
         _text: &str,
         _height: u16,
         _fixed: bool,
+        _effects: FontEffects,
         _color: u32,
     ) -> bool {
         false
@@ -276,16 +277,24 @@ impl Image {
         let persistent = if let Some((dir, settings)) = host.settings() {
             let entries = host.package_files();
             c.drive.mount(dir, settings.ini, entries);
-            if let Some(bytes) = host.load_drive().map_err(|e| (0, 0, e))? {
-                c.drive.restore(&bytes).ok_or((0, 0, Error::Format))?;
-            }
             c.user.tools.keys = settings.registry;
             true
         } else {
             false
         };
-        if !persistent && let Some(data) = host.registration() {
+        // Staged apps import registration each time but keep their private
+        // documents across clean exits. Never mount the shared directory.
+        let registered = if !persistent && let Some(data) = host.registration() {
             c.user.tools.import_classes(&data);
+            c.drive.registered = true;
+            true
+        } else {
+            false
+        };
+        if (persistent || registered)
+            && let Some(bytes) = host.load_drive().map_err(|e| (0, 0, e))?
+        {
+            c.drive.restore(&bytes).ok_or((0, 0, Error::Format))?;
         }
         // A far return to 0:0 exits the initial invocation.
         let result = c
@@ -311,8 +320,10 @@ impl Image {
                 );
                 (c.last.0, c.last.1, e)
             });
-        if persistent && result == Ok(0) {
+        if (persistent || registered) && result == Ok(0) {
             host.save_drive(c.drive.snapshot()).map_err(|e| (0, 0, e))?;
+        }
+        if persistent && result == Ok(0) {
             let mut ini = c.drive.files;
             ini.retain(|k, v| {
                 k.ends_with(".INI") && k.split('\\').all(package::leaf) && v.len() <= 65535
@@ -634,7 +645,7 @@ impl Cpu {
                     self.reg[3] = 0;
                     self.reg[0] = 1;
                     self.reg[1] = 512;
-                    self.reg[2] = if self.drive.install_dir.is_some() {
+                    self.reg[2] = if self.drive.registered || self.drive.install_dir.is_some() {
                         16384
                     } else {
                         2048
@@ -651,7 +662,7 @@ impl Cpu {
                         .sum();
                     self.reg[0] = 1;
                     self.reg[1] = 512;
-                    self.reg[2] = if self.drive.install_dir.is_some() {
+                    self.reg[2] = if self.drive.registered || self.drive.install_dir.is_some() {
                         16384
                     } else {
                         2048
@@ -820,6 +831,14 @@ impl Cpu {
         Ok(())
     }
     pub(super) fn api(&mut self, id: u16, host: &mut impl Host) -> Result<()> {
+        if id == EDIT_PROC {
+            let lp = self.ptr()?;
+            let wp = self.pop()?;
+            let msg = self.pop()?;
+            let hwnd = self.pop()?;
+            self.reg[0] = self.invoke((GATE, id), hwnd, msg, wp, lp, host)?;
+            return Ok(());
+        }
         // Terminal hook for the task's message filter chain. Its three
         // arguments are a code, a word and a far pointer.
         if id == DEFAULT_HOOK {
@@ -1084,4 +1103,5 @@ impl Cpu {
 #[cfg(test)]
 mod tests;
 
+const EDIT_PROC: u16 = u16::MAX - 1;
 const DEFAULT_HOOK: u16 = u16::MAX;

@@ -68,6 +68,13 @@ impl Cpu {
         Some(now.saturating_add(interval - elapsed % interval))
     }
 
+    pub(super) fn edit_changed(&mut self, parent: u16, id: u16, hwnd: u16) {
+        if self.messages.queue.len() < 256 {
+            self.messages
+                .queue
+                .push_back([parent, 0x111, id, hwnd, 0x300]);
+        }
+    }
     pub(super) fn notify(&mut self, h: u16, msg: u16, wp: u16, lo: u16) {
         if h != 0 && self.messages.queue.len() < 256 {
             self.messages.queue.push_back([h, msg, wp, lo, 0]);
@@ -560,7 +567,7 @@ impl Cpu {
                     polled = true;
                     let mut overlay = Vec::new();
                     if let Some(template) = &self.user.frame_controls {
-                        overlay = self.graphics.ops.clone();
+                        overlay = self.surface_ops(None).to_vec();
                         for c in &template.controls {
                             if c.kind == ControlKind::Label && c.visible && !c.text.is_empty() {
                                 let [x, y, w, _] = c.rect;
@@ -611,7 +618,7 @@ impl Cpu {
                             groups: &self.menu.groups,
                             accels: &self.menu.accelerators,
                             drawing: if overlay.is_empty() {
-                                &self.graphics.ops
+                                self.surface_ops(None)
                             } else {
                                 &overlay
                             },
@@ -655,6 +662,19 @@ impl Cpu {
                         self.messages.selection = (a, b);
                     }
                     if let Some([msg, wp, lo, hi]) = input.event {
+                        // The frontend requests a group by index before creating its popup.
+                        // Let the guest supply dynamic labels and enabled states first.
+                        if matches!(msg, 0x116 | 0x117) {
+                            self.remaining = self.input_budget();
+                            self.callback(0x116, 100, (0, 0), host)?;
+                            if msg == 0x117
+                                && let Some((submenu, pos)) = self.menu.popup_at(wp as usize)
+                            {
+                                self.callback(0x117, submenu, (0, pos), host)?;
+                            }
+                            polled = false;
+                            continue;
+                        }
                         if msg == 0x111
                             && let Some(text) = host.take_paste(wp)
                         {

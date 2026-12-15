@@ -188,6 +188,67 @@ impl Cpu {
             .children
             .get_mut(hwnd.wrapping_sub(0x400) as usize)
         {
+            if let Some((mut a, mut b)) = c.edit_range {
+                let len = c.title.len();
+                a = a.min(len);
+                b = b.min(len);
+                self.reg[2] = 0;
+                match msg {
+                    0x87 => return Ok(0x89),
+                    0x400 => {
+                        self.reg[2] = b as u16;
+                        return Ok(a as u16);
+                    }
+                    0x401 => {
+                        c.edit_range = Some(if lp.1 == 65535 {
+                            (b, b)
+                        } else {
+                            ((lp.1 as usize).min(len), (lp.0 as usize).min(len))
+                        });
+                        return Ok(1);
+                    }
+                    0x201 => {
+                        self.user.focus = hwnd;
+                        return Ok(0);
+                    }
+                    0x100 if matches!(wp, 35..=37 | 39) => {
+                        let pos = match wp {
+                            35 => len,
+                            36 => 0,
+                            37 => b.saturating_sub(1),
+                            _ => (b + 1).min(len),
+                        };
+                        c.edit_range = Some((pos, pos));
+                        return Ok(0);
+                    }
+                    0x102 if wp == 8 || (32..=126).contains(&wp) => {
+                        if c.style & 0x800 != 0 {
+                            return Ok(0);
+                        }
+                        let (mut l, r) = (a.min(b), a.max(b));
+                        if wp == 8 && l == r {
+                            l = l.saturating_sub(1);
+                        }
+                        if !c.title.is_char_boundary(l)
+                            || !c.title.is_char_boundary(r)
+                            || (len >= 1024 && l == r)
+                        {
+                            return Ok(0);
+                        }
+                        c.title.replace_range(l..r, "");
+                        if wp != 8 {
+                            c.title.insert(l, wp as u8 as char);
+                            l += 1;
+                        }
+                        c.edit_range = Some((l, l));
+                        let (id, parent) = (c.id, c.parent);
+                        self.edit_changed(parent, id, hwnd);
+                        return Ok(1);
+                    }
+                    0xc => c.edit_range = Some((0, 0)),
+                    _ => {}
+                }
+            }
             // BS_OWNERDRAW also applies to subclassed buttons. The parent
             // supplies the complete face using the child DC (ODT_BUTTON).
             if msg == 15
@@ -258,6 +319,15 @@ impl Cpu {
         lp: Ptr,
         host: &mut impl Host,
     ) -> Result<u16> {
+        if proc == (GATE, EDIT_PROC)
+            && let Some(c) = self
+                .user
+                .children
+                .get_mut(hwnd.wrapping_sub(0x400) as usize)
+        {
+            c.edit_range.get_or_insert((0, 0));
+            return self.default_window(hwnd, msg, wp, lp, host);
+        }
         // Classes can register the imported default procedure directly.
         if proc.0 == GATE
             && matches!(
@@ -601,7 +671,7 @@ impl Cpu {
             Err(Error::UnsupportedWindow)
         }
     }
-    fn text(&self, id: u16) -> Result<&str> {
+    pub(super) fn text(&self, id: u16) -> Result<&str> {
         match id {
             0x100..=0x13f => self
                 .user
@@ -681,11 +751,13 @@ impl Cpu {
             Api::GetCursor => Ok(0),
             Api::IsBadCodePtr => {
                 let (s, o) = self.ptr()?;
-                Ok((!(s == GATE && (o as usize) < API.len())
-                    && !self
-                        .seg(s)
-                        .is_ok_and(|seg| !seg.data && (o as usize) < seg.bytes.len()))
-                    as u16)
+                Ok(
+                    (!(s == GATE && ((o as usize) < API.len() || o == EDIT_PROC))
+                        && !self
+                            .seg(s)
+                            .is_ok_and(|seg| !seg.data && (o as usize) < seg.bytes.len()))
+                        as u16,
+                )
             }
             Api::IsBadHugeReadPtr | Api::IsBadReadPtr | Api::IsBadStringPtr => {
                 let n = if matches!(api, Api::IsBadHugeReadPtr) {
@@ -985,7 +1057,16 @@ impl Cpu {
             }
             Api::GetInputState => self.message_call(api, host),
             Api::WaitMessage => self.message_call(api, host),
+            Api::GetBrushOrgEx => {
+                let out = self.ptr()?;
+                if self.pop()? == 0 || out == (0, 0) {
+                    return Ok(0);
+                }
+                self.store32(out, long(self.user.brush_origin))?;
+                Ok(1)
+            }
             Api::GetBrushOrg => {
+                self.pop()?;
                 self.reg[2] = self.user.brush_origin.0;
                 Ok(self.user.brush_origin.1)
             }
@@ -997,7 +1078,8 @@ impl Cpu {
                 if matches!(api, Api::CreateMetaFile) {
                     self.ptr()?;
                     host.trace(self.last, b"GDI", b"UNAVAILABLE", 125);
-                    host.message("Clipboard", "Metafile recording is unavailable.")?;
+                    // Optional delayed clipboard format, also requested during shutdown.
+                    // Return a null DC so callers can use their text fallback.
                 } else {
                     self.pop()?;
                 }
@@ -1697,6 +1779,11 @@ impl Cpu {
                             .iter()
                             .position(|v| matches!(v.3, Api::DefWindowProc))
                             .ok_or(Error::Selector)? as u16;
+                        let slot = if class.eq_ignore_ascii_case("EDIT") {
+                            EDIT_PROC
+                        } else {
+                            slot
+                        };
                         let data = self.buffer(out, 26)?;
                         data.fill(0);
                         data[0] = 8;
@@ -2847,6 +2934,28 @@ impl Cpu {
                     && x < (self.read_at(p, 4)? as i16)
                     && y < (self.read_at(p, 6)? as i16)) as u16)
             }
+            Api::MapWindowPoints => {
+                let count = self.pop()? as usize;
+                let p = self.ptr()?;
+                let to = self.pop()?;
+                let from = self.pop()?;
+                let (Some(a), Some(b)) = (self.child_origin(from), self.child_origin(to)) else {
+                    return Ok(0);
+                };
+                let delta = [a[0].wrapping_sub(b[0]), a[1].wrapping_sub(b[1])];
+                if count > 0 {
+                    for (word, d) in self
+                        .buffer(p, count * 4)?
+                        .chunks_exact_mut(2)
+                        .zip(delta.into_iter().cycle())
+                    {
+                        let n = i16::from_le_bytes([word[0], word[1]]);
+                        word.copy_from_slice(&n.wrapping_add(d).to_le_bytes());
+                    }
+                }
+                self.reg[2] = delta[1] as u16;
+                Ok(delta[0] as u16)
+            }
             Api::ScreenToClient | Api::ClientToScreen => {
                 let p = self.ptr()?;
                 let h = self.pop()?;
@@ -3291,10 +3400,12 @@ impl Cpu {
             Api::DestroyWindow => {
                 let id = self.pop()?;
                 if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) {
-                    if c.destroyed {
+                    if c.destroyed || c.destroying {
                         return Ok(0);
                     }
-                    c.destroyed = true;
+                    // WM_DESTROY handlers may still query the parent and subclass.
+                    // Only recursive destruction is forbidden during the callback.
+                    c.destroying = true;
                     let restore = self.user.focus == id && c.high_style & 0x80c0 == 0x80c0;
                     if self.user.focus == id {
                         self.user.focus = FRAME;
@@ -3303,8 +3414,7 @@ impl Cpu {
                         self.user.capture = 0;
                     }
                     let proc = c.proc;
-                    self.discard_window_dcs(id);
-                    self.mdi_closed(id);
+
                     if restore {
                         self.notify(FRAME, 6, 1, id);
                         self.notify(FRAME, 7, id, 0);
@@ -3312,6 +3422,11 @@ impl Cpu {
                     if proc != (0, 0) {
                         self.invoke(proc, id, 2, 0, (0, 0), host)?;
                     }
+                    let child = &mut self.user.children[id.wrapping_sub(0x400) as usize];
+                    child.destroyed = true;
+                    child.destroying = false;
+                    self.discard_window_dcs(id);
+                    self.mdi_closed(id);
                     return Ok(1);
                 }
                 if let Some(d) = self.user.modeless_mut(id) {

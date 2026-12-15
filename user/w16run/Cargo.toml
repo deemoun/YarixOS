@@ -15,3 +15,4 @@ yarixos-ui = { workspace = true }
 yarixos-w16 = { path = "../../libs/w16" }
 yarixos-gfx = { workspace = true }
 yarix-sdk.workspace = true
+yarixos-crypto.workspace = true

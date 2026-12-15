@@ -10,7 +10,7 @@ pub mod mdi;
 pub mod package;
 pub mod presentation;
 pub mod version;
-pub use cpu::{Control, ControlKind, Draw, Frame, Host, Input, Template};
+pub use cpu::{Control, ControlKind, Draw, FontEffects, Frame, Host, Input, Template};
 
 type Result<T> = core::result::Result<T, Error>;
 #[derive(Debug, PartialEq, Eq)]
@@ -236,6 +236,8 @@ enum Api {
     GlobalDOSAlloc,
     GlobalDOSFree,
     GetBrushOrg,
+    GetBrushOrgEx,
+    MapWindowPoints,
 
     GetBitmapDimension,
     SetBitmapDimension,
@@ -322,6 +324,7 @@ enum Api {
     ValidateRect,
 
     GetUpdateRect,
+    GetUpdateRgn,
 
     SetCursorPos,
 
@@ -499,6 +502,7 @@ enum Api {
     CheckRadioButton,
 
     InvertRect,
+    InvertRgn,
     FrameRect,
 
     GlobalCompact,
@@ -793,6 +797,8 @@ enum Api {
     LoadMenu,
     GetSubMenu,
     GetMenuItemCount,
+    GetMenuCheckMarkDimensions,
+    SetMenuItemBitmaps,
     GetMenuItemID,
     LoadAccelerators,
     TranslateAccelerator,
@@ -986,6 +992,9 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"KERNEL", 131, b"GETDOSENVIRONMENT", Api::GetDosEnvironment),
     (b"USER", 112, b"WAITMESSAGE", Api::WaitMessage),
     (b"USER", 335, b"GETINPUTSTATE", Api::GetInputState),
+    (b"USER", 258, b"MAPWINDOWPOINTS", Api::MapWindowPoints),
+    (b"GDI", 469, b"GETBRUSHORGEX", Api::GetBrushOrgEx),
+    (b"GDI", 42, b"INVERTRGN", Api::InvertRgn),
     (b"GDI", 149, b"GETBRUSHORG", Api::GetBrushOrg),
     (b"GDI", 162, b"GETBITMAPDIMENSION", Api::GetBitmapDimension),
     (b"GDI", 163, b"SETBITMAPDIMENSION", Api::SetBitmapDimension),
@@ -1087,6 +1096,7 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     ),
     (b"USER", 127, b"VALIDATERECT", Api::ValidateRect),
     (b"USER", 190, b"GETUPDATERECT", Api::GetUpdateRect),
+    (b"USER", 237, b"GETUPDATERGN", Api::GetUpdateRgn),
     (b"USER", 70, b"SETCURSORPOS", Api::SetCursorPos),
     (b"COMMDLG", 15, b"CHOOSEFONT", Api::ChooseFont),
     (b"USER", 17, b"GETCURSORPOS", Api::GetCursorPos),
@@ -1611,6 +1621,13 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 150, b"LOADMENU", Api::LoadMenu),
     (b"USER", 159, b"GETSUBMENU", Api::GetSubMenu),
     (b"USER", 263, b"GETMENUITEMCOUNT", Api::GetMenuItemCount),
+    (
+        b"USER",
+        417,
+        b"GETMENUCHECKMARKDIMENSIONS",
+        Api::GetMenuCheckMarkDimensions,
+    ),
+    (b"USER", 418, b"SETMENUITEMBITMAPS", Api::SetMenuItemBitmaps),
     (b"USER", 264, b"GETMENUITEMID", Api::GetMenuItemID),
     (b"USER", 177, b"LOADACCELERATORS", Api::LoadAccelerators),
     (
@@ -2375,7 +2392,15 @@ impl Image {
                 })
                 .collect();
         }
+        // DLLs may import callbacks from the executable by its resident module name.
+        let resident = word(h, 38)? as usize;
         let mut linker = Relocator {
+            executable: if resident == 0 {
+                &[]
+            } else {
+                name(h, resident)?
+            },
+            callbacks: Vec::new(),
             segments: &mut segments,
             libraries: &libraries,
             missing: &mut missing,
@@ -2438,6 +2463,8 @@ fn header(file: &[u8]) -> Result<Header<'_>> {
 
 type Fixups = Vec<(usize, usize, usize)>;
 struct Relocator<'a> {
+    executable: &'a [u8],
+    callbacks: Vec<Option<(u16, u16)>>,
     segments: &'a mut [Segment],
     libraries: &'a [dll::Library],
     missing: &'a mut Vec<Missing>,
@@ -2464,6 +2491,9 @@ impl Relocator<'_> {
         let mut exports = entries(h, count)?;
         for (sel, _) in exports.iter_mut().flatten() {
             *sel += base as u16 * 8;
+        }
+        if base == 0 && !libraries.is_empty() {
+            self.callbacks = exports.clone();
         }
         for (i, t, len) in tables {
             let b = &mut segments[base + i].bytes[..len];
@@ -2532,6 +2562,13 @@ impl Relocator<'_> {
                         resolve(&modules[m], v, by_name)
                             .map(|id| (GATE, id as u16))
                             .or_else(|| {
+                                if base != 0
+                                    && by_name.is_none()
+                                    && !self.executable.is_empty()
+                                    && self.executable.eq_ignore_ascii_case(&modules[m])
+                                {
+                                    return *self.callbacks.get(v as usize)?;
+                                }
                                 libraries
                                     .iter()
                                     .find(|l| l.name.eq_ignore_ascii_case(&modules[m]))?
