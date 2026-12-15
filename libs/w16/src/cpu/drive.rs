@@ -1,4 +1,4 @@
-//! Session-private C: root. Guest names never become native paths.
+//! Application-private C: root. Guest names never become native paths.
 //! NOTE.TXT is reserved for an explicit document grant.
 use super::*;
 use alloc::{
@@ -7,6 +7,7 @@ use alloc::{
 };
 #[derive(Default)]
 pub(super) struct Drive {
+    pub(super) media_descriptor: Option<u16>,
     pub(super) last_error: u16,
     pub(super) dta: Option<(u16, u16)>,
     matches: Vec<(String, u8, u32)>,
@@ -16,6 +17,10 @@ pub(super) struct Drive {
     pub(super) cwd: String,
     pub(super) files: BTreeMap<String, Vec<u8>>,
     pub(super) package: BTreeMap<String, Vec<u8>>,
+    hidden: BTreeSet<String>,
+    aliases: BTreeMap<u16, u16>,
+    parked: BTreeMap<u16, (String, usize, bool)>,
+    pub(super) handle: u16,
     active: Option<(String, usize, bool)>,
 }
 impl Drive {
@@ -34,13 +39,17 @@ impl Drive {
                 dir,
                 relative.to_ascii_uppercase().replace('/', "\\")
             );
-            if key.len() > 123 || files.contains_key(&key) {
+            if key.len() > 123 {
                 continue;
             }
             for (i, _) in key.match_indices('\\') {
                 self.dirs.insert(key[..i].into());
             }
-            self.package.insert(key, bytes);
+            if files.contains_key(&key) {
+                self.hidden.insert(key);
+            } else {
+                self.package.insert(key, bytes);
+            }
         }
         self.dirs.insert(dir.clone());
         self.install_dir = Some(dir.clone());
@@ -48,8 +57,152 @@ impl Drive {
         self.files = files;
     }
 
+    // DOS reserves 0..4 for devices and the resource stream uses 6.
+    fn available_handle(&self) -> Option<u16> {
+        (5..=21).find(|&h| {
+            h != 6
+                && (self.active.is_none() || h != self.handle)
+                && !self.parked.contains_key(&h)
+                && !self.aliases.contains_key(&h)
+        })
+    }
+    pub(super) fn duplicate(&mut self, h: u16) -> Option<u16> {
+        if !self.select(h) {
+            return None;
+        }
+        let copy = self.available_handle()?;
+        self.aliases.insert(copy, self.handle);
+        Some(copy)
+    }
+    pub(super) fn select(&mut self, h: u16) -> bool {
+        // Give the requested descriptor the live cursor. Other duplicates
+        // point to it, so closing either descriptor preserves the stream.
+        if let Some(old) = self.aliases.remove(&h) {
+            if !self.select(old) {
+                return false;
+            }
+            self.promote(old, h);
+            self.aliases.insert(old, h);
+            return true;
+        }
+        if h == self.handle {
+            return self.active.is_some();
+        }
+        let Some(entry) = self.parked.remove(&h) else {
+            return false;
+        };
+        if let Some(old) = self.active.replace(entry) {
+            self.parked.insert(self.handle, old);
+        }
+        self.handle = h;
+        true
+    }
+    pub(super) fn delete(&mut self, path: &str) -> bool {
+        if path == "NOTE.TXT" || self.is_open(path) {
+            return false;
+        }
+        if self.package.remove(path).is_some() {
+            self.hidden.insert(path.into());
+            return true;
+        }
+        self.files.remove(path).is_some()
+    }
+    pub(super) fn rename(&mut self, from: &str, to: String) -> bool {
+        if from == "NOTE.TXT"
+            || to == "NOTE.TXT"
+            || self.is_open(from)
+            || self.directory(&to)
+            || !self.parent_exists(&to)
+            || self.files.contains_key(&to)
+            || self.package.contains_key(&to)
+        {
+            return false;
+        }
+        if let Some(bytes) = self.files.remove(from) {
+            self.files.insert(to, bytes);
+            return true;
+        }
+        if let Some(bytes) = self.package.get(from)
+            && self.files.len() < 256
+            && self.files.values().map(Vec::len).sum::<usize>() + bytes.len() <= 8 * 1024 * 1024
+        {
+            self.files.insert(to, bytes.clone());
+            return self.delete(from);
+        }
+        false
+    }
+    // Private overlay, never native paths. Include INI files so moves and deletions survive stale legacy settings.
+    pub(super) fn snapshot(&self) -> Vec<u8> {
+        let mut out = b"W16D1".to_vec();
+        let mut put = |tag: u8, k: &str, v: &[u8]| {
+            if k == "TEMP" || k.starts_with("TEMP\\") || k == "NOTE.TXT" {
+                return;
+            }
+            out.extend([tag, k.len() as u8]);
+            out.extend((v.len() as u32).to_le_bytes());
+            out.extend_from_slice(k.as_bytes());
+            out.extend_from_slice(v);
+        };
+        for k in &self.hidden {
+            put(0, k, &[])
+        }
+        for k in &self.dirs {
+            put(1, k, &[])
+        }
+        for (k, v) in &self.files {
+            put(2, k, v)
+        }
+        out
+    }
+    pub(super) fn restore(&mut self, raw: &[u8]) -> Option<()> {
+        let mut data = raw.strip_prefix(b"W16D1")?;
+        let mut entries = Vec::new();
+        let mut total = 0;
+        while !data.is_empty() {
+            let tag = *data.first()?;
+            let at = 6 + *data.get(1)? as usize;
+            let size = u32::from_le_bytes(data.get(2..6)?.try_into().ok()?) as usize;
+            let key = core::str::from_utf8(data.get(6..at)?).ok()?;
+            if entries.len() >= 1024
+                || key.is_empty()
+                || key == "NOTE.TXT"
+                || key.starts_with("TEMP\\")
+                || self.path(&format!("C:\\{key}")).as_deref() != Some(key)
+                || tag > 2
+                || tag != 2 && size != 0
+                || size > 4194304
+            {
+                return None;
+            }
+            total += size;
+            if total > 8 * 1024 * 1024 {
+                return None;
+            }
+            entries.push((tag, key, data.get(at..at + size)?));
+            data = &data[at + size..];
+        }
+        self.dirs.clear();
+        self.files.clear();
+        for (tag, k, v) in entries {
+            match tag {
+                0 => {
+                    self.package.remove(k);
+                    self.hidden.insert(k.into());
+                }
+                1 => {
+                    self.dirs.insert(k.into());
+                }
+                _ => {
+                    self.package.remove(k);
+                    self.files.insert(k.into(), v.to_vec());
+                }
+            }
+        }
+        Some(())
+    }
     pub(super) fn is_open(&self, key: &str) -> bool {
-        self.active.as_ref().is_some_and(|(name, _, _)| name == key)
+        self.parked.values().any(|a| a.0 == key)
+            || self.active.as_ref().is_some_and(|(name, _, _)| name == key)
     }
     pub(super) fn save_private_file(&mut self, path: String, data: &[u8]) -> bool {
         if path.is_empty()
@@ -67,7 +220,7 @@ impl Drive {
                 .map(|(_, v)| v.len())
                 .sum::<usize>()
                 + data.len()
-                > 3 * 1024 * 1024
+                > 8 * 1024 * 1024
         {
             return false;
         }
@@ -75,9 +228,9 @@ impl Drive {
         true
     }
     pub fn open(&mut self, path: &str, create: bool, host: &mut impl Host) -> bool {
-        if self.active.is_some() {
+        let Some(h) = self.available_handle() else {
             return false;
-        }
+        };
         let Some(path) = self.path(path) else {
             return false;
         };
@@ -85,25 +238,45 @@ impl Drive {
             return false;
         }
         let path = path.as_str();
+        if self.is_open(path) {
+            return false;
+        }
         if path == "NOTE.TXT" {
             if !host.open_document(path, create) {
                 return false;
             }
         } else if create {
-            if self.package.contains_key(path) {
+            if self.files.len() >= 256 && !self.files.contains_key(path) {
                 return false;
             }
-            if self.files.len() >= 16 && !self.files.contains_key(path) {
+            if self.package.contains_key(path) {
                 return false;
             }
             self.files.insert(path.into(), Vec::new());
         } else if !self.files.contains_key(path) && !self.package.contains_key(path) {
             return false;
         }
+        if let Some(old) = self.active.take() {
+            self.parked.insert(self.handle, old);
+        }
+        self.handle = h;
         self.active = Some((path.into(), 0, create));
         true
     }
+    fn promote(&mut self, old: u16, new: u16) {
+        for target in self.aliases.values_mut() {
+            if *target == old {
+                *target = new
+            }
+        }
+        self.handle = new;
+    }
     pub fn close(&mut self, host: &mut impl Host) -> bool {
+        if let Some((&next, _)) = self.aliases.iter().find(|(_, v)| **v == self.handle) {
+            self.aliases.remove(&next);
+            self.promote(self.handle, next);
+            return true;
+        }
         self.active
             .take()
             .is_some_and(|(name, _, _)| name != "NOTE.TXT" || host.close_document())
@@ -128,6 +301,8 @@ impl Drive {
             bytes.len() as i64
         } else if name.starts_with("TEMP\\") {
             2 * 1024 * 1024
+        } else if self.install_dir.is_some() {
+            4194304
         } else {
             65535
         };
@@ -148,6 +323,8 @@ impl Drive {
         let end = *pos + src.len();
         let limit = if name.starts_with("TEMP\\") {
             2 * 1024 * 1024
+        } else if self.install_dir.is_some() {
+            4194304
         } else {
             65535
         };
@@ -159,7 +336,7 @@ impl Drive {
                 .map(|(_, v)| v.len())
                 .sum::<usize>()
                 + end
-                > 3 * 1024 * 1024
+                > 8 * 1024 * 1024
         {
             return None;
         }
@@ -220,7 +397,7 @@ impl Drive {
                 || part.ends_with([' ', '.'])
                 || !part
                     .bytes()
-                    .all(|x| x.is_ascii_alphanumeric() || b"._- ".contains(&x))
+                    .all(|x| x.is_ascii_alphanumeric() || b"._- ~".contains(&x))
             {
                 return None;
             }
@@ -273,7 +450,7 @@ impl Drive {
     }
     fn ini(&self, path: &str, section: &str, key: &str) -> Option<&str> {
         let mut active = false;
-        for line in core::str::from_utf8(self.files.get(path)?)
+        for line in core::str::from_utf8(self.files.get(path).or_else(|| self.package.get(path))?)
             .ok()?
             .lines()
             .map(str::trim)
@@ -299,8 +476,9 @@ impl Drive {
         if !self.parent_exists(&path)
             || self.directory(&path)
             || path == "NOTE.TXT"
-            || self.active.as_ref().is_some_and(|a| a.0 == path)
-            || (self.files.len() >= 16 && !self.files.contains_key(&path))
+            || self.is_open(&path)
+            || (self.files.keys().filter(|k| k.ends_with(".INI")).count() >= 16
+                && !self.files.contains_key(&path))
             || section.is_empty()
             || section.contains(['[', ']', '\n', '\r'])
             || key.is_some_and(|k| k.is_empty() || k.contains(['=', '\n', '\r', '[']))
@@ -308,8 +486,12 @@ impl Drive {
         {
             return false;
         }
-        let Ok(old) = core::str::from_utf8(self.files.get(&path).map_or(&[][..], Vec::as_slice))
-        else {
+        let Ok(old) = core::str::from_utf8(
+            self.files
+                .get(&path)
+                .or_else(|| self.package.get(&path))
+                .map_or(&[][..], Vec::as_slice),
+        ) else {
             return false;
         };
         let mut new = String::new();
@@ -347,6 +529,9 @@ impl Drive {
         }
         if new.len() > 65535 {
             return false;
+        }
+        if self.package.remove(&path).is_some() {
+            self.hidden.insert(path.clone());
         }
         self.files.insert(path, new.into_bytes());
         true
@@ -452,20 +637,19 @@ impl Cpu {
         let val = if number { (0, 0) } else { self.ptr()? };
         let k = self.ptr()?;
         let sec = self.ptr()?;
+        // Profile API parameters are ANSI, including arbitrary high bytes
+        // in the fallback string used to detect an absent setting.
+        let ansi = |p| -> Result<String> { Ok(clipboard::decode(self.string_bytes(p)?)) };
         let section = if sec == (0, 0) {
             String::new()
         } else {
-            String::from(self.string(sec)?)
+            ansi(sec)?
         };
-        let key = if k == (0, 0) {
-            None
-        } else {
-            Some(String::from(self.string(k)?))
-        };
+        let key = if k == (0, 0) { None } else { Some(ansi(k)?) };
         let value = if val == (0, 0) {
             None
         } else {
-            Some(String::from(self.string(val)?))
+            Some(ansi(val)?)
         };
         if !write && !number && host.audio_available() {
             let device = match path.as_deref() {
@@ -506,8 +690,17 @@ impl Cpu {
                 .and_then(|s| s.parse::<i32>().ok())
                 .map_or(default, |n| n as u16));
         }
+        if cap == 0 {
+            return Ok(0);
+        }
         let text = String::from(found.or(value.as_deref()).unwrap_or_default());
-        self.put_string(out, cap, &text)
+        let n = text.chars().take(cap - 1).count();
+        let buf = self.buffer(out, n + 1)?;
+        for (dst, c) in buf[..n].iter_mut().zip(text.chars()) {
+            *dst = clipboard::encode(c)
+        }
+        buf[n] = 0;
+        Ok(n as u16)
     }
     pub(super) fn legacy_open(&mut self, host: &mut impl Host) -> Result<u16> {
         let mode = self.pop()?;
@@ -532,9 +725,7 @@ impl Cpu {
         let ok = if mode & 0x100 != 0 {
             return Ok(0);
         } else if mode & 0x200 != 0 {
-            name != "NOTE.TXT"
-                && self.drive.active.as_ref().is_none_or(|a| a.0 != name)
-                && self.drive.files.remove(&name).is_some()
+            name != "NOTE.TXT" && self.drive.delete(&name)
         } else if mode & 0x1000 == 0 && mode & 3 != 0 {
             if name == "NOTE.TXT" || mode & 3 == 3 || !self.drive.open(&full, false, host) {
                 false
@@ -554,7 +745,11 @@ impl Cpu {
         if mode & 0x4000 != 0 && mode & 0x200 == 0 {
             self.drive.close(host);
         }
-        Ok(5)
+        Ok(if mode & 0x200 != 0 {
+            5
+        } else {
+            self.drive.handle
+        })
     }
 }
 
@@ -629,7 +824,7 @@ impl Drive {
             add(name, 32, file.len() as u32)
         }
         for (name, file) in &self.package {
-            add(name, 33, file.len() as u32)
+            add(name, 32, file.len() as u32)
         }
         self.matches.reverse();
     }

@@ -78,8 +78,7 @@ fn translate(path: &str, linux: bool, apps: &[String]) -> String {
         return "Explicit --document or --replace grant only".into();
     }
     if name.is_empty() {
-        return "Session-private DOS root. File Manager browses the launch folder separately."
-            .into();
+        return "Private DOS root. Installed apps save changes in their own .drive.".into();
     }
     if !name.split('\\').all(leaf) {
         return "No direct mapping for this name".into();
@@ -90,11 +89,11 @@ fn translate(path: &str, linux: bool, apps: &[String]) -> String {
             return format!("{root}{folder}/.settings after clean exit");
         }
         return format!(
-            "Package source {root}{} (no direct DOS write access)",
+            "Source {root}{} • changes in {root}{folder}/.drive",
             name.replace('\\', "/")
         );
     }
-    "Private DOS memory, no direct native pathname".into()
+    "Private DOS storage (.drive for installed apps, TEMP is temporary)".into()
 }
 impl App for Inspector {
     type Msg = Msg;
@@ -203,7 +202,7 @@ fn main() -> i32 {
                                 let path = format!("{root}/{name}/{exe}");
                                 b.button(&format!("Run {exe}")).on_click(Msg::Launch(path.clone()));
                                 b.label(&format!("C:\\{name}   →   {root}/{name}")).wrap();
-                                b.caption(&format!("{detail}   ·   {root}/{name}/.settings"));
+                                b.caption(&format!("{detail}   ·   {root}/{name}/.settings and .drive"));
                             }
                             b.heading("Drive and environment");
                             for line in [
@@ -212,7 +211,7 @@ fn main() -> i32 {
                                 "WINFILE browser root   →   folder containing WINFILE.EXE, usually /shared (read only).",
                                 "Imports   →   built-in APIs, then sibling DLLs. Program Manager launches sibling EXEs.",
                                 "NOTE.TXT   →   the selected document. Replacing a file requires --replace.",
-                                "Installed apps save INI and registry data on clean exit. Other DOS writes are temporary.",
+                                "Clean exit saves files in .drive and settings in .settings. TEMP is discarded.",
                                 "Shell lookup   PATH and WINDIR = C:\\    TEMP and TMP = C:\\TEMP",
                             ] {
                                 b.label(line).wrap();

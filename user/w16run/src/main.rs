@@ -302,12 +302,11 @@ impl App for Edit {
                     self.paste_text = Some((id, s));
                     [0x111, id, 0, 0]
                 }
-                CanvasEvent::KeyDown {
-                    key: Key::Backspace,
-                    ..
-                } => [0x100, 8, 1, 0],
-                CanvasEvent::KeyDown { key, .. } if !matches!(key, Key::Char(_) | Key::Enter) => {
+                CanvasEvent::KeyDown { key, .. } | CanvasEvent::KeyUp { key, .. } => {
                     let vk = match key {
+                        Key::Backspace => 8,
+                        Key::Enter => 13,
+                        Key::Char(c) => c.to_ascii_uppercase() as u16,
                         Key::Left => 37,
                         Key::Right => 39,
                         Key::Up => 38,
@@ -323,22 +322,17 @@ impl App for Edit {
                         Key::F(n @ 1..=12) => 0x6f + n as u16,
                         _ => return,
                     };
-                    [0x100, vk, 1, 0]
+                    if matches!(e, CanvasEvent::KeyUp { .. }) {
+                        [0x101, vk, 1, 0xc000]
+                    } else {
+                        [0x100, vk, 1, 0]
+                    }
                 }
                 CanvasEvent::Resized(_) => {
                     self.viewport.draw(ui, self.area, &self.drawing);
                     return;
                 }
-                CanvasEvent::KeyDown {
-                    key: Key::Enter, ..
-                } => [0x100, 13, 1, 0],
                 CanvasEvent::Text(c) if c as u32 <= 65535 => [0x102, c as u16, 1, 0],
-                CanvasEvent::KeyDown {
-                    key: Key::Char(c), ..
-                } => [0x100, c.to_ascii_uppercase() as u16, 1, 0],
-                CanvasEvent::KeyUp {
-                    key: Key::Char(c), ..
-                } => [0x101, c.to_ascii_uppercase() as u16, 1, 0xc000],
                 CanvasEvent::PointerDown {
                     pos,
                     button: MouseButton::Left,
@@ -359,6 +353,7 @@ impl App for Edit {
                     button: MouseButton::Right,
                     ..
                 } => [0x205, 0, pos.x as u16, pos.y as u16],
+                CanvasEvent::Scroll { dy, .. } if dy != 0 => [0x20a, u16::from(dy < 0), 0, 0],
                 CanvasEvent::PointerMove { pos, dragging } => {
                     [0x200, dragging as u16, pos.x as u16, pos.y as u16]
                 }
@@ -440,6 +435,7 @@ fn api_label(module: &[u8], name: &[u8], ordinal: u16) -> String {
 }
 
 struct Desktop<'a> {
+    bitmap_glyphs: core::cell::RefCell<yarixos_gfx::GlyphCache>,
     icon: Option<alloc::boxed::Box<[u32; 1024]>>,
     warnings_left: u8,
     transport: Option<WindowSession<transport::Transport>>,
@@ -470,6 +466,52 @@ impl Drop for Desktop<'_> {
     }
 }
 impl Host for Desktop<'_> {
+    fn bitmap_text(
+        &self,
+        pixels: &mut [u32],
+        stride: usize,
+        [x, y]: [i32; 2],
+        text: &str,
+        height: u16,
+        fixed: bool,
+        color: u32,
+    ) -> bool {
+        let Ok(fonts) = yarixos_app::fonts() else {
+            return false;
+        };
+        let rows = pixels.len() / stride;
+        let Some(mut surface) =
+            yarixos_gfx::Surface::from_slice(pixels, stride as i32, rows as i32, stride)
+        else {
+            return false;
+        };
+        let style = visual::guest_style(fonts, height as f32, fixed, color);
+        yarixos_gfx::draw_text(
+            &mut surface.canvas(),
+            &mut self.bitmap_glyphs.borrow_mut(),
+            &style,
+            yarixos_gfx::Point::new(x, y + height as i32 * 4 / 5),
+            text,
+        );
+        for v in pixels
+            .iter_mut()
+            .skip(y.max(0) as usize * stride)
+            .take((height as usize + 4) * stride)
+        {
+            *v &= 0xffffff;
+        }
+        true
+    }
+    fn text_width(&self, text: &str, height: u16, fixed: bool) -> u16 {
+        let Ok(fonts) = yarixos_app::fonts() else {
+            return (text.len() as u16).saturating_mul(height / 2);
+        };
+        let style = visual::guest_style(fonts, height as f32, fixed, 0);
+        (yarixos_gfx::measure(&style, text) + 0.5) as u16
+    }
+    fn registration(&mut self) -> Option<Vec<u8>> {
+        install::read(&alloc::format!("{}/W16RUN.REG", self.dir), 65536)
+    }
     fn package_files(&mut self) -> Vec<(String, Vec<u8>)> {
         install::snapshot(self.dir)
     }
@@ -506,6 +548,26 @@ impl Host for Desktop<'_> {
             state
         };
         Some((folder.into(), state))
+    }
+    fn load_drive(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let p = alloc::format!("{}/.drive", self.dir);
+        if !yarixos_rt::fs::exists(&p) {
+            return Ok(None);
+        }
+        install::read(&p, 9 * 1024 * 1024)
+            .map(Some)
+            .ok_or(Error::Format)
+    }
+    fn save_drive(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        let p = alloc::format!("{}/.drive", self.dir);
+        yarixos_rt::fs::write_atomic(&p, bytes).map_err(|_| {
+            event(
+                self.executable,
+                "Warning",
+                format_args!("Could not save private DOS drive"),
+            );
+            Error::Limit
+        })
     }
     fn save_settings(&mut self, state: yarixos_w16::package::Settings) {
         let path = alloc::format!("{}/.settings", self.dir);
@@ -996,7 +1058,11 @@ impl Host for Desktop<'_> {
             } else {
                 (640, 480)
             };
-            let h = if self.executable.eq_ignore_ascii_case("CARDFILE.EXE") {
+            // The guest size describes its client canvas. Reserve the menu
+            // row separately to avoid resampling glyphs at fractional scale.
+            let h = if !editor && classic && !frame.commands.is_empty()
+                || self.executable.eq_ignore_ascii_case("CARDFILE.EXE")
+            {
                 h + 22
             } else {
                 h
@@ -1545,7 +1611,7 @@ fn main() -> i32 {
     let sibling_dll = |module: &str| {
         let f = File::open(&alloc::format!("{dir}/{module}.DLL")).ok()?;
         let len = f.metadata().ok()?.len();
-        if len > 512 * 1024 {
+        if len > 1024 * 1024 {
             return None;
         }
         let mut buf = alloc::vec![0;len as usize];
@@ -1575,6 +1641,7 @@ fn main() -> i32 {
             Ok(0)
         } else {
             let mut desktop = Desktop {
+                bitmap_glyphs: core::cell::RefCell::new(yarixos_gfx::GlyphCache::new(32768)),
                 icon,
                 transport: None,
                 audio: None,

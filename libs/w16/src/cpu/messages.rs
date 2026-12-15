@@ -14,6 +14,7 @@ pub(super) struct Messages {
     pub(super) caret: Option<Caret>,
     pub(super) interval: u16,
     idle_peek: u8,
+    pub(super) click: Option<(u16, u16, u16, u64)>,
     queue: VecDeque<Msg>,
     timers: Vec<Timer>,
     pub(super) selection: (usize, usize),
@@ -94,7 +95,9 @@ impl Cpu {
         if c.destroyed {
             return false;
         }
-        if c.proc == (0, 0) || !c.visible || self.messages.queue.iter().any(|m| m[..2] == [id, 15])
+        if (c.proc == (0, 0) && c.list.is_none())
+            || !c.visible
+            || self.messages.queue.iter().any(|m| m[..2] == [id, 15])
         {
             return true;
         }
@@ -292,7 +295,7 @@ impl Cpu {
             _ => Err(Error::UnsupportedWindow),
         }
     }
-    fn input_budget(&self) -> usize {
+    pub(super) fn input_budget(&self) -> usize {
         self.image.step_budget().max(INPUT_STEPS)
     }
     pub(super) fn message_call(&mut self, op: Api, host: &mut impl Host) -> Result<u16> {
@@ -407,7 +410,7 @@ impl Cpu {
                 {
                     self.invoke(c.proc, id, msg, wp, lp, host)
                 } else {
-                    Ok(0)
+                    self.default_window(id, msg, wp, lp, host)
                 }
             }
             SetTimer | KillTimer => {
@@ -445,6 +448,12 @@ impl Cpu {
                 });
                 Ok(id)
             }
+            GetInputState => Ok(self
+                .messages
+                .queue
+                .iter()
+                .any(|e| matches!(e[1], 0x100..=0x109|0x201..=0x209))
+                as u16),
             GetMessage | PeekMessage | WaitMessage => {
                 let waiting = matches!(op, WaitMessage);
                 let peek = matches!(op, PeekMessage);
@@ -531,7 +540,7 @@ impl Cpu {
                     }
                     if !self.user.visible
                         || !self.user.frame
-                        || (self.depth != 0 && self.user.capture == 0 && !waiting)
+                        || (peek && self.depth != 0 && self.user.capture == 0 && !waiting)
                     {
                         if peek {
                             return Ok(0);
@@ -660,7 +669,27 @@ impl Cpu {
                         if matches!(msg, 0x200..=0x205) {
                             self.user.pointer = [lo, hi];
                         }
-                        let event = if msg == 0x233 {
+                        let mut event = if msg == 0x20a {
+                            let [x, y] = self.user.pointer;
+                            let mut target = self.child_event(0x200, 0, x, y);
+                            if !self
+                                .user
+                                .children
+                                .get(target[0].wrapping_sub(0x400) as usize)
+                                .is_some_and(|c| c.list.is_some())
+                            {
+                                target[0] = self.user.focus;
+                            }
+                            if !self
+                                .user
+                                .children
+                                .get(target[0].wrapping_sub(0x400) as usize)
+                                .is_some_and(|c| c.list.is_some())
+                            {
+                                continue;
+                            }
+                            [target[0], 0x115, wp, 0, 0]
+                        } else if msg == 0x233 {
                             self.remaining = self.input_budget();
                             let Some((name, bytes)) = host.take_drop() else {
                                 continue;
@@ -672,8 +701,32 @@ impl Cpu {
                         } else {
                             self.child_event(msg, wp, lo, hi)
                         };
+                        if msg == 0x201
+                            && self
+                                .user
+                                .children
+                                .get(event[0].wrapping_sub(0x400) as usize)
+                                .is_some_and(|c| c.list.is_some())
+                        {
+                            let h = event[0];
+                            let now = host.millis();
+                            if self.messages.click.is_some_and(|(old, x, y, t)| {
+                                old == h
+                                    && lo.abs_diff(x) <= 4
+                                    && hi.abs_diff(y) <= 4
+                                    && now.saturating_sub(t) <= 500
+                            }) {
+                                event[1] = 0x203;
+                                self.messages.click = None;
+                            } else {
+                                self.messages.click = Some((h, lo, hi, now))
+                            }
+                        }
                         if msg == 0x201 && self.user.mdi {
                             self.activate_mdi(event[0]);
+                        }
+                        if event == [0; 5] {
+                            continue;
                         }
                         self.messages.queue.push_back(event);
 
@@ -694,6 +747,22 @@ impl Cpu {
                 let [x, y] = self.user.pointer;
                 let time = host.millis() as u32;
                 self.user.last_time = time;
+                if remove && matches!(event[1], 0x201..=0x209) {
+                    let button = match event[1] {
+                        0x201..=0x203 => 1,
+                        0x204..=0x206 => 2,
+                        _ => 4,
+                    };
+                    let keys = self
+                        .user
+                        .keys
+                        .get_or_insert_with(|| alloc::boxed::Box::new([0; 256]));
+                    keys[button] = if matches!(event[1], 0x202 | 0x205 | 0x208) {
+                        0
+                    } else {
+                        128
+                    };
+                }
                 if remove && matches!(event[1], 0x100 | 0x101 | 0x104 | 0x105) && event[2] < 256 {
                     let keys = self
                         .user

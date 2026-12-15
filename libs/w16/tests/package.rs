@@ -26,11 +26,18 @@ fn bounded_settings_round_trip() {
 
 #[derive(Default)]
 struct Guest {
+    resources: Vec<(String, Vec<u8>)>,
     frame: bool,
     closed: bool,
     saved: bool,
 }
 impl Host for Guest {
+    fn package_files(&mut self) -> Vec<(String, Vec<u8>)> {
+        (0..12)
+            .map(|i| (format!("TEST{i}.TXT"), vec![1, 2]))
+            .chain(self.resources.iter().cloned())
+            .collect()
+    }
     fn image_name(&self) -> &str {
         "TCMD16.EXE"
     }
@@ -38,7 +45,7 @@ impl Host for Guest {
         let mut settings = Settings::default();
         settings.ini.insert(
             "TOTALCMD\\WINCMD.INI".into(),
-            b"[CONFIGURATION]\r\nINSTALLDIR=C:\\TOTALCMD\r\n".to_vec(),
+            b"[CONFIGURATION]\r\nINSTALLDIR=C:\\TOTALCMD\r\nFirstTime=0\r\n[left]\r\npath=C:\\TOTALCMD\\\r\n[right]\r\npath=C:\\\r\n".to_vec(),
         );
         Some(("TOTALCMD".into(), settings))
     }
@@ -51,6 +58,42 @@ impl Host for Guest {
     }
     fn input(&mut self, f: Frame<'_>, deadline: Option<u64>) -> Result<Input, Error> {
         assert!(f.title.contains("Total Commander"));
+        if deadline.is_none() && !self.closed {
+            // The guest positions each caption with a separate viewport.
+            // A label recorded outside its effective clip is invisible.
+            use yarixos_w16::Draw;
+            // The real owner-draw callback copies a color strip from the
+            // memory DC. Blank button frames alone must not pass.
+            assert!(
+                f.drawing.iter().any(|op| matches!(op,
+                    Draw::Bitmap(_,y,w,pixels) if *y<30 && *w>=320 &&
+                    pixels.iter().filter(|&&p| (p>>16)&255 != p&255).count()>50
+                )),
+                "no colored toolbar bitmap"
+            );
+            let mut clip = None;
+            let mut visible = Vec::new();
+            for op in f.drawing {
+                match op {
+                    Draw::Clip(area) => clip = *area,
+                    Draw::Text(x, y, s, ..) | Draw::FixedText(x, y, s, ..)
+                        if clip.is_none_or(|[l, t, r, b]| {
+                            (l..r).contains(x) && (t..b).contains(y)
+                        }) =>
+                    {
+                        visible.push(s.as_str())
+                    }
+                    _ => {}
+                }
+            }
+            for label in ["F3 View", "F5 Copy", "F8 Delete", "Alt+F4 Exit"] {
+                assert!(visible.contains(&label), "{label}");
+            }
+            // Only the guest knows which item belongs to each drive view.
+            for label in ["test0", "test10", "[totalcmd]"] {
+                assert!(f.drawing.iter().any(|o|matches!(o,yarixos_w16::Draw::Text(_,_,s,..) if s.eq_ignore_ascii_case(label))),"{label}");
+            }
+        }
         self.frame = true;
         if !self.closed && deadline.is_none() {
             self.closed = true;
@@ -69,6 +112,7 @@ fn install_and_run() {
     let dir = std::path::Path::new("../../Shared/tc16v658");
     let plan = Plan::parse(&std::fs::read(dir.join("INSTALL.INF")).unwrap()).unwrap();
     let mut budget = 12 * 1024 * 1024;
+    let mut host = Guest::default();
     let mut exe = Vec::new();
     let mut manual = false;
     let mut count = 0;
@@ -80,6 +124,9 @@ fn install_and_run() {
                 assert!(text.contains("Total Commander") && text.len() > 100000);
                 assert!(yarixos_w16::help::text(&v[..v.len() / 2]).is_none());
                 manual = true;
+            }
+            if matches!(p, "DEFAULT.BAR" | "WCMICONS.DLL") {
+                host.resources.push((p.into(), v.to_vec()));
             }
             if p == plan.program {
                 exe = v.to_vec()
@@ -94,7 +141,7 @@ fn install_and_run() {
     let icon = yarixos_w16::icon::application_icon(&exe).unwrap();
     assert!(icon.iter().any(|&p| p == 0));
     assert!(icon.iter().any(|&p| p >> 24 == 255));
-    let mut host = Guest::default();
+    assert_eq!(host.resources.len(), 2);
     assert_eq!(Image::probe(&exe).unwrap().run_diagnostic(&mut host), Ok(0));
     assert!(host.frame && host.closed && host.saved);
 }

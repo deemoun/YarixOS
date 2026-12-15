@@ -1102,3 +1102,332 @@ fn subclassed_control_can_query_original_caption() {
     assert_eq!(c.invoke(proc, h, 0xd, 4, (ds, 128), &mut host), Ok(3));
     assert_eq!(c.string((ds, 128)), Ok("Ope"));
 }
+
+#[test]
+fn list_selection_and_subclass_forwarding() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let h = c
+        .add_child(Child::new(
+            String::new(),
+            (0, 0),
+            7,
+            1,
+            "LISTBOX",
+            (0x1000, 8),
+            [1, 2, 90, 48],
+        ))
+        .unwrap();
+    c.buffer((ds, 32), 4).unwrap().copy_from_slice(b"abc\0");
+    for i in 0..3 {
+        assert_eq!(
+            call(&mut c, Api::SendMessage, &[h, 0x401, 0, ds, 32], &mut host),
+            i
+        );
+    }
+    call(&mut c, Api::SendMessage, &[h, 0x41c, 1, 2, 1], &mut host);
+    assert_eq!(
+        call(&mut c, Api::SendMessage, &[h, 0x411, 0, 0, 0], &mut host),
+        2
+    );
+    let old = call(&mut c, Api::SetWindowLong, &[h, 0xfffc, 7, 12], &mut host);
+    assert_eq!(c.reg[2], GATE);
+    assert_eq!(
+        call(
+            &mut c,
+            Api::CallWindowProc,
+            &[GATE, old, h, 0x40c, 0, 0, 0],
+            &mut host
+        ),
+        3
+    );
+}
+#[test]
+fn combo_popup_hit_and_selection() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let h = c
+        .add_child(Child::new(
+            String::new(),
+            (0, 0),
+            7,
+            1,
+            "COMBOBOX",
+            (0x1000, 3),
+            [1, 2, 90, 18],
+        ))
+        .unwrap();
+    c.buffer((ds, 32), 4).unwrap().copy_from_slice(b"abc\0");
+    for i in 0..2 {
+        assert_eq!(
+            call(&mut c, Api::SendMessage, &[h, 0x403, 0, ds, 32], &mut host),
+            i
+        );
+    }
+    call(&mut c, Api::SendMessage, &[h, 0x40f, 1, 0, 0], &mut host);
+    let [target, msg, wp, lo, hi] = c.child_event(0x201, 0, 15, 40);
+    assert_eq!(target, h);
+    call(
+        &mut c,
+        Api::SendMessage,
+        &[target, msg, wp, hi, lo],
+        &mut host,
+    );
+    assert_eq!(
+        call(&mut c, Api::SendMessage, &[h, 0x407, 0, 0, 0], &mut host),
+        1
+    );
+    assert_eq!(
+        call(&mut c, Api::SendMessage, &[h, 0x417, 0, 0, 0], &mut host),
+        0
+    );
+}
+#[test]
+fn toolbar_uses_bitmap_resource_and_guest_command() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let dib = vec![12, 0, 0, 0, 1, 0, 1, 0, 1, 0, 24, 0, 3, 2, 1, 0];
+    c.image.strings.push((0x8002, 42, dib));
+    c.buffer((ds, 32), 12)
+        .unwrap()
+        .copy_from_slice(&[0, 0, 77, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+    let h = call(
+        &mut c,
+        Api::CreateToolbar,
+        &[1, 0x1000, 0, 9, 1, 1, 42, ds, 32, 1],
+        &mut host,
+    );
+    assert_eq!(h, 0x400);
+    assert!(matches!(&c.user.children[0].ops[1],Draw::Bitmap(_,_,1,p) if p==&[0x010203]));
+    assert_eq!(c.child_event(0x202, 0, 10, 8), [1, 0x111, 77, 0, 0]);
+}
+
+#[test]
+fn direct_child_text_survives_begin_paint_and_fonts_are_scoped() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let h = c
+        .add_child(Child::new(
+            String::new(),
+            (0, 0),
+            2,
+            1,
+            "PANEL",
+            (0x1000, 0),
+            [1, 1, 200, 40],
+        ))
+        .unwrap();
+    c.buffer((ds, 32), 5).unwrap().copy_from_slice(b"View\0");
+    call(&mut c, Api::SendMessage, &[h, 0x30, 510, 0, 0], &mut host);
+    call(&mut c, Api::GetDC, &[h], &mut host);
+    call(&mut c, Api::TextOut, &[h, 2, 3, ds, 32, 4], &mut host);
+    call(&mut c, Api::ReleaseDC, &[h, h], &mut host);
+    call(&mut c, Api::BeginPaint, &[h, ds, 128], &mut host);
+    call(&mut c, Api::EndPaint, &[h, ds, 128], &mut host);
+    assert!(matches!(&c.user.children[0].ops[..],[Draw::FixedText(2,3,s,..)] if s=="View"));
+    call(&mut c, Api::TextOut, &[1, 2, 3, ds, 32, 4], &mut host);
+    assert!(matches!(c.graphics.ops.last(), Some(Draw::Text(..))));
+}
+#[test]
+fn modal_focus_skips_noninteractive_controls() {
+    let mut t = Template::popup(&[
+        (1, "First".into()),
+        (2, "Second".into()),
+        (3, "Third".into()),
+    ]);
+    t.controls[0].visible = false;
+    t.controls[1].enabled = false;
+    t.focused = Some(1);
+    assert_eq!(t.focus_index(), Some(2));
+    t.controls[2].enabled = false;
+    assert_eq!(t.focus_index(), None);
+}
+
+#[test]
+fn popup_keeps_mouse_and_escape_out_of_background_list() {
+    let mut c = cpu();
+    let list = c
+        .add_child(Child::new(
+            String::new(),
+            (0, 0),
+            1,
+            1,
+            "LISTBOX",
+            (0x1000, 0),
+            [0, 0, 300, 280],
+        ))
+        .unwrap();
+    c.user.focus = list;
+    let form = c
+        .add_child(Child::new(
+            "Dialog".into(),
+            (7, 2),
+            0,
+            1,
+            "FORM",
+            (0x90c0, 0),
+            [80, 60, 150, 90],
+        ))
+        .unwrap();
+    let cancel = c
+        .add_child(Child::new(
+            "Cancel".into(),
+            (0, 0),
+            2,
+            form,
+            "BUTTON",
+            (0x5000, 0),
+            [20, 30, 50, 24],
+        ))
+        .unwrap();
+    assert_eq!(c.child_event(0x201, 1, 8, 8), [0; 5]);
+    assert_eq!(c.child_event(0x100, 27, 0, 0), [form, 0x111, 2, cancel, 0]);
+    c.user.children[(form - 0x400) as usize].visible = false;
+    assert_eq!(c.child_event(0x201, 1, 8, 8)[0], list);
+}
+
+#[test]
+fn installed_drive_roundtrips_two_handles_move_and_delete() {
+    let fresh = || {
+        let mut d = drive::Drive::default();
+        d.mount(
+            "APP".into(),
+            Default::default(),
+            vec![
+                ("A.TXT".into(), b"abc".to_vec()),
+                ("B.TXT".into(), b"def".to_vec()),
+                ("C.TXT".into(), vec![42]),
+            ],
+        );
+        d
+    };
+    let mut d = fresh();
+    let mut host = Mock::default();
+    assert!(d.open("A.TXT", false, &mut host));
+    let src = d.handle;
+    assert!(d.open(r"C:\COPY.TXT", true, &mut host));
+    let dst = d.handle;
+    assert!(d.select(src));
+    let bytes = d.read(10, &mut host).unwrap();
+    assert!(d.select(dst));
+    assert_eq!(d.write(&bytes, &mut host), Some(3));
+    assert!(d.close(&mut host));
+    assert!(d.select(src) && d.close(&mut host));
+    assert!(d.rename(r"APP\B.TXT", "MOVED.TXT".into()));
+    assert!(d.delete(r"APP\C.TXT"));
+    let raw = d.snapshot();
+    let mut restored = fresh();
+    assert!(restored.restore(&raw[..raw.len() - 1]).is_none());
+    assert_eq!(restored.package.len(), 3);
+    restored.restore(&raw).unwrap();
+    assert_eq!(restored.files["COPY.TXT"], b"abc");
+    assert_eq!(restored.files["MOVED.TXT"], b"def");
+    assert_eq!(restored.package.len(), 1);
+    assert_eq!(restored.package[r"APP\A.TXT"], b"abc");
+    assert_eq!(restored.snapshot(), raw);
+}
+
+#[test]
+fn secondary_local_heap_and_dgroup_boundary() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    c.image.stack_size = 32;
+    call(&mut c, Api::InitTask, &[], &mut host);
+    assert_eq!(c.read_at((ds, 14), 0), Ok(c.image.sp));
+    let seg = call(&mut c, Api::GlobalAlloc, &[0, 0, 512], &mut host);
+    assert_ne!(seg, 0);
+    assert_eq!(call(&mut c, Api::LocalInit, &[seg, 32, 512], &mut host), 1);
+    c.image.ds = seg;
+    let ptr = call(&mut c, Api::LocalAlloc, &[0, 40], &mut host);
+    assert_eq!(ptr, 32);
+    assert_eq!(call(&mut c, Api::LocalAlloc, &[0, 512], &mut host), 0);
+    c.image.ds = ds;
+    assert_eq!(call(&mut c, Api::GlobalFree, &[seg], &mut host), 0);
+}
+
+#[test]
+fn core_palette_and_logfont_roundtrip() {
+    let mut c = cpu();
+    let ds = c.image.ds;
+    let mut h = Mock::default();
+    c.buffer((ds, 128), 18)
+        .unwrap()
+        .copy_from_slice(&[12, 0, 0, 0, 2, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3]);
+    c.buffer((ds, 160), 4)
+        .unwrap()
+        .copy_from_slice(&[128, 0, 0, 0]);
+    let bitmap = call(
+        &mut c,
+        Api::CreateDIBitmap,
+        &[1, ds, 128, 0, 4, ds, 160, ds, 128, 0],
+        &mut h,
+    );
+    assert_eq!(
+        c.graphics.bitmaps[(bitmap - 600) as usize]
+            .as_ref()
+            .unwrap()
+            .1,
+        [0x030201, 0]
+    );
+    let mut font = [0u8; 50];
+    font[0] = 13;
+    font[18..25].copy_from_slice(b"Courier");
+    c.buffer((ds, 128), 50).unwrap().copy_from_slice(&font);
+    let id = call(&mut c, Api::CreateFontIndirect, &[ds, 128], &mut h);
+    assert_eq!(call(&mut c, Api::GetObject, &[id, 50, ds, 200], &mut h), 50);
+    assert_eq!(c.buffer((ds, 200), 50).unwrap(), font);
+}
+
+#[test]
+fn duplicate_descriptors_share_position_and_close_independently() {
+    let mut d = drive::Drive::default();
+    let mut h = Mock::default();
+    assert!(d.open("~WRF0001.tmp", true, &mut h));
+    let original = d.handle;
+    let alias = d.duplicate(original).unwrap();
+    assert!(d.select(alias));
+    assert_eq!(d.write(b"abc", &mut h), Some(3));
+    assert!(d.select(original));
+    assert_eq!(d.seek(0, 1, &mut h), Some(3));
+    assert!(d.close(&mut h));
+    assert!(!d.select(original));
+    assert!(d.select(alias));
+    assert_eq!(d.seek(0, 0, &mut h), Some(0));
+    assert_eq!(d.read(3, &mut h).unwrap(), b"abc");
+    assert!(d.close(&mut h));
+    assert!(!d.select(alias));
+}
+
+#[test]
+fn destroyed_popup_releases_nested_dcs_back_to_document() {
+    let mut c = cpu();
+    let mut add = |class: &str| {
+        c.add_child(Child::new(
+            String::new(),
+            (0, 0),
+            0,
+            1,
+            class,
+            (0, 0),
+            [0, 0, 50, 30],
+        ))
+        .unwrap()
+    };
+    let doc = add("Document");
+    let tip = add("Popup");
+    c.begin_dc(doc, false).unwrap();
+    c.graphics
+        .ops
+        .push(Draw::Text(1, 2, "sample".into(), 12, 0));
+    c.begin_dc(tip, false).unwrap();
+    c.begin_dc(tip, false).unwrap();
+    c.user.children[(tip - 0x400) as usize].destroyed = true;
+    c.discard_window_dcs(tip);
+    assert_eq!(c.graphics.active_child(), Some((doc - 0x400) as usize));
+    assert!(matches!(c.graphics.ops.as_slice(),[Draw::Text(_,_,s,..)] if s=="sample"));
+}

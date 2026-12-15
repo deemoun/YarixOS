@@ -98,6 +98,26 @@ impl State {
     }
 }
 impl Cpu {
+    fn sibling(&self, hwnd: u16, dir: u16) -> u16 {
+        let index = hwnd.wrapping_sub(0x400) as usize;
+        let Some(c) = self.user.children.get(index) else {
+            return 0;
+        };
+        let mut siblings = self
+            .user
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.destroyed && v.parent == c.parent);
+        match dir {
+            0 => siblings.next(),
+            1 => siblings.next_back(),
+            2 => siblings.find(|(i, _)| *i > index),
+            3 => siblings.rfind(|(i, _)| *i < index),
+            _ => None,
+        }
+        .map_or(0, |(i, _)| 0x400 + i as u16)
+    }
     pub(super) fn client_size(&self) -> (u16, u16) {
         self.user.size.unwrap_or(if self.user.text.is_some() {
             (620, 410)
@@ -139,7 +159,66 @@ impl Cpu {
     ) -> Result<u16> {
         self.invoke(self.user.proc, FRAME, msg, wp, lp, host)
     }
-    fn default_window(&mut self, hwnd: u16, msg: u16, wp: u16, lp: Ptr) -> Result<u16> {
+    pub(super) fn default_window(
+        &mut self,
+        hwnd: u16,
+        msg: u16,
+        wp: u16,
+        lp: Ptr,
+        host: &mut impl Host,
+    ) -> Result<u16> {
+        if let Some(c) = self
+            .user
+            .children
+            .get_mut(hwnd.wrapping_sub(0x400) as usize)
+            && wp == 0
+        {
+            match (c.class.as_str(), msg) {
+                ("BUTTON", 0xf6) | ("STATIC", 0x173) => return Ok(c.image),
+                ("BUTTON", 0xf7) | ("STATIC", 0x172) => {
+                    let old = core::mem::replace(&mut c.image, lp.1);
+                    self.paint_child(hwnd);
+                    return Ok(old);
+                }
+                _ => {}
+            }
+        }
+        if let Some(c) = self
+            .user
+            .children
+            .get_mut(hwnd.wrapping_sub(0x400) as usize)
+        {
+            // BS_OWNERDRAW also applies to subclassed buttons. The parent
+            // supplies the complete face using the child DC (ODT_BUTTON).
+            if msg == 15
+                && c.style & 15 == 11
+                && (c.class == "BUTTON" || c.class.starts_with("TBUTTON"))
+            {
+                let (parent, id, [_, _, w, h]) = (c.parent, c.id, c.rect);
+                let dc = self.begin_dc(hwnd, true)?;
+                if dc == 0 {
+                    return Ok(0);
+                }
+                let mut d = [4, id, 0, 1, 0, hwnd, dc, 0, 0, w as u16, h as u16, 0, 0];
+                let result = self.notify_owner(parent, 0x2b, id, &mut d, host);
+                self.end_dc(hwnd);
+                return result;
+            }
+            match msg {
+                0x30 => {
+                    c.font = wp;
+                    if lp.1 != 0 {
+                        self.paint_child(hwnd);
+                    }
+                    return Ok(0);
+                }
+                0x31 => return Ok(c.font),
+                _ => {}
+            }
+        }
+        if let Some(value) = self.list_message(hwnd, msg, wp, lp, host)? {
+            return Ok(value);
+        }
         self.reg[2] = 0;
         match msg {
             0xd if wp > 0 && self.text(hwnd).is_ok() => return self.copy_caption(hwnd, wp, lp),
@@ -186,7 +265,7 @@ impl Cpu {
                 Some(Api::DefWindowProc)
             )
         {
-            return self.default_window(hwnd, msg, wp, lp);
+            return self.default_window(hwnd, msg, wp, lp, host);
         }
         self.invoke_words(proc, &[hwnd, msg, wp, lp.0, lp.1], host)
     }
@@ -196,7 +275,7 @@ impl Cpu {
         args: &[u16],
         host: &mut impl Host,
     ) -> Result<u16> {
-        if self.depth >= 4 {
+        if self.depth >= 8 {
             return Err(Error::Callback);
         }
         let saved = (
@@ -485,7 +564,7 @@ impl Cpu {
             .any(|s| class.eq_ignore_ascii_case(s))
             && self.user.children.len() < 64
         {
-            self.add_child(Child::new(
+            let handle = self.add_child(Child::new(
                 title,
                 (0, 0),
                 _menu,
@@ -493,7 +572,9 @@ impl Cpu {
                 class,
                 (hi, lo),
                 [x, y, width, height],
-            ))
+            ))?;
+            self.list_message(handle, 1, 0, (0, 0), host)?;
+            Ok(handle)
         } else if (parent == FRAME || parent >= 0x400 || parent == 0 && self.user.frame)
             && let Some((_, proc, _, _)) = self
                 .user
@@ -598,10 +679,41 @@ impl Cpu {
                 Ok(85)
             }
             Api::GetCursor => Ok(0),
-            Api::IsBadWritePtr => {
-                let n = self.pop()?;
+            Api::IsBadCodePtr => {
+                let (s, o) = self.ptr()?;
+                Ok((!(s == GATE && (o as usize) < API.len())
+                    && !self
+                        .seg(s)
+                        .is_ok_and(|seg| !seg.data && (o as usize) < seg.bytes.len()))
+                    as u16)
+            }
+            Api::IsBadHugeReadPtr | Api::IsBadReadPtr | Api::IsBadStringPtr => {
+                let n = if matches!(api, Api::IsBadHugeReadPtr) {
+                    self.dword_arg()? as usize
+                } else {
+                    self.pop()? as usize
+                };
+                let (s, o) = self.ptr()?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                let Ok(seg) = self.seg(s) else { return Ok(1) };
+                let Some(bytes) = seg.bytes.get(o as usize..) else {
+                    return Ok(1);
+                };
+                Ok(
+                    (bytes.len() < n && !(matches!(api, Api::IsBadStringPtr) && bytes.contains(&0)))
+                        as u16,
+                )
+            }
+            Api::IsBadHugeWritePtr | Api::IsBadWritePtr => {
+                let n = if matches!(api, Api::IsBadHugeWritePtr) {
+                    self.dword_arg()? as usize
+                } else {
+                    self.pop()? as usize
+                };
                 let p = self.ptr()?;
-                Ok(self.buffer(p, n as usize).is_err() as u16)
+                Ok(self.buffer(p, n).is_err() as u16)
             }
             Api::Hmemcpy | Api::AnsiToOemBuff | Api::OemToAnsiBuff => {
                 let raw = matches!(api, Api::Hmemcpy);
@@ -674,7 +786,7 @@ impl Cpu {
                     (Api::_Hread, 6) if self.user.resource.is_some() => {
                         Some(self.resource_read(p, n)? as usize)
                     }
-                    (Api::_Hread, 5) => {
+                    (Api::_Hread, _) if self.drive.select(h) => {
                         if let Some(v) = self.drive.read(n, host) {
                             self.buffer(p, v.len())?.copy_from_slice(&v);
                             Some(v.len())
@@ -682,7 +794,7 @@ impl Cpu {
                             None
                         }
                     }
-                    (Api::_Hwrite, 5) => {
+                    (Api::_Hwrite, _) if self.drive.select(h) => {
                         let v = self.bytes_at(p, n)?.to_vec();
                         self.drive.write(&v, host)
                     }
@@ -871,6 +983,7 @@ impl Cpu {
                 };
                 Ok(0)
             }
+            Api::GetInputState => self.message_call(api, host),
             Api::WaitMessage => self.message_call(api, host),
             Api::GetBrushOrg => {
                 self.reg[2] = self.user.brush_origin.0;
@@ -1015,15 +1128,6 @@ impl Cpu {
             | Api::EqualRect => self.interaction(api, host),
             Api::GetTextFace => self.interaction(api, host),
 
-            Api::EnumWindows => {
-                let (s, o) = self.ptr()?;
-                let proc = self.ptr()?;
-                if self.user.frame {
-                    self.invoke_words(proc, &[FRAME, s, o], host)
-                } else {
-                    Ok(1)
-                }
-            }
             Api::SetTextJustification => {
                 let breaks = self.pop()?;
                 let extra = self.pop()?;
@@ -1206,13 +1310,19 @@ impl Cpu {
                 let y = self.pop()?;
                 let x = self.pop()?;
                 let dc = self.pop()?;
-                if matches!(api, Api::SetWindowOrg)
-                    && let Some(org) = self
-                        .graphics
-                        .memory_origin
-                        .get_mut(dc.wrapping_sub(2) as usize)
-                {
+                let idx = dc.wrapping_sub(2) as usize;
+                if idx < 16 {
+                    let g = &mut self.graphics;
+                    let org = if matches!(api, Api::SetWindowOrg) {
+                        &mut g.memory_window[idx]
+                    } else {
+                        &mut g.memory_view[idx]
+                    };
                     let (u, v) = core::mem::replace(org, (x as i16, y as i16));
+                    g.memory_origin[idx] = (
+                        g.memory_window[idx].0.wrapping_sub(g.memory_view[idx].0),
+                        g.memory_window[idx].1.wrapping_sub(g.memory_view[idx].1),
+                    );
                     self.reg[2] = v as u16;
                     return Ok(u as u16);
                 }
@@ -1572,6 +1682,30 @@ impl Cpu {
                     .iter()
                     .position(|v| v.0.eq_ignore_ascii_case(class))
                 else {
+                    if [
+                        "LISTBOX",
+                        "COMBOBOX",
+                        "BUTTON",
+                        "STATIC",
+                        "EDIT",
+                        "SCROLLBAR",
+                    ]
+                    .iter()
+                    .any(|v| class.eq_ignore_ascii_case(v))
+                    {
+                        let slot = API
+                            .iter()
+                            .position(|v| matches!(v.3, Api::DefWindowProc))
+                            .ok_or(Error::Selector)? as u16;
+                        let data = self.buffer(out, 26)?;
+                        data.fill(0);
+                        data[0] = 8;
+                        data[2..4].copy_from_slice(&slot.to_le_bytes());
+                        data[4..6].copy_from_slice(&GATE.to_le_bytes());
+                        data[22..24].copy_from_slice(&name.1.to_le_bytes());
+                        data[24..26].copy_from_slice(&name.0.to_le_bytes());
+                        return Ok(1);
+                    }
                     return Ok(0);
                 };
                 let data = self.user.class_info[i];
@@ -1582,15 +1716,33 @@ impl Cpu {
                 self.ptr()?;
                 Ok(0xa48)
             }
-            Api::EnumTaskWindows => {
+            Api::EnumTaskWindows | Api::EnumWindows => {
                 let param = self.ptr()?;
                 let proc = self.ptr()?;
-                let task = self.pop()?;
-                if task == 1 && self.user.frame {
-                    self.invoke_words(proc, &[1, param.0, param.1], host)
-                } else {
-                    Ok(1)
+                if matches!(api, Api::EnumTaskWindows) && self.pop()? != 1 {
+                    return Ok(1);
                 }
+                // Hidden and owned top-level windows participate too. Callbacks
+                // may destroy a later window or stop enumeration.
+                let count = self.user.children.len();
+                if self.user.frame
+                    && self.invoke_words(proc, &[FRAME, param.0, param.1], host)? == 0
+                {
+                    return Ok(0);
+                }
+                for i in 0..count {
+                    if self
+                        .user
+                        .children
+                        .get(i)
+                        .is_some_and(|c| !c.destroyed && c.high_style & 0x4000 == 0)
+                        && self.invoke_words(proc, &[0x400 + i as u16, param.0, param.1], host)?
+                            == 0
+                    {
+                        return Ok(0);
+                    }
+                }
+                Ok(1)
             }
             Api::UnhookWindowsHook => {
                 let proc = self.ptr()?;
@@ -1623,12 +1775,14 @@ impl Cpu {
             }
 
             Api::CreateToolbar | Api::CreateStatusWindow => {
+                let mut buttons = None;
                 let (title, id, style, parent) = if matches!(api, Api::CreateToolbar) {
-                    self.pop()?;
-                    self.ptr()?;
-                    self.pop()?;
-                    self.pop()?;
-                    self.pop()?;
+                    let count = self.pop()? as usize;
+                    let ptr = self.ptr()?;
+                    let resource = self.pop()?;
+                    let _instance = self.pop()?;
+                    let images = self.pop()? as usize;
+                    buttons = Some((count, ptr, resource, images));
                     let id = self.pop()?;
                     let style = self.ptr()?;
                     let parent = self.pop()?;
@@ -1645,7 +1799,7 @@ impl Cpu {
                 }
                 let (w, h) = self.client_size();
                 let toolbar = matches!(api, Api::CreateToolbar);
-                self.add_child(Child::new(
+                let mut child = Child::new(
                     title,
                     (0, 0),
                     id,
@@ -1653,7 +1807,63 @@ impl Cpu {
                     if toolbar { "toolbar" } else { "status" },
                     style,
                     [0, if toolbar { 0 } else { h.saturating_sub(20) }, w, 20],
-                ))
+                );
+                if let Some((count, (seg, off), resource, images)) = buttons
+                    && count > 0
+                {
+                    if count > 128 {
+                        return Ok(0);
+                    }
+                    let start = off as usize;
+                    let Some(rows) = self.seg(seg)?.bytes.get(start..start + count * 12) else {
+                        return Ok(0);
+                    };
+                    let strip = self
+                        .image
+                        .strings
+                        .iter()
+                        .find(|(k, i, _)| *k == 0x8002 && *i == resource)
+                        .and_then(|(_, _, data)| visual::resource_bitmap(data));
+                    let mut x = 2i16;
+                    for row in rows.chunks_exact(12) {
+                        let index = u16::from_le_bytes([row[0], row[1]]) as usize;
+                        if row[5] & 1 != 0 {
+                            x += 8;
+                            continue;
+                        }
+                        let command = u16::from_le_bytes([row[2], row[3]]);
+                        if row[4] & 8 != 0 {
+                            continue;
+                        }
+                        if row[4] & 4 != 0 {
+                            child.tools.push((x, x + 22, command))
+                        }
+                        child
+                            .ops
+                            .push(Draw::Rect(x, 1, x + 22, 19, 0x808080, 0xc0c0c0));
+                        if let Some((w, data)) = &strip
+                            && index < images
+                            && w / images > 0
+                        {
+                            let size = w / images;
+                            let from = index * size;
+                            let width = size.min(20);
+                            let pixels = data
+                                .chunks_exact(*w)
+                                .take(16)
+                                .flat_map(|r| r[from..from + width].iter().copied())
+                                .collect();
+                            child.ops.push(Draw::Bitmap(
+                                x + (22 - width as i16) / 2,
+                                2,
+                                width as u16,
+                                pixels,
+                            ));
+                        }
+                        x += 22;
+                    }
+                }
+                self.add_child(child)
             }
             Api::GetTopWindow => {
                 let h = self.pop()?;
@@ -1667,23 +1877,7 @@ impl Cpu {
             Api::GetNextWindow => {
                 let dir = self.pop()?;
                 let hwnd = self.pop()?;
-                let next = match dir {
-                    2 => hwnd.wrapping_add(1),
-                    3 => hwnd.wrapping_sub(1),
-                    _ => return Ok(0),
-                };
-                Ok(
-                    if self
-                        .user
-                        .children
-                        .get(next.wrapping_sub(0x400) as usize)
-                        .is_some()
-                    {
-                        next
-                    } else {
-                        0
-                    },
-                )
+                Ok(self.sibling(hwnd, dir))
             }
             Api::MapVirtualKey => {
                 let kind = self.pop()?;
@@ -2051,6 +2245,8 @@ impl Cpu {
                     return Ok(0);
                 };
                 self.graphics.memory_origin[i] = (0, 0);
+                self.graphics.memory_window[i] = (0, 0);
+                self.graphics.memory_view[i] = (0, 0);
                 self.graphics.memory[i] = Some(0);
                 Ok(2 + i as u16)
             }
@@ -2147,6 +2343,47 @@ impl Cpu {
                     || (self.read_at(p, 2)? as i16) >= self.read_at(p, 6)? as i16)
                     as u16)
             }
+            Api::GetClassLong | Api::SetClassLong => {
+                let value = if matches!(api, Api::SetClassLong) {
+                    Some(self.ptr()?)
+                } else {
+                    None
+                };
+                let index = self.pop()? as i16;
+                let hwnd = self.pop()?;
+                self.reg[2] = 0;
+                let class = if hwnd == FRAME {
+                    &self.user.class
+                } else if let Some(c) = self.user.children.get(hwnd.wrapping_sub(0x400) as usize) {
+                    &c.class
+                } else {
+                    return Ok(0);
+                };
+                let Some(i) = self
+                    .user
+                    .classes
+                    .iter()
+                    .position(|v| v.0.eq_ignore_ascii_case(class))
+                else {
+                    return Ok(0);
+                };
+                let at = match index {
+                    -24 => 2,
+                    -8 => 18,
+                    _ => return Ok(0),
+                };
+                let info = &mut self.user.class_info[i];
+                let old = word(info, at)?;
+                self.reg[2] = word(info, at + 2)?;
+                if let Some((hi, lo)) = value {
+                    info[at..at + 2].copy_from_slice(&lo.to_le_bytes());
+                    info[at + 2..at + 4].copy_from_slice(&hi.to_le_bytes());
+                    if index == -24 {
+                        self.user.classes[i].1 = (hi, lo)
+                    }
+                }
+                Ok(old)
+            }
             Api::GetWindowWord
             | Api::GetClassWord
             | Api::SetClassWord
@@ -2160,6 +2397,27 @@ impl Cpu {
                 };
                 let idx = self.pop()?;
                 let hwnd = self.pop()?;
+                if matches!(idx, 0xfff4 | 0xfff0)
+                    && let Some(c) = self
+                        .user
+                        .children
+                        .get_mut(hwnd.wrapping_sub(0x400) as usize)
+                {
+                    if idx == 0xfff4 {
+                        let old = c.id;
+                        if let Some((_, lo)) = value {
+                            c.id = lo
+                        }
+                        return Ok(old);
+                    }
+                    self.reg[2] = c.high_style;
+                    let old = c.style;
+                    if let Some((hi, lo)) = value {
+                        c.high_style = hi;
+                        c.style = lo
+                    }
+                    return Ok(old);
+                }
                 if idx == 0xfffc
                     && matches!(api, Api::GetWindowLong | Api::SetWindowLong)
                     && let Some(child) = self
@@ -2255,6 +2513,36 @@ impl Cpu {
             Api::GetWindow => {
                 let cmd = self.pop()?;
                 let id = self.pop()?;
+                if cmd <= 3 && id >= 0x400 {
+                    return Ok(self.sibling(id, cmd));
+                }
+                if cmd == 5 && id >= 0x400 {
+                    if let Some(i) = self
+                        .user
+                        .children
+                        .iter()
+                        .position(|c| c.parent == id && !c.destroyed)
+                    {
+                        return Ok(0x400 + i as u16);
+                    }
+                    if let Some(c) = self.user.children.get(id.wrapping_sub(0x400) as usize)
+                        && !c.destroyed
+                        && c.class == "COMBOBOX"
+                        && c.style & 3 == 2
+                    {
+                        // The edit portion is painted and hit-tested by the composite control.
+                        let w = c.rect[2].saturating_sub(21).max(1) as u16;
+                        return self.add_child(Child::new(
+                            c.title.clone(),
+                            (0, 0),
+                            1001,
+                            id,
+                            "EDIT",
+                            (0x4000, 0),
+                            [2, 2, w, 16],
+                        ));
+                    }
+                }
                 Ok(if self.user.mdi {
                     self.mdi_window(id, cmd)
                 } else {
@@ -2291,11 +2579,22 @@ impl Cpu {
                     .make_ascii_uppercase();
                 Ok(n as u16)
             }
-            Api::IsCharAlpha | Api::IsCharAlphaNumeric => {
-                let c = self.pop()? as u8;
-                Ok((c.is_ascii_alphabetic()
-                    || matches!(api, Api::IsCharAlphaNumeric) && c.is_ascii_digit())
-                    as u16)
+            Api::IsCharAlpha | Api::IsCharAlphaNumeric | Api::IsCharUpper | Api::IsCharLower => {
+                let byte = self.pop()? as u8;
+                let c = if byte.is_ascii() {
+                    byte as char
+                } else {
+                    clipboard::decode(&[byte])
+                        .chars()
+                        .next()
+                        .unwrap_or_default()
+                };
+                Ok(match api {
+                    Api::IsCharUpper => c.is_uppercase(),
+                    Api::IsCharLower => c.is_lowercase(),
+                    Api::IsCharAlphaNumeric => c.is_alphanumeric(),
+                    _ => c.is_alphabetic(),
+                } as u16)
             }
             Api::AnsiLower => {
                 let p = self.ptr()?;
@@ -2442,6 +2741,7 @@ impl Cpu {
                 self.pop()?;
                 let id = self.pop()?;
                 if let Some(c) = self.user.children.get_mut(id.wrapping_sub(0x400) as usize) {
+                    let old = c.rect;
                     if flags & 1 == 0 {
                         c.rect[2] = w.min(4096) as i16;
                         c.rect[3] = h.min(4096) as i16;
@@ -2452,6 +2752,16 @@ impl Cpu {
                     }
                     if flags & 0xc0 != 0 {
                         c.visible = flags & 0x40 != 0
+                    }
+                    let rect = c.rect;
+                    let proc = c.proc;
+                    if proc != (0, 0) && flags & 0x400 == 0 {
+                        if rect[..2] != old[..2] {
+                            self.invoke(proc, id, 3, 0, (y, x), host)?;
+                        }
+                        if rect[2..] != old[2..] {
+                            self.invoke(proc, id, 5, 0, (h, w), host)?;
+                        }
                     }
                     if flags & 8 == 0 {
                         self.paint_child(id);
@@ -2490,6 +2800,8 @@ impl Cpu {
                     return Ok(0);
                 };
                 self.graphics.memory_origin[i] = (0, 0);
+                self.graphics.memory_window[i] = (0, 0);
+                self.graphics.memory_view[i] = (0, 0);
                 self.graphics.memory[i] = Some(0);
                 Ok(2 + i as u16)
             }
@@ -2541,7 +2853,7 @@ impl Cpu {
                 if h == 1 {
                     return Ok(1);
                 }
-                let Some((origin, _)) = self.child_bounds(h.wrapping_sub(0x400) as usize) else {
+                let Some(origin) = self.child_origin(h) else {
                     return Ok(0);
                 };
                 for (b, delta) in self.buffer(p, 4)?.chunks_exact_mut(2).zip(origin) {
@@ -2578,6 +2890,14 @@ impl Cpu {
             Api::GetSystemMenu => {
                 let reset = self.pop()?;
                 let id = self.pop()?;
+                if self
+                    .user
+                    .children
+                    .get(id.wrapping_sub(0x400) as usize)
+                    .is_some_and(|c| !c.destroyed && c.high_style & 8 != 0)
+                {
+                    return Ok(self.menu.system(id, reset != 0));
+                }
                 Ok(if id == 1 && reset == 0 { 99 } else { 0 })
             }
             Api::DefDlgProc => {
@@ -2937,10 +3257,19 @@ impl Cpu {
                 if hwnd != 0x201 && self.text(hwnd).is_err() {
                     return Ok(0);
                 }
-                let i = hwnd.wrapping_sub(0x400) as usize;
-                let (w, h) = self.child_size(hwnd);
+                let (mut w, mut h) = self.child_size(hwnd);
                 let [x, y] = if matches!(api, Api::GetWindowRect) {
-                    self.child_bounds(i).map_or([0, 0], |v| v.0)
+                    let [x, y] = self.child_origin(hwnd).unwrap_or([0, 0]);
+                    if let Some(c) = self.user.children.get(hwnd.wrapping_sub(0x400) as usize) {
+                        let [a, b, ow, oh] = c.rect;
+                        let [cx, cy, _, _] = c.client_rect();
+                        if c.class != "COMBOBOX" {
+                            (w, h) = (ow as u16, oh as u16);
+                        }
+                        [x.saturating_sub(cx - a), y.saturating_sub(cy - b)]
+                    } else {
+                        [x, y]
+                    }
                 } else {
                     [0, 0]
                 };
@@ -2966,15 +3295,20 @@ impl Cpu {
                         return Ok(0);
                     }
                     c.destroyed = true;
+                    let restore = self.user.focus == id && c.high_style & 0x80c0 == 0x80c0;
                     if self.user.focus == id {
                         self.user.focus = FRAME;
                     }
                     if self.user.capture == id {
                         self.user.capture = 0;
                     }
-                    c.ops.clear();
                     let proc = c.proc;
+                    self.discard_window_dcs(id);
                     self.mdi_closed(id);
+                    if restore {
+                        self.notify(FRAME, 6, 1, id);
+                        self.notify(FRAME, 7, id, 0);
+                    }
                     if proc != (0, 0) {
                         self.invoke(proc, id, 2, 0, (0, 0), host)?;
                     }
@@ -3032,6 +3366,32 @@ impl Cpu {
             }
             Api::InitApp => {
                 self.pop()?;
+                Ok(1)
+            }
+            Api::UnregisterClass => {
+                let instance = self.pop()?;
+                let ptr = self.ptr()?;
+                if ptr.0 == 0 {
+                    return Ok(0);
+                }
+                let name = self.string(ptr)?;
+                if (self.user.frame && self.user.class.eq_ignore_ascii_case(name))
+                    || self
+                        .user
+                        .children
+                        .iter()
+                        .any(|c| !c.destroyed && c.class.eq_ignore_ascii_case(name))
+                {
+                    return Ok(0);
+                }
+                let Some(i) = self.user.classes.iter().enumerate().position(|(i, c)| {
+                    c.0.eq_ignore_ascii_case(name)
+                        && self.user.class_info[i][10..12] == instance.to_le_bytes()
+                }) else {
+                    return Ok(0);
+                };
+                self.user.classes.remove(i);
+                self.user.class_info.remove(i);
                 Ok(1)
             }
             Api::RegisterClass => {
@@ -3092,7 +3452,14 @@ impl Cpu {
                         return Ok(0);
                     }
                     let was = core::mem::replace(&mut c.visible, show != 0);
-                    if c.parent == 0x300 {
+                    let mdi = c.parent == 0x300;
+                    if show != 0 && !was {
+                        self.paint_child(hwnd);
+                    }
+                    if show == 0 && self.user.capture == hwnd {
+                        self.user.capture = 0
+                    }
+                    if mdi {
                         if show == 0 {
                             self.mdi_closed(hwnd)
                         } else if matches!(show, 3 | 9) {
@@ -3171,12 +3538,62 @@ impl Cpu {
                 }
                 Ok(was as u16)
             }
+            Api::RedrawWindow => {
+                let flags = self.pop()?;
+                let _region = self.pop()?;
+                let rect = self.ptr()?;
+                let h = self.pop()?;
+                if rect != (0, 0) {
+                    self.read_at(rect, 6)?;
+                }
+                if h == 0 || self.text(h).is_err() {
+                    return Ok(0);
+                }
+                let mut targets = vec![h];
+                if flags & 0x80 != 0 {
+                    for (i, c) in self.user.children.iter().enumerate() {
+                        if c.visible && !c.destroyed && targets.contains(&c.parent) {
+                            targets.push(0x400 + i as u16)
+                        }
+                    }
+                }
+                for id in targets {
+                    if flags & 8 != 0 {
+                        self.validate(id)
+                    }
+                    if flags & 1 != 0 {
+                        if id == FRAME {
+                            self.invalidate();
+                        } else {
+                            self.paint_child(id);
+                        }
+                    }
+                    if flags & 0x100 != 0 && self.needs_paint(id) {
+                        self.validate(id);
+                        if id == FRAME {
+                            self.callback(15, 0, (0, 0), host)?;
+                        } else if let Some(c) =
+                            self.user.children.get(id.wrapping_sub(0x400) as usize)
+                        {
+                            let proc = c.proc;
+                            if proc == (0, 0) {
+                                self.default_window(id, 15, 0, (0, 0), host)?;
+                            } else {
+                                self.invoke(proc, id, 15, 0, (0, 0), host)?;
+                            }
+                        }
+                    }
+                }
+                Ok(1)
+            }
             Api::UpdateWindow => {
                 let id = self.pop()?;
                 if id == 0 {
                     return Ok(0);
                 }
-                self.text(id)?;
+                if self.text(id).is_err() {
+                    return Ok(0);
+                }
                 if id == FRAME
                     && (self.take_paint()
                         || (self.user.text.is_none() && self.graphics.ops.is_empty()))
@@ -3190,7 +3607,21 @@ impl Cpu {
                 if id != 0 {
                     self.text(id)?;
                 }
-                Ok(core::mem::replace(&mut self.user.focus, id))
+                let old = core::mem::replace(&mut self.user.focus, id);
+                if old != id {
+                    for (h, m, other) in [(old, 8, id), (id, 7, old)] {
+                        if self
+                            .user
+                            .children
+                            .get(h.wrapping_sub(0x400) as usize)
+                            .is_some_and(|c| c.list.is_some() && !c.destroyed)
+                        {
+                            self.notify(h, m, other, 0);
+                            self.paint_child(h);
+                        }
+                    }
+                }
+                Ok(old)
             }
             Api::GetFocus => Ok(self.user.focus),
             Api::GetWindowTextLength => {
@@ -3243,7 +3674,16 @@ impl Cpu {
             | Api::KillTimer
             | Api::GetSystemMetrics => self.message_call(api, host),
             Api::TranslateMessage => {
-                self.ptr()?;
+                // Printable characters arrive as host text events. Control keys
+                // only have key events, so generate WM_CHAR when the guest asks.
+                let p = self.ptr()?;
+                if self.read_at(p, 2)? == 0x100 {
+                    let vk = self.read_at(p, 4)?;
+                    if matches!(vk, 8 | 9 | 13 | 27) {
+                        self.notify(self.read_at(p, 0)?, 0x102, vk, self.read_at(p, 6)?);
+                        return Ok(1);
+                    }
+                }
                 Ok(0)
             }
             Api::DispatchMessage => {
@@ -3300,8 +3740,17 @@ impl Cpu {
                         return Err(Error::UnsupportedWindow);
                     };
                     let proc = child.proc;
-                    if child.destroyed || proc == (0, 0) {
+                    if child.destroyed {
                         return Ok(0);
+                    }
+                    if proc == (0, 0) {
+                        return self.default_window(
+                            hwnd,
+                            self.read_at(p, 2)?,
+                            self.read_at(p, 4)?,
+                            (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                            host,
+                        );
                     }
                     return self.invoke(
                         proc,
@@ -3345,7 +3794,7 @@ impl Cpu {
                     self.pop()?;
                 }
                 let hwnd = self.pop()?;
-                self.default_window(hwnd, msg, wp, lp)
+                self.default_window(hwnd, msg, wp, lp, host)
             }
             Api::GetScrollRange
             | Api::DlgDirList

@@ -6,10 +6,10 @@
 w16run --install /shared/tc16v658/INSTALL.EXE
 w16run /data/w16run/apps/TOTALCMD/TCMD16.EXE</pre>
 <p>The first command asks before importing and launching. The second installs only. The third runs the installed program. W16Run reads the companion INSTALL.INF and ZIP payloads for supported packages. It leaves existing installations intact. Use trusted media only. Generic setup programs may fail.</p>
-<p>Open <a href="cmd-envdebug.html">Environment Debug</a> to launch installed programs and inspect path mappings. INI and registry values persist per package on clean exit. Other DOS writes are temporary.</p>
+<p>Open <a href="cmd-envdebug.html">Environment Debug</a> to launch installed programs and inspect path mappings. INI and registry values persist per package on clean exit. Installed programs save private drive changes in .drive on clean exit. TEMP is discarded.</p>
 <h2>Application resources</h2>
 <p>W16Run uses embedded application icons where available. About shows the compatibility version and free host memory. Supported Help files next to the executable open as read-only text. Find next or F3 searches the manual. Escape returns to the application. Macros, links and phrase compression are unsupported.</p>
-<p>Total Commander 6.58 runs with its own controls. Owner-drawn file lists can be blank. The previous W16Run pane adapter is removed. Existing .workspace archives remain on disk.</p>
+<p>Total Commander 6.58 runs with its own controls. Double-click a folder or press Enter to open it. Backspace goes up and Tab switches panes. F5 copies, F6 moves and F8 deletes within the private drive. Close the program before rebooting. Package sources stay intact. The previous W16Run pane adapter is removed. Existing .workspace archives remain on disk.</p>
 <p>W16Run interprets a limited instruction and API subset. Use --inspect to load and link without executing code. Unsupported imports can prevent inspection. Run from the desktop to show dialogs.</p>
 <p>Use --imports to list mapped and missing import records without executing or linking. Mapped calls may have limited behavior.</p>
 <p>The edit sample accepts text and clipboard shortcuts. Alt+F4 returns text to the guest. The document sample reads or creates up to 383 bytes at the path supplied for NOTE.TXT. The --document option protects existing files. Use --replace PATH to allow staged replacement on close.</p>

@@ -3,6 +3,7 @@ use alloc::string::String;
 mod alu;
 mod audio;
 mod child;
+mod list;
 use child::Child;
 mod dialog;
 mod fpu;
@@ -43,16 +44,55 @@ pub struct Input {
     pub edit: Option<(String, usize, usize)>,
 }
 pub trait Host {
+    /// Rasterize a text run into an offscreen GDI bitmap when a font backend is available.
+    fn bitmap_text(
+        &self,
+        _pixels: &mut [u32],
+        _stride: usize,
+        _pos: [i32; 2],
+        _text: &str,
+        _height: u16,
+        _fixed: bool,
+        _color: u32,
+    ) -> bool {
+        false
+    }
+    /// Logical pixel advance. A graphical host measures the same face it draws.
+    fn text_width(&self, text: &str, height: u16, fixed: bool) -> u16 {
+        text.chars()
+            .map(|c| {
+                if fixed {
+                    height.div_ceil(2)
+                } else {
+                    match c {
+                        'i' | 'l' | '!' | '.' | ' ' => height.div_ceil(4),
+                        'W' | 'M' | '@' => height.saturating_mul(4) / 5,
+                        _ => height.div_ceil(2),
+                    }
+                }
+            })
+            .fold(0, u16::saturating_add)
+    }
     /// One user-supplied snapshot, consumed only on a host drop event.
     fn take_drop(&mut self) -> Option<(String, Vec<u8>)> {
         None
     }
     /// Read-only package snapshot. Never resolve guest requests against the host.
+    /// Optional registration data scoped to one standalone guest.
+    fn registration(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     fn package_files(&mut self) -> Vec<(String, Vec<u8>)> {
         Vec::new()
     }
     fn settings(&mut self) -> Option<(String, package::Settings)> {
         None
+    }
+    fn load_drive(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn save_drive(&mut self, _bytes: Vec<u8>) -> Result<()> {
+        Ok(())
     }
     fn save_settings(&mut self, _settings: package::Settings) {}
     fn image_name(&self) -> &str {
@@ -236,11 +276,17 @@ impl Image {
         let persistent = if let Some((dir, settings)) = host.settings() {
             let entries = host.package_files();
             c.drive.mount(dir, settings.ini, entries);
+            if let Some(bytes) = host.load_drive().map_err(|e| (0, 0, e))? {
+                c.drive.restore(&bytes).ok_or((0, 0, Error::Format))?;
+            }
             c.user.tools.keys = settings.registry;
             true
         } else {
             false
         };
+        if !persistent && let Some(data) = host.registration() {
+            c.user.tools.import_classes(&data);
+        }
         // A far return to 0:0 exits the initial invocation.
         let result = c
             .initialize_libraries(host)
@@ -266,6 +312,7 @@ impl Image {
                 (c.last.0, c.last.1, e)
             });
         if persistent && result == Ok(0) {
+            host.save_drive(c.drive.snapshot()).map_err(|e| (0, 0, e))?;
             let mut ini = c.drive.files;
             ini.retain(|k, v| {
                 k.ends_with(".INI") && k.split('\\').all(package::leaf) && v.len() <= 65535
@@ -450,7 +497,7 @@ impl Cpu {
         let off = self.pop()?;
         Ok((self.pop()?, off))
     }
-    fn string(&self, (sel, off): (u16, u16)) -> Result<&str> {
+    fn string_bytes(&self, (sel, off): (u16, u16)) -> Result<&[u8]> {
         let b = self
             .seg(sel)?
             .bytes
@@ -461,7 +508,10 @@ impl Cpu {
             .take(32767)
             .position(|x| *x == 0)
             .ok_or(Error::Address)?;
-        core::str::from_utf8(&b[..n]).map_err(|_| Error::Format)
+        Ok(&b[..n])
+    }
+    fn string(&self, p: (u16, u16)) -> Result<&str> {
+        core::str::from_utf8(self.string_bytes(p)?).map_err(|_| Error::Format)
     }
     fn resource_read(&mut self, p: (u16, u16), n: usize) -> Result<u16> {
         let Some((i, pos)) = self.user.resource else {
@@ -497,7 +547,7 @@ impl Cpu {
                 self.reg[0] = 0;
             }
             0x3e => {
-                if self.reg[3] == 5 && self.drive.close(host) {
+                if self.drive.select(self.reg[3]) && self.drive.close(host) {
                     self.reg[0] = 0
                 } else {
                     self.flags |= 1;
@@ -507,7 +557,7 @@ impl Cpu {
             0x3f => {
                 let p = (self.image.ds, self.reg[2]);
                 let n = self.reg[1] as usize;
-                if self.reg[3] != 5 {
+                if !self.drive.select(self.reg[3]) {
                     self.flags |= 1;
                     self.reg[0] = 6
                 } else if let Some(bytes) = self.drive.read(n, host) {
@@ -521,7 +571,7 @@ impl Cpu {
             0x40 => {
                 let n = self.reg[1] as usize;
                 let off = self.reg[2] as usize;
-                if self.reg[3] != 5 {
+                if !self.drive.select(self.reg[3]) {
                     self.flags |= 1;
                     self.reg[0] = 6;
                 } else {
@@ -547,10 +597,50 @@ impl Cpu {
             0x4e | 0x4f => self.find_dos(ax >> 8 == 0x4e)?,
             0x1a => self.drive.dta = Some((self.image.ds, self.reg[2])),
             0x11 | 0x12 => self.reg[0] = (ax & 0xff00) | 255, // FCB searches: no matching directory entries.
+            0x45 => match self.drive.duplicate(self.reg[3]) {
+                Some(h) => self.reg[0] = h,
+                None => {
+                    self.flags |= 1;
+                    self.reg[0] = if self.drive.select(self.reg[3]) { 4 } else { 6 }
+                }
+            },
+            0x44 if ax == 0x4400 => {
+                if self.drive.select(self.reg[3]) {
+                    self.reg[2] = 2;
+                    self.reg[0] = 2;
+                } else {
+                    self.flags |= 1;
+                    self.reg[0] = 6;
+                }
+            }
             0x44 if ax == 0x440d => {
                 self.flags |= 1;
                 self.reg[0] = 1;
             } // No real block device.
+            0x1b | 0x1c => {
+                if ax >> 8 == 0x1c && !matches!(self.reg[2] as u8, 0 | 3) {
+                    self.reg[0] = 0xff;
+                } else {
+                    // DS:BX addresses a stable fixed-disk media descriptor.
+                    let sel = *self.drive.media_descriptor.get_or_insert_with(|| {
+                        let s = selector(self.image.segments.len());
+                        self.image.segments.push(Segment {
+                            data: true,
+                            bytes: vec![0xf8],
+                        });
+                        s
+                    });
+                    self.image.ds = sel;
+                    self.reg[3] = 0;
+                    self.reg[0] = 1;
+                    self.reg[1] = 512;
+                    self.reg[2] = if self.drive.install_dir.is_some() {
+                        16384
+                    } else {
+                        2048
+                    };
+                }
+            }
             0x36 => {
                 if matches!(self.reg[2] as u8, 0 | 3) {
                     let used: usize = self
@@ -561,8 +651,12 @@ impl Cpu {
                         .sum();
                     self.reg[0] = 1;
                     self.reg[1] = 512;
-                    self.reg[2] = 2048;
-                    self.reg[3] = 2048u16.saturating_sub(used.min(2048) as u16);
+                    self.reg[2] = if self.drive.install_dir.is_some() {
+                        16384
+                    } else {
+                        2048
+                    };
+                    self.reg[3] = self.reg[2].saturating_sub(used.min(65535) as u16);
                 } else {
                     self.reg[0] = 65535
                 }
@@ -586,11 +680,21 @@ impl Cpu {
                 self.reg[3] = 0;
                 self.reg[1] = 0;
             }
-            0x3c | 0x3d => {
+            0x3c | 0x3d | 0x5b => {
                 let path = String::from(self.string((self.image.ds, self.reg[2]))?);
-                let create = ax >> 8 == 0x3c;
+                let create = ax >> 8 != 0x3d;
+                if ax >> 8 == 0x5b
+                    && self.drive.path(&path).is_some_and(|p| {
+                        self.drive.files.contains_key(&p) || self.drive.package.contains_key(&p)
+                    })
+                {
+                    self.flags |= 1;
+                    self.reg[0] = 80;
+                    self.drive.last_error = 80;
+                    return Ok(());
+                }
                 if self.drive.open(&path, create, host) {
-                    self.reg[0] = 5
+                    self.reg[0] = self.drive.handle
                 } else {
                     self.flags |= 1;
                     self.reg[0] = if create { 5 } else { 2 }
@@ -598,7 +702,7 @@ impl Cpu {
             }
             0x42 => {
                 let delta = ((self.reg[1] as u32) << 16 | self.reg[2] as u32) as i32;
-                if self.reg[3] == 5
+                if self.drive.select(self.reg[3])
                     && let Some(pos) = self.drive.seek(delta, ax & 255, host)
                 {
                     self.reg[0] = pos as u16;
@@ -629,6 +733,29 @@ impl Cpu {
                     self.flags |= 1;
                 }
             }
+            0x56 => {
+                let src = self.drive.path(self.string((self.image.ds, self.reg[2]))?);
+                let dst = self.drive.path(self.string((self.es, self.reg[7]))?);
+                if !src.zip(dst).is_some_and(|(a, b)| self.drive.rename(&a, b)) {
+                    self.flags |= 1;
+                    self.reg[0] = 5
+                }
+            }
+            0x57 if self.drive.select(self.reg[3]) && ax as u8 <= 1 => {
+                if ax as u8 == 0 {
+                    self.reg[1] = 0;
+                    self.reg[2] = 33
+                }
+            }
+            0x43 if ax as u8 == 1 => {
+                let path = self.string((self.image.ds, self.reg[2]))?;
+                if !self.drive.path(path).is_some_and(|p| {
+                    self.drive.files.contains_key(&p) || self.drive.package.contains_key(&p)
+                }) {
+                    self.flags |= 1;
+                    self.reg[0] = 2
+                }
+            }
             0x41 => {
                 let path = self.string((self.image.ds, self.reg[2]))?;
                 match self.drive.path(path) {
@@ -636,7 +763,7 @@ impl Cpu {
                         self.flags |= 1;
                         self.reg[0] = 5;
                     }
-                    Some(key) if self.drive.files.remove(&key).is_some() => self.reg[0] = 0,
+                    Some(key) if self.drive.delete(&key) => self.reg[0] = 0,
                     _ => {
                         self.flags |= 1;
                         self.reg[0] = 2;
@@ -647,7 +774,7 @@ impl Cpu {
                 let path = self.string((self.image.ds, self.reg[2]))?;
                 match self.drive.path(path) {
                     Some(p) if self.drive.directory(&p) => self.reg[1] = 16,
-                    Some(p) if self.drive.package.contains_key(&p) => self.reg[1] = 1,
+                    Some(p) if self.drive.package.contains_key(&p) => self.reg[1] = 32,
                     Some(p) if self.drive.files.contains_key(&p) => self.reg[1] = 0,
                     _ => {
                         self.reg[0] = 2;
@@ -671,6 +798,19 @@ impl Cpu {
             0x19 => self.reg[0] = ax & 0xff00 | 2,
             0x2f => {
                 (self.es, self.reg[3]) = self.drive.dta.unwrap_or((self.image.instance, 0x80));
+            }
+            // The private drive already enforces exclusive opens. No other
+            // handle can contend for a byte range of this file.
+            0x5c if ax as u8 <= 1 => {
+                if !self.drive.select(self.reg[3]) {
+                    self.flags |= 1;
+                    self.reg[0] = 6;
+                }
+            }
+            // No network redirector extensions on the private DOS drive.
+            0xdc if ax == 0xdc00 => {
+                self.flags |= 1;
+                self.reg[0] = 1;
             }
             _ => return Err(Error::Dos(ax)),
         }
@@ -764,8 +904,8 @@ impl Cpu {
                 let flags = self.pop()?;
                 let p = self.ptr()?;
                 let path = String::from(self.string(p)?);
-                if flags == 0 && self.drive.open(&path, matches!(op, Api::CreateFile), host) {
-                    5
+                if flags & 3 != 3 && self.drive.open(&path, matches!(op, Api::CreateFile), host) {
+                    self.drive.handle
                 } else {
                     0xffff
                 }
@@ -791,7 +931,7 @@ impl Cpu {
                         *pos = next;
                         Some(next as u32)
                     })
-                } else if id == 5 {
+                } else if self.drive.select(id) {
                     self.drive
                         .seek(((hi as i32) << 16) | lo as i32, origin, host)
                 } else {
@@ -804,7 +944,7 @@ impl Cpu {
             Api::CloseFile => {
                 let id = self.pop()?;
                 if id == 6 && self.user.resource.take().is_some()
-                    || id == 5 && self.drive.close(host)
+                    || self.drive.select(id) && self.drive.close(host)
                 {
                     0
                 } else {
@@ -817,7 +957,7 @@ impl Cpu {
                 let id = self.pop()?;
                 if id == 6 && matches!(op, Api::ReadFile) {
                     self.resource_read(p, n)?
-                } else if id != 5 {
+                } else if !self.drive.select(id) {
                     0xffff
                 } else if matches!(op, Api::ReadFile) {
                     self.buffer(p, n)?;
@@ -844,7 +984,7 @@ impl Cpu {
             }
             Api::Length => {
                 let p = self.ptr()?;
-                self.string(p)?.len() as u16
+                self.string_bytes(p)?.len() as u16
             }
             Api::Message => {
                 let style = self.pop()? & 15;
@@ -860,7 +1000,7 @@ impl Cpu {
                         .is_none()
                     && !(owner == 3 && self.user.dialog.is_some())
                     && !(owner == 0x300 && self.user.mdi))
-                    || !matches!(style, 0 | 1 | 3)
+                    || !matches!(style, 0 | 1 | 3 | 4)
                 {
                     return Err(Error::UnsupportedDialog);
                 }
@@ -880,6 +1020,12 @@ impl Cpu {
                         1
                     } else {
                         2
+                    }
+                } else if style == 4 {
+                    if host.question(title, self.string(text)?)? == 6 {
+                        6
+                    } else {
+                        7
                     }
                 } else if style == 3 {
                     host.question(title, self.string(text)?)?
@@ -908,6 +1054,7 @@ impl Cpu {
             | Api::Lstrcmp
             | Api::Lstrcmpi
             | Api::GetCurrentTask
+            | Api::IsTask
             | Api::MakeProcInstance
             | Api::FreeProcInstance
             | Api::Lstrcpy

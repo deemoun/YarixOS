@@ -4,6 +4,55 @@ fn word(b: &[u8], p: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
 }
 
+/// Resolve RT_GROUP_ICON indices in resource-table order. Groups may
+/// contain several renditions and do not have consecutive resource IDs.
+pub(crate) fn groups(b: &[u8]) -> Option<Vec<usize>> {
+    let ne = b.get(word(b, 60)? + (word(b, 62)? << 16)..)?;
+    if !ne.starts_with(b"NE") {
+        return None;
+    }
+    let table = ne.get(word(ne, 36)?..word(ne, 38)?)?;
+    let shift = word(table, 0)?;
+    if shift > 16 {
+        return None;
+    }
+    let mut pos = 2;
+    let mut images = alloc::collections::BTreeMap::new();
+    let mut groups = Vec::new();
+    loop {
+        let kind = word(table, pos)?;
+        if kind == 0 {
+            break;
+        }
+        let n = word(table, pos + 2)?;
+        pos += 8;
+        for e in table.get(pos..pos + n * 12)?.chunks_exact(12) {
+            let start = word(e, 0)? << shift;
+            let len = word(e, 2)? << shift;
+            if kind == 0x8003 && len >= 744 {
+                images.insert(word(e, 6)? & 32767, start);
+            }
+            if kind == 0x800e && groups.len() < 256 {
+                groups.push(b.get(start..start + len)?)
+            }
+        }
+        pos += n * 12;
+    }
+    Some(
+        groups
+            .iter()
+            .map(|g| {
+                (0..word(g, 4).unwrap_or(0).min(64))
+                    .find_map(|i| {
+                        let start = *images.get(&word(g, 18 + i * 14)?)?;
+                        let d = b.get(start..start + 744)?;
+                        (word(d, 4) == Some(32) && word(d, 14) == Some(4)).then_some(start)
+                    })
+                    .unwrap_or(usize::MAX)
+            })
+            .collect(),
+    )
+}
 /// Offset of the first color RT_ICON candidate in an NE header prefix.
 pub fn icon_offset(b: &[u8]) -> Option<usize> {
     if !b.starts_with(b"MZ") {

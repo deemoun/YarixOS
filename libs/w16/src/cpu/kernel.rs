@@ -7,7 +7,7 @@ pub(super) struct Heap {
     dos: Vec<(u16, u16, u16)>,
     swap_hint: u16,
     blocks: Vec<Block>,
-    dll_arenas: Vec<(u16, core::ops::Range<usize>, Vec<Block>)>,
+    local_arenas: Vec<(u16, core::ops::Range<usize>, Vec<Block>)>,
     pub(super) globals: Vec<Block>,
     refs: [u16; MODULES.len()],
     pub(super) cmdline: u16,
@@ -103,6 +103,14 @@ impl Cpu {
         if end <= self.image.local.end {
             return true;
         }
+        if self
+            .heap
+            .globals
+            .iter()
+            .any(|b| b.handle == self.image.instance)
+        {
+            return false;
+        }
         let ds = (self.image.instance >> 3) as usize - 1;
         if end > 65536
             || self.image.local.end != self.image.segments[ds].bytes.len()
@@ -114,7 +122,7 @@ impl Cpu {
                 .sum::<usize>()
                 + end
                 - self.image.local.end
-                > 4 * 1024 * 1024
+                > 8 * 1024 * 1024
         {
             return false;
         }
@@ -198,17 +206,20 @@ impl Cpu {
                 | LocalReAlloc
         ) && self.image.ds != 0
             && self.image.ds != self.image.instance
-            && let Some(lib) = self
-                .image
-                .libraries
-                .iter()
-                .find(|l| l.data == self.image.ds)
+            && (self.heap.local_arenas.iter().any(|a| a.0 == self.image.ds)
+                || self.image.libraries.iter().any(|l| l.data == self.image.ds))
         {
-            let ds = lib.data;
+            let ds = self.image.ds;
             let end = self.seg(ds)?.bytes.len();
-            let mut arena = if let Some(i) = self.heap.dll_arenas.iter().position(|v| v.0 == ds) {
-                self.heap.dll_arenas.swap_remove(i)
+            let mut arena = if let Some(i) = self.heap.local_arenas.iter().position(|v| v.0 == ds) {
+                self.heap.local_arenas.swap_remove(i)
             } else {
+                let lib = self
+                    .image
+                    .libraries
+                    .iter()
+                    .find(|l| l.data == ds)
+                    .ok_or(Error::Selector)?;
                 (ds, end - lib.heap as usize..end, Vec::new())
             };
             let instance = core::mem::replace(&mut self.image.instance, ds);
@@ -217,7 +228,7 @@ impl Cpu {
             let result = self.kernel_call(op);
             core::mem::swap(&mut arena.1, &mut self.image.local);
             core::mem::swap(&mut arena.2, &mut self.heap.blocks);
-            self.heap.dll_arenas.push(arena);
+            self.heap.local_arenas.push(arena);
             self.image.instance = instance;
             return result;
         }
@@ -251,6 +262,7 @@ impl Cpu {
                 let bytes = &mut self.image.segments[(self.image.instance >> 3) as usize - 1].bytes;
                 if self.image.local.end == bytes.len()
                     && self.image.instance == self.image.ds
+                    && !self.heap.globals.iter().any(|g| g.handle == self.image.ds)
                     && !self.image.libraries.iter().any(|l| l.data == self.image.ds)
                 {
                     bytes.truncate(end);
@@ -396,11 +408,11 @@ impl Cpu {
             Lstrcmp | Lstrcmpi => {
                 let b = self.ptr()?;
                 let a = self.ptr()?;
-                let (a, b) = (self.string(a)?, self.string(b)?);
+                let (a, b) = (self.string_bytes(a)?, self.string_bytes(b)?);
                 let order = if matches!(op, Lstrcmpi) {
-                    a.bytes()
+                    a.iter()
                         .map(|c| c.to_ascii_lowercase())
-                        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+                        .cmp(b.iter().map(|c| c.to_ascii_lowercase()))
                 } else {
                     a.cmp(b)
                 };
@@ -420,7 +432,14 @@ impl Cpu {
             }
             GlobalHandle => {
                 let sel = self.pop()?;
-                let h = if self.heap.globals.iter().any(|b| b.addr == sel) {
+                let h = if self.heap.globals.iter().any(|b| b.addr == sel)
+                    || sel & 7 == 7
+                        && self
+                            .image
+                            .segments
+                            .get((sel >> 3).wrapping_sub(1) as usize)
+                            .is_some_and(|s| !s.bytes.is_empty())
+                {
                     sel
                 } else {
                     0
@@ -441,6 +460,16 @@ impl Cpu {
                     .map_or(0x8000, |b| b.locks.min(255)))
             }
             InitTask => {
+                // The DGROUP stack bounds are also used directly by runtimes
+                // allocating scratch space upwards from the low end.
+                let sp = self.image.sp;
+                if self.image.ss == self.image.instance && sp >= 16 && self.image.stack_size != 0 {
+                    let top = sp.saturating_sub(self.image.stack_size).max(16);
+                    let header = self.buffer((self.image.instance, 10), 6)?;
+                    header[..2].copy_from_slice(&top.to_le_bytes());
+                    header[2..4].copy_from_slice(&sp.to_le_bytes());
+                    header[4..].copy_from_slice(&sp.to_le_bytes());
+                }
                 if self.heap.cmdline == 0 {
                     let env = selector(self.image.segments.len());
                     self.image.segments.push(Segment {
@@ -466,6 +495,7 @@ impl Cpu {
                 Ok(1)
             }
             GetCurrentTask => Ok(1),
+            IsTask => Ok((self.pop()? == 1) as u16),
             MakeProcInstance => {
                 self.pop()?;
                 let (sel, off) = self.ptr()?;
@@ -485,11 +515,11 @@ impl Cpu {
                 let src = self.ptr()?;
                 let dst = self.ptr()?;
                 let mut data = if matches!(op, Lstrcat) {
-                    self.string(dst)?.as_bytes().to_vec()
+                    self.string_bytes(dst)?.to_vec()
                 } else {
                     Vec::new()
                 };
-                data.extend_from_slice(self.string(src)?.as_bytes());
+                data.extend_from_slice(self.string_bytes(src)?);
                 if cap > 0 {
                     data.truncate(cap - 1);
                     data.push(0);
@@ -515,8 +545,26 @@ impl Cpu {
                 let end = self.pop()? as usize;
                 let start = self.pop()? as usize;
                 let sel = self.pop()?;
-                if sel != 0 && sel != self.image.instance {
-                    return Ok(0);
+                let sel = if sel == 0 { self.image.ds } else { sel };
+                if sel != self.image.instance {
+                    // LocalInit can dedicate a separate GlobalAlloc segment to
+                    // a local heap. Local operations use the current DS.
+                    let Some(g) = self.heap.globals.iter().find(|b| b.handle == sel) else {
+                        return Ok(0);
+                    };
+                    let range = if start == 0 {
+                        g.size.saturating_sub(end).max(16)..g.size
+                    } else {
+                        start..end
+                    };
+                    if range.start >= range.end
+                        || range.end > g.size
+                        || self.heap.local_arenas.iter().any(|a| a.0 == sel)
+                    {
+                        return Ok(0);
+                    }
+                    self.heap.local_arenas.push((sel, range, Vec::new()));
+                    return Ok(1);
                 }
                 if start == 0 {
                     return Ok((end <= self.image.local.len()) as u16);
@@ -544,6 +592,40 @@ impl Cpu {
                 if global && h != 0 && h == self.user.clip.text {
                     return Ok(0);
                 }
+                // A loaded data segment also has a global handle. Preserve its
+                // selector on growth and never make image code writable.
+                if global
+                    && h & 7 == 7
+                    && !self.heap.globals.iter().any(|b| b.handle == h)
+                    && let Some(seg) = self.image.segments.get((h >> 3).wrapping_sub(1) as usize)
+                    && seg.data
+                    && !seg.bytes.is_empty()
+                    && n <= 65536
+                    && n > 0
+                {
+                    let old = seg.bytes.len();
+                    if n > old {
+                        if self
+                            .image
+                            .segments
+                            .iter()
+                            .map(|s| s.bytes.len())
+                            .sum::<usize>()
+                            + n
+                            - old
+                            > 8 * 1024 * 1024
+                        {
+                            return Ok(0);
+                        }
+                        self.image.segments[(h >> 3) as usize - 1]
+                            .bytes
+                            .resize(n, 0);
+                        if h == self.image.instance && self.image.local.end == old {
+                            self.image.local.end = n
+                        }
+                    }
+                    return Ok(h);
+                }
                 let pool = if global {
                     &mut self.heap.globals
                 } else {
@@ -562,7 +644,15 @@ impl Cpu {
                     self.buffer((self.image.instance, addr), 2)?.fill(0);
                     return Ok(h);
                 }
-                if n == 0 || n > 65536 {
+                if n == 0
+                    || n > 65536
+                    || (global
+                        && self
+                            .heap
+                            .local_arenas
+                            .iter()
+                            .any(|a| a.0 == h && n < a.1.end))
+                {
                     return Ok(0);
                 }
                 if global {
@@ -681,6 +771,24 @@ impl Cpu {
             _ => {
                 let h = self.pop()?;
                 let global = matches!(op, GlobalFree | GlobalLock | GlobalUnlock | GlobalSize);
+                if matches!(op, GlobalSize | GlobalLock)
+                    && !self.heap.globals.iter().any(|b| b.handle == h)
+                    && h & 7 == 7
+                    && let Some(seg) = self.image.segments.get((h >> 3).wrapping_sub(1) as usize)
+                    && !seg.bytes.is_empty()
+                {
+                    let n = seg.bytes.len();
+                    self.reg[2] = if matches!(op, GlobalLock) {
+                        h
+                    } else {
+                        (n >> 16) as u16
+                    };
+                    return Ok(if matches!(op, GlobalLock) {
+                        0
+                    } else {
+                        n as u16
+                    });
+                }
                 let blocks = if global {
                     &mut self.heap.globals
                 } else {
@@ -715,6 +823,7 @@ impl Cpu {
                             return Ok(h);
                         }
                         if global {
+                            self.heap.local_arenas.retain(|a| a.0 != h);
                             self.heap.dos.retain(|b| b.0 != h);
                             self.heap.aliases.retain(|a| a.1 != h);
                             self.image.segments[(h >> 3) as usize - 1].bytes = Vec::new()

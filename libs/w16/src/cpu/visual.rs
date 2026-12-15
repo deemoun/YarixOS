@@ -10,6 +10,7 @@ pub enum Draw {
     Line(i16, i16, i16, i16, u32),
     Rect(i16, i16, i16, i16, u32, u32),
     Text(i16, i16, String, u16, u32),
+    FixedText(i16, i16, String, u16, u32),
     Bitmap(i16, i16, u16, Vec<u32>),
 }
 #[derive(Default)]
@@ -20,9 +21,13 @@ pub(super) struct Graphics {
     pub(super) origins: [(i16, i16); 2],
     pub ops: Vec<Draw>,
     saved: Vec<(u16, DcState)>,
+    prior_fonts: [u16; 32],
     nested: [u8; 32],
     released: [bool; 32],
     targets: Vec<(u16, usize, [(i16, i16); 2], [(i16, i16); 2], u16)>,
+    mono: u128,
+    pub(super) memory_window: [(i16, i16); 16],
+    pub(super) memory_view: [(i16, i16); 16],
     pub(super) memory_origin: [(i16, i16); 16],
     pub(super) memory: [Option<u16>; 16],
     pub(super) rop: u16,
@@ -41,6 +46,8 @@ pub(super) struct Graphics {
     brush: u16,
     pub(super) pos: (i16, i16),
     fonts: Vec<u16>,
+    logfonts: Vec<[u8; 50]>,
+    fixed_fonts: u64,
     font: u16,
     background: Option<u32>,
     mode: Option<u16>,
@@ -49,7 +56,7 @@ pub(super) struct Graphics {
     align: u16,
 }
 struct DcState {
-    memory_origin: Option<(i16, i16)>,
+    memory_origin: Option<[(i16, i16); 3]>,
     palette: u16,
     origins: [(i16, i16); 2],
     extents: [(i16, i16); 2],
@@ -68,6 +75,58 @@ struct DcState {
     text_color: u32,
 }
 impl Graphics {
+    // Off-screen drawing must stay on the selected bitmap until a blit.
+    fn memory_rect(
+        &mut self,
+        dc: u16,
+        [a, b, x, y]: [i16; 4],
+        fill: Option<u32>,
+        edge: Option<u32>,
+    ) -> u16 {
+        let Some(i) = self.memory_index(dc) else {
+            return 0;
+        };
+        let (ox, oy) = self.memory_origin[(dc - 2) as usize];
+        let Some(Some((w, pixels))) = self.bitmaps.get_mut(i) else {
+            return 0;
+        };
+        let (l, t, r, d) = (
+            a as i32 - ox as i32,
+            b as i32 - oy as i32,
+            x as i32 - ox as i32,
+            y as i32 - oy as i32,
+        );
+        let start = l.max(0) as usize;
+        let end = (r.max(0) as usize).min(*w);
+        if start >= end {
+            return 1;
+        }
+        for row in t.max(0)..d.min((pixels.len() / *w) as i32) {
+            let base = row as usize * *w;
+            let span = &mut pixels[base + start..base + end];
+            if let Some(c) = fill {
+                span.fill(c)
+            }
+            if let Some(c) = edge {
+                if row == t || row == d - 1 {
+                    span.fill(c)
+                }
+                if l >= 0 {
+                    span[0] = c
+                }
+                if r <= *w as i32 {
+                    span[span.len() - 1] = c
+                }
+            }
+        }
+        1
+    }
+
+    fn fixed(&self) -> bool {
+        matches!(self.font, 510 | 511 | 514)
+            || (256..320).contains(&self.font)
+                && self.fixed_fonts & (1u64 << (self.font - 256)) != 0
+    }
     fn height(&self) -> u16 {
         self.fonts
             .get(self.font.wrapping_sub(256) as usize)
@@ -89,7 +148,7 @@ impl Graphics {
             .flatten()
             .map_or(default, |o| o.1)
     }
-    fn record(&mut self, mut op: Draw) -> Result<u16> {
+    fn map_point(&self, x: &mut i16, y: &mut i16) {
         let [(a, b), (c, d)] = self.origins;
         let [(wx, wy), (vx, vy)] = self.extents;
         let map = |v: i16, origin: i16, dest: i16, w: i16, s: i16| {
@@ -101,10 +160,42 @@ impl Graphics {
             };
             (offset + dest as i64).clamp(-32768, 32767) as i16
         };
-        let point = |x: &mut i16, y: &mut i16| {
-            *x = map(*x, a, c, wx, vx);
-            *y = map(*y, b, d, wy, vy);
-        };
+        *x = map(*x, a, c, wx, vx);
+        *y = map(*y, b, d, wy, vy);
+    }
+    fn current_clip(&self) -> Option<[i16; 4]> {
+        self.ops
+            .iter()
+            .rev()
+            .find_map(|op| {
+                if let Draw::Clip(area) = op {
+                    Some(*area)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+    }
+    // Clips in the display list are in device coordinates, including the
+    // enclosing list row. Map only the new logical rectangle.
+    fn text_clip(&self, [mut l, mut t, mut r, mut b]: [i16; 4]) -> Option<[i16; 4]> {
+        self.map_point(&mut l, &mut t);
+        self.map_point(&mut r, &mut b);
+        if let Some([x, y, u, v]) = self.current_clip() {
+            l = l.max(x);
+            t = t.max(y);
+            r = r.min(u);
+            b = b.min(v);
+        }
+        (r > l && b > t).then_some([l, t, r, b])
+    }
+    pub(super) fn record(&mut self, mut op: Draw) -> Result<u16> {
+        if self.fixed()
+            && let Draw::Text(x, y, s, h, c) = op
+        {
+            op = Draw::FixedText(x, y, s, h, c)
+        }
+        let point = |x: &mut i16, y: &mut i16| self.map_point(x, y);
         match &mut op {
             Draw::Scroll(x, y, r, t, ..)
             | Draw::Line(x, y, r, t, _)
@@ -114,7 +205,9 @@ impl Graphics {
                 point(x, y);
                 point(r, t);
             }
-            Draw::Text(x, y, ..) | Draw::Bitmap(x, y, ..) => point(x, y),
+            Draw::Text(x, y, ..) | Draw::FixedText(x, y, ..) | Draw::Bitmap(x, y, ..) => {
+                point(x, y)
+            }
             Draw::Clip(_) => {}
         }
         // Two adjacent inversions of the same area restore the original pixels.
@@ -126,11 +219,23 @@ impl Graphics {
         // updates can otherwise accumulate indefinitely between WM_PAINT calls.
         if let Draw::Rect(l, t, r, b, pen, fill) = &op
             && pen == fill
+            && !self
+                .ops
+                .iter()
+                .rev()
+                .find_map(|op| {
+                    if let Draw::Clip(area) = op {
+                        Some(area.is_some())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(false)
         {
             self.ops.retain(|prev| {
                 let (x, y, right, bottom) = match prev {
                     Draw::Rect(x, y, u, v, ..) => (*x, *y, *u, *v),
-                    Draw::Text(x, y, text, h, _) => (
+                    Draw::Text(x, y, text, h, _) | Draw::FixedText(x, y, text, h, _) => (
                         *x,
                         *y,
                         x.saturating_add((text.len() * h.div_ceil(2) as usize).min(32767) as i16),
@@ -141,7 +246,8 @@ impl Graphics {
                 x < *l || y < *t || right > *r || bottom > *b
             });
         }
-        if self.ops.len() >= 1024 {
+        // Each drawing command can now have a scoped clip and restore.
+        if self.ops.len() >= 3072 {
             return Err(Error::Limit);
         }
         self.ops.push(op);
@@ -154,6 +260,7 @@ pub(super) struct Menu {
     pub flags: Vec<(u16, u16)>,
     pub groups: Vec<(String, usize, usize)>,
     lists: Vec<Vec<MenuItem>>,
+    systems: Vec<(u16, usize)>,
     pub(super) accelerators: Vec<u8>,
 }
 
@@ -163,6 +270,44 @@ struct MenuItem {
     label: String,
 }
 impl Menu {
+    pub(super) fn system(&mut self, hwnd: u16, reset: bool) -> u16 {
+        let i = if let Some(&(_, i)) = self.systems.iter().find(|e| e.0 == hwnd) {
+            if !reset {
+                return 100 + i as u16;
+            }
+            i
+        } else {
+            if reset || self.lists.len() >= 128 {
+                return 0;
+            }
+            if self.lists.is_empty() {
+                self.lists.push(Vec::new());
+            }
+            let i = self.lists.len();
+            self.systems.push((hwnd, i));
+            self.lists.push(Vec::new());
+            i
+        };
+        self.lists[i] = [
+            (0xf120, "Restore"),
+            (0xf010, "Move"),
+            (0xf000, "Size"),
+            (0xf020, "Minimize"),
+            (0xf030, "Maximize"),
+            (0, ""),
+            (0xf060, "Close"),
+            (0xf130, "Switch To"),
+        ]
+        .into_iter()
+        .map(|(id, label)| MenuItem {
+            id,
+            child: 0,
+            label: label.into(),
+        })
+        .collect();
+        if reset { 0 } else { 100 + i as u16 }
+    }
+
     // Popup handles always point forward. This keeps lookup and flattening acyclic.
     fn locate(&self, i: usize, item: u16, position: bool) -> Option<(usize, usize)> {
         let list = self.lists.get(i)?;
@@ -192,7 +337,14 @@ impl Menu {
                     self.groups.push((label, start, self.commands.len()))
                 }
             } else if id != 0 || i != 0 {
-                self.commands.push((id, label))
+                self.commands.push((
+                    if id == 65535 && label.is_empty() {
+                        0
+                    } else {
+                        id
+                    },
+                    label,
+                ))
             }
         }
     }
@@ -271,24 +423,29 @@ impl Menu {
         Ok(100 + i as u16)
     }
 }
-fn resource_bitmap(b: &[u8]) -> Option<(usize, Vec<u32>)> {
+pub(super) fn resource_bitmap(b: &[u8]) -> Option<(usize, Vec<u32>)> {
     let get = |i| word(b, i).ok().map(usize::from);
     let (header, w, h, bits, step) = match get(0)? {
         12 if get(8)? == 1 => (12, get(4)?, get(6)?, get(10)?, 3),
-        40 if get(12)? == 1 && get(16)? == 0 && get(18)? == 0 => {
+        40 if get(6)? == 0 && get(10)? == 0 && get(12)? == 1 && get(16)? == 0 && get(18)? == 0 => {
             (40, get(4)?, get(8)?, get(14)?, 4)
         }
         _ => return None,
     };
-    if w == 0 || h == 0 || w * h > 65536 || !matches!(bits, 1 | 4 | 8) {
+    if w == 0 || h == 0 || w * h > 65536 || !matches!(bits, 1 | 4 | 8 | 24 | 32) {
         return None;
     }
     let stride = (w * bits).div_ceil(32) * 4;
-    let start = header + step * (1 << bits);
+    let start = header + if bits <= 8 { step * (1 << bits) } else { 0 };
     let rows = b.get(start..start + stride * h)?;
     let mut pixels = Vec::with_capacity(w * h);
     for row in rows.chunks_exact(stride).rev() {
         for x in 0..w {
+            if bits >= 24 {
+                let i = x * (bits / 8);
+                pixels.push(u32::from_le_bytes([row[i], row[i + 1], row[i + 2], 0]));
+                continue;
+            }
             let idx = (row[x * bits / 8] as usize >> (8 - bits - x * bits % 8)) & ((1 << bits) - 1);
             let i = header + step * idx;
             pixels.push(u32::from_le_bytes([b[i], b[i + 1], b[i + 2], 0]));
@@ -306,6 +463,7 @@ impl Cpu {
         h: usize,
         bits: usize,
     ) -> Result<Vec<u32>> {
+        let core = bits != 24 && self.read_at(info, 0)? == 12;
         let stride = (w * bits).div_ceil(32) * 4;
         let data = self
             .seg(s)?
@@ -323,6 +481,17 @@ impl Cpu {
             for x in 0..w {
                 let n =
                     (row[x * bits / 8] as usize >> (8 - bits - x * bits % 8)) & ((1 << bits) - 1);
+                if core {
+                    // BITMAPCOREHEADER has RGBTRIPLE palette entries.
+                    let start = info.1 as usize + 12 + n * 3;
+                    let rgb = self
+                        .seg(info.0)?
+                        .bytes
+                        .get(start..start + 3)
+                        .ok_or(Error::Address)?;
+                    pixels.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0]));
+                    continue;
+                }
                 let a = 40 + n * 4;
                 pixels.push(
                     self.read_at(info, a)? as u32
@@ -333,10 +502,30 @@ impl Cpu {
         Ok(pixels)
     }
 
+    fn bitmap_text(&mut self, host: &impl Host, dc: u16, x: i16, y: i16, text: &str) -> bool {
+        let g = &mut self.graphics;
+        let Some(i) = g.memory_index(dc) else {
+            return false;
+        };
+        let (a, b) = g.memory_origin[(dc - 2) as usize];
+        let (height, fixed) = (g.height(), g.fixed());
+        let Some(Some((w, p))) = g.bitmaps.get_mut(i) else {
+            return false;
+        };
+        host.bitmap_text(
+            p,
+            *w,
+            [x as i32 - a as i32, y as i32 - b as i32],
+            text,
+            height,
+            fixed,
+            g.text_color,
+        )
+    }
     fn active_dc(&self, dc: u16) -> bool {
         self.graphics.targets.last().map_or(1, |t| t.0) == dc
     }
-    fn begin_dc(&mut self, h: u16, clear: bool) -> Result<u16> {
+    pub(super) fn begin_dc(&mut self, h: u16, clear: bool) -> Result<u16> {
         if matches!(h, 0 | 1 | 0x201) {
             return Ok(1);
         }
@@ -346,15 +535,17 @@ impl Cpu {
         if c.destroyed || self.graphics.targets.len() >= self.graphics.nested.len() {
             return Ok(0);
         }
-        if clear {
-            c.ops.clear()
-        }
         // A nested GetDC for the same child must see its live drawing.
         if self.graphics.targets.last().is_some_and(|t| t.0 == h) {
             let refs = &mut self.graphics.nested[self.graphics.targets.len() - 1];
             *refs = refs.checked_add(1).ok_or(Error::Limit)?;
             return Ok(h);
         }
+        if clear {
+            c.ops.clear()
+        }
+        self.graphics.prior_fonts[self.graphics.targets.len()] =
+            core::mem::replace(&mut self.graphics.font, c.font);
         core::mem::swap(&mut c.ops, &mut self.graphics.ops);
         let retained = self
             .graphics
@@ -376,7 +567,7 @@ impl Cpu {
         ));
         Ok(h)
     }
-    fn end_dc(&mut self, h: u16) {
+    pub(super) fn end_dc(&mut self, h: u16) {
         // A caller can release a cached DC while another child is active.
         let Some(i) = self.graphics.targets.iter().rposition(|t| t.0 == h) else {
             return;
@@ -386,17 +577,36 @@ impl Cpu {
             return;
         }
         self.graphics.released[i] = true;
+        self.unwind_dc();
+    }
+    // A destroyed popup can still own cached or nested DCs above the
+    // document. Invalidate all its references without popping live callers.
+    pub(super) fn discard_window_dcs(&mut self, hwnd: u16) {
+        let g = &mut self.graphics;
+        for (i, target) in g.targets.iter().enumerate() {
+            if target.0 == hwnd {
+                g.released[i] = true;
+                g.nested[i] = 0;
+            }
+        }
+        self.unwind_dc();
+    }
+    fn unwind_dc(&mut self) {
         while let Some(&(h, pixels, origins, extents, mode)) = self.graphics.targets.last() {
             let last = self.graphics.targets.len() - 1;
             if !core::mem::take(&mut self.graphics.released[last]) {
                 break;
             }
             self.graphics.targets.pop();
+            self.graphics.font = self.graphics.prior_fonts[last];
             self.graphics.origins = origins;
             self.graphics.extents = extents;
             self.graphics.map_mode = mode;
             let c = &mut self.user.children[(h - 0x400) as usize];
             core::mem::swap(&mut c.ops, &mut self.graphics.ops);
+            if c.destroyed {
+                c.ops.clear();
+            }
             self.graphics.pixels = pixels;
         }
     }
@@ -567,6 +777,7 @@ impl Cpu {
                 self.menu.commands.clear();
                 self.menu.groups.clear();
                 self.menu.lists.clear();
+                self.menu.systems.clear();
                 let h = self.menu.read(b, &mut pos, 0)?;
                 self.menu.refresh();
                 Ok(h)
@@ -669,17 +880,25 @@ impl Cpu {
                     return Ok(0);
                 };
                 let modify = matches!(api, ModifyMenu);
-                let (i, j) = if !modify && target == 65535 {
+                let (i, j) = if !modify
+                    && (target == 65535 || (flags & 0x400 != 0 && target as usize == list.len()))
+                {
                     (root, list.len())
                 } else if let Some(loc) = self.menu.locate(root, target, flags & 0x400 != 0) {
                     loc
                 } else {
                     return Ok(0);
                 };
-                if flags & 0x104 != 0
+                if flags & 0x100 != 0
+                    || (flags & 4 != 0
+                        && !self
+                            .graphics
+                            .bitmaps
+                            .get(p.1.wrapping_sub(600) as usize)
+                            .is_some_and(Option::is_some))
                     || (!modify
                         && (self.menu.lists[i].len() >= 128
-                            || self.menu.lists.iter().map(Vec::len).sum::<usize>() >= 256))
+                            || self.menu.lists.iter().map(Vec::len).sum::<usize>() >= 1024))
                 {
                     return Ok(0);
                 }
@@ -700,12 +919,12 @@ impl Cpu {
                 let separator = flags & 0x800 != 0;
                 let id = if child != 0 {
                     65535
-                } else if separator {
+                } else if separator && !modify {
                     0
                 } else {
                     value
                 };
-                let label = if separator || p == (0, 0) {
+                let label = if separator || flags & 4 != 0 || p == (0, 0) {
                     String::new()
                 } else {
                     let t = self.string(p)?;
@@ -974,6 +1193,29 @@ impl Cpu {
                 let p = self.ptr()?;
                 let cap = self.pop()? as usize;
                 let id = self.pop()?;
+                let index = id.wrapping_sub(256) as usize;
+                if matches!(id, 510..=514)
+                    || self.graphics.fonts.get(index).is_some_and(|&s| s != 0)
+                {
+                    let font = if let Some(info) = self.graphics.logfonts.get(index) {
+                        *info
+                    } else {
+                        let mut info = [0; 50];
+                        info[0] = 15;
+                        info[8..10].copy_from_slice(&400u16.to_le_bytes());
+                        let fixed = matches!(id, 510 | 511 | 514);
+                        info[17] = if fixed { 0x31 } else { 0x22 };
+                        let face = if fixed { "Courier" } else { "System" };
+                        info[18..18 + face.len()].copy_from_slice(face.as_bytes());
+                        info
+                    };
+                    if p == (0, 0) {
+                        return Ok(50);
+                    }
+                    let n = cap.min(50);
+                    self.buffer(p, n)?.copy_from_slice(&font[..n]);
+                    return Ok(n as u16);
+                }
                 let Some(Some((w, pixels))) =
                     self.graphics.bitmaps.get(id.wrapping_sub(600) as usize)
                 else {
@@ -992,7 +1234,7 @@ impl Cpu {
             }
             LoadBitmap => {
                 let id = self.ptr()?;
-                self.pop()?;
+                let module = self.pop()?;
                 let key =
                     if id.0 == 0 {
                         id.1
@@ -1005,14 +1247,6 @@ impl Cpu {
                         };
                         *i
                     };
-                let Some((_, _, data)) = self
-                    .image
-                    .strings
-                    .iter()
-                    .find(|(k, i, _)| *k == 0x8002 && *i == key)
-                else {
-                    return Ok(0);
-                };
                 let slot = self
                     .graphics
                     .bitmaps
@@ -1022,17 +1256,57 @@ impl Cpu {
                 if slot >= 128 {
                     return Ok(0);
                 }
-                let Some(bitmap) = resource_bitmap(data) else {
-                    return Ok(0);
+                let bitmap = if module == 0 && (key == 32754 || (32744..=32749).contains(&key)) {
+                    // OEM caption glyphs, pressed and normal variants.
+                    let mut pixels = vec![0xc0c0c0; 16 * 16];
+                    let shift = usize::from(key <= 32746);
+                    let mut triangle = |y: usize, up: bool| {
+                        for i in 0..4 {
+                            let row = (y + shift + if up { i } else { 3 - i }) * 16;
+                            pixels[row + 7 + shift - i..=row + 7 + shift + i].fill(0);
+                        }
+                    };
+                    if key == 32754 {
+                        for row in 6..10 {
+                            pixels[row * 16 + 3..row * 16 + 13].fill(0);
+                        }
+                        for row in 7..9 {
+                            pixels[row * 16 + 4..row * 16 + 12].fill(0xffffff);
+                        }
+                    } else {
+                        match (32749 - key) % 3 {
+                            0 => triangle(6, false),
+                            1 => triangle(6, true),
+                            _ => {
+                                triangle(3, true);
+                                triangle(9, false)
+                            }
+                        }
+                    }
+                    (16, pixels)
+                } else {
+                    let Some((_, _, data)) = self
+                        .image
+                        .strings
+                        .iter()
+                        .find(|(k, i, _)| *k == 0x8002 && *i == key)
+                    else {
+                        return Ok(0);
+                    };
+                    let Some(bitmap) = resource_bitmap(data) else {
+                        return Ok(0);
+                    };
+                    bitmap
                 };
                 if slot == self.graphics.bitmaps.len() {
                     self.graphics.bitmaps.push(None)
                 }
+                self.graphics.mono &= !(1u128 << slot);
                 self.graphics.bitmaps[slot] = Some(bitmap);
                 Ok(600 + slot as u16)
             }
             CreatePopupMenu | CreateMenu => {
-                if self.menu.lists.len() >= 64 {
+                if self.menu.lists.len() >= 128 {
                     return Ok(0);
                 }
                 self.menu.lists.push(Vec::new());
@@ -1047,6 +1321,7 @@ impl Cpu {
                 self.menu.groups.clear();
                 self.menu.flags.clear();
                 self.menu.lists.clear();
+                self.menu.systems.clear();
                 Ok(1)
             }
             CreateDiscardableBitmap | CreateCompatibleBitmap => {
@@ -1099,7 +1374,12 @@ impl Cpu {
                         return Ok(0);
                     }
                     let stride = w.div_ceil(16) * 2;
-                    let bytes = self.buffer(data, stride * h)?;
+                    let start = data.1 as usize;
+                    let bytes = self
+                        .seg(data.0)?
+                        .bytes
+                        .get(start..start + stride * h)
+                        .ok_or(Error::Address)?;
                     for (y, row) in bytes.chunks_exact(stride).enumerate() {
                         for x in 0..w {
                             if row[x / 8] & (128 >> (x % 8)) != 0 {
@@ -1111,6 +1391,11 @@ impl Cpu {
                 if slot == self.graphics.bitmaps.len() {
                     self.graphics.bitmaps.push(None)
                 }
+                if bits == 1 {
+                    self.graphics.mono |= 1u128 << slot;
+                } else {
+                    self.graphics.mono &= !(1u128 << slot);
+                }
                 self.graphics.bitmaps[slot] = Some((w, pixels));
                 Ok(600 + slot as u16)
             }
@@ -1121,17 +1406,18 @@ impl Cpu {
                 let flags = self.ptr()?;
                 let header = self.ptr()?;
                 self.pop()?;
-                if usage != 0
-                    || flags.1 & 4 == 0
-                    || self.read_at(header, 0)? != 40
-                    || self.read_at(info, 16)? != 0
-                {
+                let core = match self.read_at(header, 0)? {
+                    12 => true,
+                    40 => false,
+                    _ => return Ok(0),
+                };
+                if usage != 0 || (!core && self.read_at(header, 16)? != 0) {
                     return Ok(0);
                 }
                 let w = self.read_at(header, 4)? as usize;
-                let h = self.read_at(header, 8)? as usize;
-                let bits = self.read_at(header, 14)? as usize;
-                if !matches!(bits, 1 | 4 | 8)
+                let h = self.read_at(header, if core { 6 } else { 8 })? as usize;
+                let bits = self.read_at(header, if core { 10 } else { 14 })? as usize;
+                if !matches!(bits, 1 | 4 | 8 | 24)
                     || w == 0
                     || h == 0
                     || w * h > 65536
@@ -1139,7 +1425,11 @@ impl Cpu {
                 {
                     return Ok(0);
                 }
-                let pixels = self.dib(info, (s, o), w, h, bits)?;
+                let pixels = if flags.1 & 4 != 0 {
+                    self.dib(info, (s, o), w, h, bits)?
+                } else {
+                    vec![0; w * h]
+                };
                 let h = 600 + self.graphics.bitmaps.len() as u16;
                 self.graphics.bitmaps.push(Some((w, pixels)));
                 Ok(h)
@@ -1201,6 +1491,18 @@ impl Cpu {
                         pixels.extend_from_slice(&data[p..p + w])
                     } else {
                         pixels.extend((0..w).map(|col| data[p + col * sw / w]))
+                    }
+                }
+                // A color-to-monochrome copy builds a transparency mask before the ROP.
+                let mono = |dc| {
+                    self.graphics
+                        .memory_index(dc)
+                        .is_some_and(|i| i < 128 && self.graphics.mono & (1u128 << i) != 0)
+                };
+                if mono(dst) && !mono(src) {
+                    let key = self.graphics.background.unwrap_or(0xffffff);
+                    for pixel in &mut pixels {
+                        *pixel = if *pixel == key { 0xffffff } else { 0 };
                     }
                 }
                 if rop.0 != 0xcc {
@@ -1289,16 +1591,19 @@ impl Cpu {
             FillRect => {
                 let brush = self.pop()?;
                 let p = self.ptr()?;
-                self.pop()?;
-                let c = self.graphics.color(brush, 0xffffff);
-                self.graphics.record(Draw::Rect(
+                let dc = self.pop()?;
+                let color = self.graphics.color(brush, 0xffffff);
+                let rect = [
                     self.read_at(p, 0)? as i16,
                     self.read_at(p, 2)? as i16,
                     self.read_at(p, 4)? as i16,
                     self.read_at(p, 6)? as i16,
-                    c,
-                    c,
-                ))
+                ];
+                if self.graphics.memory_index(dc).is_some() {
+                    return Ok(self.graphics.memory_rect(dc, rect, Some(color), None));
+                }
+                let [x, y, r, b] = rect;
+                self.graphics.record(Draw::Rect(x, y, r, b, color, color))
             }
             PatBlt => {
                 let rop = self.ptr()?;
@@ -1382,7 +1687,13 @@ impl Cpu {
                 g.saved.push((
                     h,
                     DcState {
-                        memory_origin: g.memory_origin.get(h.wrapping_sub(2) as usize).copied(),
+                        memory_origin: g.memory_origin.get(h.wrapping_sub(2) as usize).map(|&v| {
+                            [
+                                v,
+                                g.memory_window[(h - 2) as usize],
+                                g.memory_view[(h - 2) as usize],
+                            ]
+                        }),
                         palette: g.palette,
                         origins: g.origins,
                         extents: g.extents,
@@ -1422,7 +1733,8 @@ impl Cpu {
                     }
                 }
                 if let Some(origin) = s.memory_origin {
-                    g.memory_origin[(h - 2) as usize] = origin
+                    let i = (h - 2) as usize;
+                    [g.memory_origin[i], g.memory_window[i], g.memory_view[i]] = origin;
                 }
                 g.pen = s.pen;
                 g.brush = s.brush;
@@ -1444,6 +1756,9 @@ impl Cpu {
             }
             GetWindowDC | GetDC => {
                 let h = self.pop()?;
+                if let Some(c) = self.user.children.get_mut(h.wrapping_sub(0x400) as usize) {
+                    c.direct = true
+                }
                 self.begin_dc(h, false)
             }
             ReleaseDC | EndPaint => {
@@ -1464,7 +1779,14 @@ impl Cpu {
                     self.take_paint();
                 }
                 let (w, h) = self.child_size(hwnd);
-                let dc = self.begin_dc(hwnd, true)?;
+                // BeginPaint validates a region. It does not erase pixels drawn
+                // by GetDC before WM_PAINT (for example, owner-painted labels).
+                let preserve = self
+                    .user
+                    .children
+                    .get_mut(hwnd.wrapping_sub(0x400) as usize)
+                    .is_some_and(|c| core::mem::take(&mut c.direct) && c.ops.len() < 1536);
+                let dc = self.begin_dc(hwnd, !preserve)?;
                 if dc == 0 {
                     return Ok(0);
                 }
@@ -1547,11 +1869,13 @@ impl Cpu {
                 if last < first || last > 255 {
                     return Ok(0);
                 }
-                let advance = self.graphics.height() / 2;
-                for cell in self
-                    .buffer(p, 2 * (last - first + 1) as usize)?
-                    .chunks_exact_mut(2)
-                {
+                let height = self.graphics.height();
+                let fixed = self.graphics.fixed();
+                for (v, cell) in (first..=last).zip(
+                    self.buffer(p, 2 * (last - first + 1) as usize)?
+                        .chunks_exact_mut(2),
+                ) {
+                    let advance = host.text_width(&clipboard::decode(&[v as u8]), height, fixed);
                     cell.copy_from_slice(&advance.to_le_bytes());
                 }
                 Ok(1)
@@ -1561,14 +1885,20 @@ impl Cpu {
                 self.pop()?;
                 let h = self.graphics.height();
                 let descent = h / 5;
+                let fixed = self.graphics.fixed();
+                let avg = host
+                    .text_width("abcdefghijklmnopqrstuvwxyz", h, fixed)
+                    .div_ceil(26);
+                let max = host.text_width("W", h, fixed).max(avg);
                 let buf = self.buffer(ptr, 31)?;
                 buf.fill(0);
-                for (i, v) in [h, h - descent, descent, 0, 0, h / 2, h / 2, 400]
+                for (i, v) in [h, h - descent, descent, 0, 0, avg, max, 400]
                     .iter()
                     .enumerate()
                 {
                     buf[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
                 }
+                buf[23] = u8::from(!fixed);
                 buf[19..23].copy_from_slice(&[32, 255, 63, 32]);
                 buf[27] = 96;
                 buf[29] = 96;
@@ -1636,24 +1966,52 @@ impl Cpu {
             }
             CreateFont | CreateFontIndirect => {
                 let ptr = self.ptr()?;
-                let height = if matches!(api, CreateFont) {
-                    for _ in 0..12 {
-                        self.pop()?;
+                // Five signed words, eight byte attributes and a 32-byte face.
+                let mut info = [0u8; 50];
+                if matches!(api, CreateFont) {
+                    for attr in info[10..18].iter_mut().rev() {
+                        *attr = self.pop()? as u8
                     }
-                    self.pop()?
+                    for word in info[..10].chunks_exact_mut(2).rev() {
+                        word.copy_from_slice(&self.pop()?.to_le_bytes())
+                    }
+                    if ptr != (0, 0) {
+                        let face = self.string(ptr)?.as_bytes();
+                        let n = face.len().min(31);
+                        info[18..18 + n].copy_from_slice(&face[..n])
+                    }
                 } else {
-                    self.read_at(ptr, 0)?
+                    let start = ptr.1 as usize;
+                    info.copy_from_slice(
+                        self.seg(ptr.0)?
+                            .bytes
+                            .get(start..start + 50)
+                            .ok_or(Error::Address)?,
+                    );
+                }
+                let height = u16::from_le_bytes([info[0], info[1]]);
+                let pitch = info[17];
+                let size = if height == 0 {
+                    15
+                } else {
+                    (height as i16).unsigned_abs().clamp(6, 96)
                 };
-                let size = (height as i16).unsigned_abs().clamp(6, 96);
                 let fonts = &mut self.graphics.fonts;
                 let i = fonts.iter().position(|s| *s == 0).unwrap_or(fonts.len());
                 if i >= 64 {
                     return Ok(0);
                 }
                 if i == fonts.len() {
-                    fonts.push(size)
+                    fonts.push(size);
+                    self.graphics.logfonts.push(info)
                 } else {
-                    fonts[i] = size
+                    fonts[i] = size;
+                    self.graphics.logfonts[i] = info
+                }
+                if pitch & 3 == 1 || pitch & 0xf0 == 0x30 {
+                    self.graphics.fixed_fonts |= 1 << i
+                } else {
+                    self.graphics.fixed_fonts &= !(1 << i)
                 }
                 Ok(i as u16 + 256)
             }
@@ -1667,11 +2025,21 @@ impl Cpu {
             }
             GetTextExtent => {
                 let n = self.pop()?;
-                self.ptr()?;
+                let (sel, off) = self.ptr()?;
                 self.pop()?;
                 let h = self.graphics.height();
                 self.reg[2] = h;
-                Ok(n.saturating_mul(h.div_ceil(2)))
+                if n == 0 {
+                    return Ok(0);
+                }
+                let Some(bytes) = self
+                    .seg(sel)?
+                    .bytes
+                    .get(off as usize..off as usize + n as usize)
+                else {
+                    return Ok(0);
+                };
+                Ok(host.text_width(&clipboard::decode(bytes), h, self.graphics.fixed()))
             }
             CreatePen | CreateSolidBrush | CreatePatternBrush | CreateHatchBrush => {
                 let (h, l) = if matches!(api, CreatePatternBrush) {
@@ -1898,9 +2266,31 @@ impl Cpu {
                 } else {
                     core::mem::replace(&mut self.graphics.pos, (x, y))
                 };
-                self.pop()?;
+                let dc = self.pop()?;
                 let g = &mut self.graphics;
                 let c = g.color(g.pen, 0);
+                if !matches!(api, MoveTo) && g.memory_index(dc).is_some() {
+                    let edge = (g.pen != 508).then_some(c);
+                    if matches!(api, Rectangle) {
+                        let fill = (g.brush != 505).then(|| g.color(g.brush, 0xffffff));
+                        return Ok(g.memory_rect(dc, [a, b, x, y], fill, edge));
+                    }
+                    let (ox, oy) = g.memory_origin[(dc - 2) as usize];
+                    if let Some(color) = edge
+                        && let Some((w, pixels)) = self.surface_mut(dc)
+                    {
+                        raster::line(
+                            pixels,
+                            w,
+                            a.saturating_sub(ox),
+                            b.saturating_sub(oy),
+                            x.saturating_sub(ox),
+                            y.saturating_sub(oy),
+                            color,
+                        );
+                    }
+                    return Ok(1);
+                }
                 if matches!(api, MoveTo) {
                     self.reg[2] = b as u16;
                     Ok(a as u16)
@@ -1950,7 +2340,7 @@ impl Cpu {
                 let p = self.ptr()?;
                 let n = self.pop()?;
                 let src = self.ptr()?;
-                self.pop()?;
+                let dc = self.pop()?;
                 let text = if n == 65535 {
                     String::from(self.string(src)?)
                 } else {
@@ -1972,11 +2362,62 @@ impl Cpu {
                     text
                 };
                 let height = self.graphics.height() as i16;
-                let w = (text.len() * height as usize / 2).min(32767) as i32;
+                let w = host
+                    .text_width(&text, height as u16, self.graphics.fixed())
+                    .min(32767) as i32;
                 let l = self.read_at(p, 0)? as i16 as i32;
                 let t = self.read_at(p, 2)? as i16 as i32;
                 let r = self.read_at(p, 4)? as i16 as i32;
                 let b = self.read_at(p, 6)? as i16 as i32;
+                if flags & 0x30 == 0x10 && r > l {
+                    let mut line = String::new();
+                    let mut y = t;
+                    let mut widest = 0;
+                    for word in text.split_whitespace().chain(core::iter::once("")) {
+                        let old = line.len();
+                        if old > 0 {
+                            line.push(' ');
+                        }
+                        line.push_str(word);
+                        if word.is_empty()
+                            || old > 0
+                                && host.text_width(&line, height as u16, self.graphics.fixed())
+                                    as i32
+                                    > r - l
+                        {
+                            line.truncate(old);
+                            let width =
+                                host.text_width(&line, height as u16, self.graphics.fixed()) as i32;
+                            widest = widest.max(width);
+                            let x = match flags & 3 {
+                                1 => (l + r - width) / 2,
+                                2 => r - width,
+                                _ => l,
+                            } as i16;
+                            if flags & 0x400 == 0
+                                && (y < b || flags & 0x100 != 0)
+                                && !self.bitmap_text(host, dc, x, y as i16, &line)
+                            {
+                                self.graphics.record(Draw::Text(
+                                    x,
+                                    y as i16,
+                                    line.clone(),
+                                    height as u16,
+                                    self.graphics.text_color,
+                                ))?;
+                            }
+                            y += height as i32;
+                            line.clear();
+                            line.push_str(word);
+                        }
+                    }
+                    if flags & 0x400 != 0 {
+                        let buf = self.buffer(p, 8)?;
+                        buf[4..6].copy_from_slice(&((l + widest) as i16).to_le_bytes());
+                        buf[6..].copy_from_slice(&(y as i16).to_le_bytes());
+                    }
+                    return Ok((y - t).min(65535) as u16);
+                }
                 if flags & 0x400 != 0 {
                     let buf = self.buffer(p, 8)?;
                     buf[4..6].copy_from_slice(&((l + w) as i16).to_le_bytes());
@@ -1992,6 +2433,19 @@ impl Cpu {
                         8 => b - height as i32,
                         _ => t,
                     };
+                    // DT_NOCLIP is opt-in. Intersect each field with the
+                    // surrounding owner-draw item, then restore its clip.
+                    let clip = flags & 0x100 == 0;
+                    let prior = self.graphics.current_clip();
+                    if clip {
+                        let Some(bounds) = self
+                            .graphics
+                            .text_clip([l as i16, t as i16, r as i16, b as i16])
+                        else {
+                            return Ok(height as u16);
+                        };
+                        self.graphics.record(Draw::Clip(Some(bounds)))?;
+                    }
                     self.graphics.record(Draw::Text(
                         x as i16,
                         y as i16,
@@ -1999,11 +2453,16 @@ impl Cpu {
                         height as u16,
                         self.graphics.text_color,
                     ))?;
+                    if clip {
+                        self.graphics.record(Draw::Clip(prior))?;
+                    }
                 }
                 Ok(height as u16)
             }
             ExtTextOut | TextOut => {
                 let ext = matches!(api, ExtTextOut);
+                let mut bounds = None;
+                let mut opaque = None;
                 if ext {
                     self.ptr()?;
                 }
@@ -2012,31 +2471,36 @@ impl Cpu {
                 if ext {
                     let rect = self.ptr()?;
                     let flags = self.pop()?;
-                    if flags & 2 != 0 && rect != (0, 0) {
-                        let c = self.graphics.background.unwrap_or(0xffffff);
-                        self.graphics.record(Draw::Rect(
+                    if flags & 4 != 0 && rect != (0, 0) {
+                        bounds = Some([
                             self.read_at(rect, 0)? as i16,
                             self.read_at(rect, 2)? as i16,
                             self.read_at(rect, 4)? as i16,
                             self.read_at(rect, 6)? as i16,
-                            c,
-                            c,
-                        ))?;
+                        ]);
+                    }
+                    if flags & 2 != 0 && rect != (0, 0) {
+                        opaque = Some([
+                            self.read_at(rect, 0)? as i16,
+                            self.read_at(rect, 2)? as i16,
+                            self.read_at(rect, 4)? as i16,
+                            self.read_at(rect, 6)? as i16,
+                        ]);
                     }
                 }
                 let mut y = self.pop()? as i16;
                 let mut x = self.pop()? as i16;
                 let h = self.graphics.height() as i16;
-                let w = (n * h.div_euclid(2) as usize).min(32767) as i16;
-                x = x.saturating_sub(match self.graphics.align & 6 {
-                    6 => w / 2,
-                    2 => w,
-                    _ => 0,
-                });
-                if self.graphics.align & 24 != 0 {
-                    y = y.saturating_sub(h);
+                let dc = self.pop()?;
+                if let Some([l, t, r, b]) = opaque {
+                    let color = self.graphics.background.unwrap_or(0xffffff);
+                    if self.graphics.memory_index(dc).is_some() {
+                        self.graphics
+                            .memory_rect(dc, [l, t, r, b], Some(color), None);
+                    } else {
+                        self.graphics.record(Draw::Rect(l, t, r, b, color, color))?;
+                    }
                 }
-                self.pop()?;
                 if n == 0 {
                     return Ok(1);
                 }
@@ -2049,11 +2513,34 @@ impl Cpu {
                     .get(o as usize..o as usize + n)
                     .ok_or(Error::Address)?;
                 let text = clipboard::decode(buf);
+                let w = host
+                    .text_width(&text, h as u16, self.graphics.fixed())
+                    .min(32767) as i16;
+                x = x.saturating_sub(match self.graphics.align & 6 {
+                    6 => w / 2,
+                    2 => w,
+                    _ => 0,
+                });
+                if self.graphics.align & 24 != 0 {
+                    y = y.saturating_sub(h);
+                }
+                if self.graphics.memory_index(dc).is_some()
+                    && self.bitmap_text(host, dc, x, y, &text)
+                {
+                    return Ok(1);
+                }
+                let prior = self.graphics.current_clip();
+                if let Some(area) = bounds {
+                    let Some(rect) = self.graphics.text_clip(area) else {
+                        return Ok(1);
+                    };
+                    self.graphics.record(Draw::Clip(Some(rect)))?;
+                }
                 if self.graphics.mode != Some(1)
                     && let Some(bg) = self.graphics.background
                 {
                     let height = self.graphics.height() as i16;
-                    let width = (n * ((height + 1) / 2) as usize).min(i16::MAX as usize) as i16;
+                    let width = w;
                     self.graphics.record(Draw::Rect(
                         x,
                         y,
@@ -2069,7 +2556,11 @@ impl Cpu {
                     text,
                     self.graphics.height(),
                     self.graphics.text_color,
-                ))
+                ))?;
+                if bounds.is_some() {
+                    self.graphics.record(Draw::Clip(prior))?;
+                }
+                Ok(1)
             }
             _ => Err(Error::UnsupportedWindow),
         }
@@ -2085,7 +2576,7 @@ impl Graphics {
             || self
                 .ops
                 .iter()
-                .any(|o| matches!(o, Draw::Text(..) | Draw::Clip(_)))
+                .any(|o| matches!(o, Draw::Text(..) | Draw::FixedText(..) | Draw::Clip(_)))
         {
             return false;
         }

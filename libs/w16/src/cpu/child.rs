@@ -3,6 +3,7 @@ use super::*;
 type Ptr = (u16, u16);
 pub(super) struct Child {
     pub title: String,
+    pub list: Option<alloc::boxed::Box<list::List>>,
     pub proc: Ptr,
     pub id: u16,
     pub visible: bool,
@@ -11,6 +12,12 @@ pub(super) struct Child {
     pub rect: [i16; 4],
     pub class: String,
     pub style: u16,
+    pub high_style: u16,
+    pub tools: Vec<(i16, i16, u16)>,
+    pub image: u16,
+    pub font: u16,
+    // Drawing through GetDC is preserved until an explicit erase or replacement.
+    pub direct: bool,
     pub ops: Vec<Draw>,
     pub destroyed: bool,
 }
@@ -27,6 +34,7 @@ impl Child {
         let [x, y, w, h] = rect;
         Self {
             title,
+            list: list::List::new(class, style.1),
             proc,
             id,
             parent,
@@ -34,9 +42,44 @@ impl Child {
             scrollbars: (style.0 >> 4) & 3,
             visible: style.0 & 0x1000 != 0,
             style: style.1,
+            high_style: style.0,
             rect: [x as i16, y as i16, w.min(4096) as i16, h.min(4096) as i16],
+            tools: Vec::new(),
+            image: 0,
+            font: 0,
+            direct: false,
             ops: Vec::new(),
             destroyed: false,
+        }
+    }
+    // A maximized child extends its outer frame beyond the workspace.
+    // Child positions and device contexts start inside that frame.
+    pub(super) fn client_rect(&self) -> [i16; 4] {
+        let [x, y, w, h] = self.rect;
+        if self.class == "COMBOBOX" && self.style & 3 >= 2 {
+            return [x, y, w, h.min(20)];
+        }
+        if self.high_style & 0x40c0 == 0x40c0 && w > 2 && h > 22 {
+            [x.saturating_add(1), y.saturating_add(21), w - 2, h - 22]
+        } else {
+            self.rect
+        }
+    }
+    fn arrow(ops: &mut Vec<Draw>, x: i16, y: i16, w: i16, h: i16, vertical: bool, forward: bool) {
+        if w < 7 || h < 7 {
+            return;
+        }
+        ops.push(Draw::Rect(x, y, x + w, y + h, 0, 0xc0c0c0));
+        ops.push(Draw::Line(x + 1, y + 1, x + w - 2, y + 1, 0xffffff));
+        ops.push(Draw::Line(x + 1, y + 1, x + 1, y + h - 2, 0xffffff));
+        for i in 0..4 {
+            let d = if forward { 2 - i } else { i - 2 };
+            let (a, b) = (x + w / 2, y + h / 2);
+            ops.push(if vertical {
+                Draw::Line(a - i, b + d, a + i, b + d, 0)
+            } else {
+                Draw::Line(a + d, b - i, a + d, b + i, 0)
+            });
         }
     }
     fn render(&self, ops: &mut Vec<Draw>, foreground: bool) {
@@ -55,6 +98,19 @@ impl Child {
                     c,
                     if self.style & 31 <= 6 { c } else { 0xffffff },
                 ));
+                return;
+            }
+            "TEDIT" | "TEDITBOX" | "TFILEEDIT" => {
+                ops.push(Draw::Rect(0, 0, w, h, 0x808080, 0xffffff));
+                if !self.title.is_empty() {
+                    ops.push(Draw::Text(
+                        3,
+                        1,
+                        self.title.clone(),
+                        h.saturating_sub(2).clamp(8, 14) as u16,
+                        0,
+                    ));
+                }
                 return;
             }
             "STATIC" => {
@@ -92,20 +148,16 @@ impl Child {
             }
             "SCROLLBAR" => {
                 ops.push(Draw::Rect(0, 0, w, h, 0, gray));
-                if self.style & 1 != 0 {
-                    ops.push(Draw::Rect(0, 0, w, w.min(h), 0, gray));
-                    ops.push(Draw::Rect(0, (h - w).max(0), w, h, 0, gray));
-                } else {
-                    ops.push(Draw::Rect(0, 0, h.min(w), h, 0, gray));
-                    ops.push(Draw::Rect((w - h).max(0), 0, w, h, 0, gray));
-                }
+                let vertical = self.style & 1 != 0;
+                let n = w.min(h);
+                Self::arrow(ops, 0, 0, n, n, vertical, false);
+                Self::arrow(ops, w - n, h - n, n, n, vertical, true);
                 return;
             }
-            "TPANEL" | "TMYPANEL" | "TPAGE" | "TNOTEBOOK" => {
-                ops.push(Draw::Rect(0, 0, w, h, 0x808080, gray))
+            "TPANEL" | "TPAGE" | "TNOTEBOOK" => ops.push(Draw::Rect(0, 0, w, h, 0x808080, gray)),
+            _ if self.class == "EDIT" || self.list.is_some() => {
+                ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff))
             }
-            "EDIT" | "TLISTBOX" | "LISTBOX" | "COMBOBOX" | "TMYLISTBOX" | "TMYCOMBOBOX"
-            | "TCOMBOBOX" => ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff)),
             "STATUS" | "TOOLBAR" => ops.push(Draw::Rect(0, 0, w, h, 0x808080, gray)),
             _ if self.parent == 0x300 => {
                 ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff));
@@ -133,12 +185,33 @@ impl Cpu {
             return Err(Error::Limit);
         }
         let h = 0x400 + self.user.children.len() as u16;
-        let paint = c.visible && c.proc != (0, 0) && c.parent != 0x300;
+        let paint = c.visible && (c.proc != (0, 0) || c.list.is_some()) && c.parent != 0x300;
         self.user.children.push(c);
         if paint {
             self.paint_child(h);
         }
         Ok(h)
+    }
+    // Geometry queries also apply to hidden and fully clipped controls.
+    // Painting and hit testing use child_bounds instead.
+    pub(super) fn child_origin(&self, mut h: u16) -> Option<[i16; 2]> {
+        let mut origin = [0i16; 2];
+        for _ in 0..64 {
+            if matches!(h, 0 | 1 | 0x300 | 0x201) {
+                return Some(origin);
+            }
+            let c = self.user.children.get(h.checked_sub(0x400)? as usize)?;
+            if c.destroyed {
+                return None;
+            }
+            if c.class == "TAPPLICATION" {
+                return Some(origin);
+            }
+            origin[0] = origin[0].saturating_add(c.client_rect()[0]);
+            origin[1] = origin[1].saturating_add(c.client_rect()[1]);
+            h = c.parent;
+        }
+        None
     }
     pub(super) fn child_bounds(&self, i: usize) -> Option<([i16; 2], [i16; 4])> {
         let (w, h) = self.client_size();
@@ -168,7 +241,7 @@ impl Cpu {
         let (mut x, mut y) = (0i16, 0i16);
         for &k in path[..n].iter().rev() {
             let control = &self.user.children[k];
-            let [mut a, mut b, mut w, mut h] = control.rect;
+            let [mut a, mut b, mut w, mut h] = control.client_rect();
             // A Delphi notebook may retain the default form width even though
             // buttons have already been laid out for the larger page.
             let id = 0x400 + k as u16;
@@ -229,46 +302,6 @@ impl Cpu {
             if w == 320 && matches!(control.class.as_str(), "TPAGE" | "TNOTEBOOK") {
                 w = r[2].saturating_sub(x).saturating_sub(a);
             }
-            if control.parent == 1 && control.class == "TMYPANEL" && h == 0 && w > 0 {
-                h = r[3].saturating_sub(48);
-            }
-            // Some split views create both columns at the origin before the
-            // first resize. Use the splitter for drawing and hit testing.
-            if control.parent == 1
-                && a == 0
-                && (control.class == "TMYLISTBOX"
-                    || control.class == "TMYPANEL" && control.rect[3] == 0)
-            {
-                let siblings = || {
-                    self.user.children.iter().enumerate().filter(|(_, c)| {
-                        c.visible
-                            && !c.destroyed
-                            && c.parent == 1
-                            && c.class == control.class
-                            && c.rect[0] == 0
-                            && (control.class == "TMYLISTBOX" || c.rect[3] == 0)
-                    })
-                };
-                if siblings().count() == 2
-                    && let Some(split) = self.user.children.iter().find(|c| {
-                        c.parent == 1
-                            && c.class == "TPANEL"
-                            && c.rect[0] > 0
-                            && c.rect[2] <= 5
-                            && !c.destroyed
-                    })
-                {
-                    if siblings().next().is_some_and(|(i, _)| i != k) {
-                        a = split.rect[0].saturating_add(split.rect[2]);
-                    }
-                    if control.rect[3] == 0 {
-                        h = r[3].saturating_sub(48)
-                    } else {
-                        b = 42;
-                        h = 305.min(r[3].saturating_sub(92));
-                    }
-                }
-            }
             x = x.saturating_add(a);
             y = y.saturating_add(b);
             r = [
@@ -282,6 +315,30 @@ impl Cpu {
             }
         }
         Some(([x, y], r))
+    }
+    // Captioned WS_POPUP forms have an owner, not a clipping parent.
+    fn popup_form(&self) -> Option<u16> {
+        self.user
+            .children
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, c)| {
+                c.high_style & 0x80c0 == 0x80c0 && c.parent == 1 && self.child_bounds(*i).is_some()
+            })
+            .map(|(i, _)| 0x400 + i as u16)
+    }
+    fn belongs_to(&self, mut h: u16, root: u16) -> bool {
+        for _ in 0..64 {
+            if h == root {
+                return true;
+            }
+            let Some(c) = self.user.children.get(h.wrapping_sub(0x400) as usize) else {
+                return false;
+            };
+            h = c.parent;
+        }
+        false
     }
     // Keep handles stable while bringing the entire active subtree to front.
     pub(super) fn child_order(&self) -> impl DoubleEndedIterator<Item = (usize, &Child)> {
@@ -300,24 +357,8 @@ impl Cpu {
                         .is_some_and(|owner| owner.class == "TAPPLICATION")
             })
             .map_or(self.user.workspace.active, |i| 0x400 + i as u16);
-        let front = move |mut i: usize| {
-            if active == 0 {
-                return false;
-            }
-            for _ in 0..64 {
-                if i + 0x400 == active as usize {
-                    return true;
-                }
-                let Some(c) = self.user.children.get(i) else {
-                    break;
-                };
-                let Some(parent) = c.parent.checked_sub(0x400) else {
-                    break;
-                };
-                i = parent as usize;
-            }
-            false
-        };
+        let active = self.popup_form().unwrap_or(active);
+        let front = move |i: usize| active != 0 && self.belongs_to(0x400 + i as u16, active);
         let all = self.user.children.iter().enumerate();
         all.clone()
             .filter(move |(i, _)| !front(*i))
@@ -333,6 +374,27 @@ impl Cpu {
                 out.extend_from_slice(
                     active.map_or(&self.graphics.ops, |k| &self.user.children[k].ops),
                 )
+            }
+            if c.high_style & 0x80c0 == 0x80c0 && !c.title.is_empty() {
+                let [l, t, right, bottom] = r;
+                let top = t.saturating_sub(21);
+                out.push(Draw::Rect(
+                    l - 3,
+                    top,
+                    right.saturating_add(3),
+                    bottom.saturating_add(3),
+                    0,
+                    0xc0c0c0,
+                ));
+                out.push(Draw::Rect(l, top + 2, right, t, 0xffffff, 0x000080));
+                let offset = ((right - l) as i32 - c.title.len().min(256) as i32 * 7) / 2;
+                out.push(Draw::Text(
+                    l.saturating_add(offset.max(0) as i16),
+                    top + 3,
+                    c.title.clone(),
+                    15,
+                    0xffffff,
+                ));
             }
             out.push(Draw::Clip(Some(r)));
             let start = out.len();
@@ -352,12 +414,40 @@ impl Cpu {
                     0xc0c0c0,
                 ));
             }
+            if c.high_style & 0x80c0 == 0x80c0
+                || self
+                    .user
+                    .children
+                    .get(c.parent.wrapping_sub(0x400) as usize)
+                    .is_some_and(|owner| owner.class == "TAPPLICATION")
+            {
+                out.push(Draw::Rect(0, 0, c.rect[2], c.rect[3], 0, 0xc0c0c0));
+            }
             c.render(out, 0x400 + i as u16 == self.user.workspace.active);
             out.extend_from_slice(if active == Some(i) {
                 &self.graphics.ops
             } else {
                 &c.ops
             });
+            if let Some(Some((width, pixels))) = self
+                .graphics
+                .bitmaps
+                .get(c.image.wrapping_sub(600) as usize)
+                && *width > 0
+                && *width <= 4096
+                && pixels.len() <= 65536
+            {
+                out.push(Draw::Bitmap(
+                    (c.rect[2] - *width as i16) / 2,
+                    (c.rect[3] - (pixels.len() / width).min(4096) as i16) / 2,
+                    *width as u16,
+                    pixels.clone(),
+                ));
+            }
+            if c.class == "COMBOBOX" && c.style & 3 >= 2 && c.rect[2] >= 20 {
+                let h = c.client_rect()[3].min(18);
+                Child::arrow(out, c.rect[2] - 16, 0, 16, h, true, true);
+            }
             // Delphi uses short recessed panels as labels. Preserve the caption
             // over background paint, including the shareware challenge number.
             if c.class == "TPANEL" && c.title.len() == 1 && c.rect[3] <= 16 {
@@ -379,11 +469,23 @@ impl Cpu {
                         *u = u.saturating_add(x);
                         *v = v.saturating_add(y)
                     }
-                    Draw::Text(a, b, ..) | Draw::Bitmap(a, b, ..) => {
+                    Draw::Text(a, b, ..) | Draw::FixedText(a, b, ..) | Draw::Bitmap(a, b, ..) => {
                         *a = a.saturating_add(x);
                         *b = b.saturating_add(y)
                     }
-                    Draw::Clip(_) => {}
+                    Draw::Clip(area) => {
+                        // Child DC clips are local. Resetting one must still
+                        // respect the ancestor clip for all subsequent ops.
+                        *area = Some(match *area {
+                            Some([l, t, right, b]) => [
+                                l.saturating_add(x).max(r[0]),
+                                t.saturating_add(y).max(r[1]),
+                                right.saturating_add(x).min(r[2]),
+                                b.saturating_add(y).min(r[3]),
+                            ],
+                            None => r,
+                        });
+                    }
                 }
             }
             if c.scrollbars & 1 != 0 {
@@ -396,7 +498,7 @@ impl Cpu {
                     0xc0c0c0,
                 ));
             }
-            if c.scrollbars & 2 != 0 {
+            if c.scrollbars & 2 != 0 && c.class != "COMBOBOX" {
                 out.push(Draw::Rect(
                     r[2].saturating_sub(12),
                     r[1],
@@ -408,15 +510,46 @@ impl Cpu {
             }
             out.push(Draw::Clip(None));
         }
+        for (i, c) in self.child_order() {
+            if let Some(list) = &c.list
+                && let Some((_, [x, _, r, y])) = self.child_bounds(i)
+            {
+                list.popup(out, x, y, r)
+            }
+        }
     }
     pub(super) fn child_event(&self, msg: u16, wp: u16, lo: u16, hi: u16) -> [u16; 5] {
+        let popup = self.popup_form();
+        if let Some(root) = popup
+            && matches!(msg, 0x100..=0x109)
+        {
+            if msg == 0x100
+                && wp == 27
+                && let Some((i, c)) = self.user.children.iter().enumerate().find(|(_, c)| {
+                    c.parent == root
+                        && c.visible
+                        && !c.destroyed
+                        && c.high_style & 0x800 == 0
+                        && matches!(c.class.as_str(), "BUTTON" | "TBUTTON")
+                        && (c.id == 2
+                            || c.title
+                                .trim_start_matches('&')
+                                .eq_ignore_ascii_case("Cancel"))
+                })
+            {
+                return [root, 0x111, c.id, 0x400 + i as u16, 0];
+            }
+            if !self.belongs_to(self.user.focus, root) {
+                return [root, msg, wp, lo, hi];
+            }
+        }
         if matches!(msg, 0x100..=0x109)
             && let Some(child) = self
                 .user
                 .children
                 .get(self.user.focus.wrapping_sub(0x400) as usize)
             && !child.destroyed
-            && child.proc != (0, 0)
+            && (child.proc != (0, 0) || child.list.is_some())
         {
             return [self.user.focus, msg, wp, lo, hi];
         }
@@ -431,7 +564,11 @@ impl Cpu {
             (lo, hi)
         };
         if matches!(msg, 0x200..=0x205) {
-            let capture = self.user.capture;
+            let capture = if popup.is_some_and(|root| !self.belongs_to(self.user.capture, root)) {
+                0
+            } else {
+                self.user.capture
+            };
             if capture == 1 {
                 return [1, msg, wp, lo, hi];
             }
@@ -444,6 +581,28 @@ impl Cpu {
                     hi.wrapping_sub(y as u16),
                 ];
             }
+            if msg == 0x201 {
+                for (i, c) in self.child_order().rev() {
+                    if let Some(list) = &c.list
+                        && list.dropped()
+                        && let Some((_, [x, _, r, y])) = self.child_bounds(i)
+                    {
+                        let row = list.hit(hi as i16, y);
+                        let choice = if (x..r).contains(&(lo as i16)) {
+                            row
+                        } else {
+                            None
+                        };
+                        return [
+                            0x400 + i as u16,
+                            0x201,
+                            wp,
+                            choice.unwrap_or(u16::MAX),
+                            u16::MAX,
+                        ];
+                    }
+                }
+            }
             for (i, c) in self.child_order().rev() {
                 let Some(([x, y], [l, t, r, b])) = self.child_bounds(i) else {
                     continue;
@@ -452,10 +611,21 @@ impl Cpu {
                     continue;
                 }
                 let h = 0x400 + i as u16;
+                if popup.is_some_and(|root| !self.belongs_to(h, root)) {
+                    return [0, 0, 0, 0, 0];
+                }
+                if msg == 0x202
+                    && let Some(&(_, _, cmd)) = c
+                        .tools
+                        .iter()
+                        .find(|&&(a, b, _)| (a..b).contains(&(lo as i16).wrapping_sub(x)))
+                {
+                    return [c.parent, 0x111, cmd, 0, 0];
+                }
                 if matches!(c.class.as_str(), "BUTTON" | "TBUTTON") && msg == 0x202 {
                     return [c.parent, 0x111, c.id, h, 0];
                 }
-                if c.proc != (0, 0) {
+                if c.proc != (0, 0) || c.list.is_some() {
                     return [
                         h,
                         msg,
@@ -467,6 +637,9 @@ impl Cpu {
                 break;
             }
         }
+        if popup.is_some() && matches!(msg, 0x200..=0x205) {
+            return [0, 0, 0, 0, 0];
+        }
         [1, msg, wp, lo, hi]
     }
 }
@@ -477,7 +650,7 @@ impl Cpu {
             .get(id.wrapping_sub(0x400) as usize)
             .map_or_else(
                 || self.client_size(),
-                |c| (c.rect[2] as u16, c.rect[3] as u16),
+                |c| (c.client_rect()[2] as u16, c.client_rect()[3] as u16),
             )
     }
 }

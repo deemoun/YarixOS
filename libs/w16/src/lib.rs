@@ -587,6 +587,8 @@ enum Api {
     CopyRect,
     IsRectEmpty,
     GetClassWord,
+    GetClassLong,
+    SetClassLong,
     SetClassWord,
     GetWindowWord,
     SetWindowWord,
@@ -609,6 +611,8 @@ enum Api {
     AnsiLower,
     IsCharAlpha,
     IsCharAlphaNumeric,
+    IsCharLower,
+    IsCharUpper,
     GlobalAddAtom,
     GlobalDeleteAtom,
     GlobalFindAtom,
@@ -777,6 +781,7 @@ enum Api {
     Lstrcat,
     GetPrivateProfileInt,
     GetCurrentTask,
+    IsTask,
     Lstrcpyn,
     SeekFile,
     PeekMessage,
@@ -841,6 +846,7 @@ enum Api {
     GetWindowTextLength,
     CreateWindow,
     ShowWindow,
+    UnregisterClass,
     RegisterClass,
     DefWindowProc,
     GetMessage,
@@ -855,6 +861,11 @@ enum Api {
     GetWindowTask,
     GetFreeSystemResources,
     GetCursor,
+    IsBadReadPtr,
+    IsBadHugeReadPtr,
+    IsBadHugeWritePtr,
+    IsBadCodePtr,
+    IsBadStringPtr,
     IsBadWritePtr,
     AnsiToOemBuff,
     OemToAnsiBuff,
@@ -885,7 +896,9 @@ enum Api {
     UnhookWindowsHookEx,
     GetDosEnvironment,
     WaitMessage,
+    GetInputState,
     UpdateWindow,
+    RedrawWindow,
 }
 const API: &[(&[u8], u16, &[u8], Api)] = &[
     (
@@ -912,6 +925,11 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
         Api::GetFreeSystemResources,
     ),
     (b"USER", 247, b"GETCURSOR", Api::GetCursor),
+    (b"KERNEL", 334, b"ISBADREADPTR", Api::IsBadReadPtr),
+    (b"KERNEL", 346, b"ISBADHUGEREADPTR", Api::IsBadHugeReadPtr),
+    (b"KERNEL", 347, b"ISBADHUGEWRITEPTR", Api::IsBadHugeWritePtr),
+    (b"KERNEL", 336, b"ISBADCODEPTR", Api::IsBadCodePtr),
+    (b"KERNEL", 337, b"ISBADSTRINGPTR", Api::IsBadStringPtr),
     (b"KERNEL", 335, b"ISBADWRITEPTR", Api::IsBadWritePtr),
     (b"KEYBOARD", 134, b"ANSITOOEMBUFF", Api::AnsiToOemBuff),
     (b"KEYBOARD", 135, b"OEMTOANSIBUFF", Api::OemToAnsiBuff),
@@ -967,6 +985,7 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     ),
     (b"KERNEL", 131, b"GETDOSENVIRONMENT", Api::GetDosEnvironment),
     (b"USER", 112, b"WAITMESSAGE", Api::WaitMessage),
+    (b"USER", 335, b"GETINPUTSTATE", Api::GetInputState),
     (b"GDI", 149, b"GETBRUSHORG", Api::GetBrushOrg),
     (b"GDI", 162, b"GETBITMAPDIMENSION", Api::GetBitmapDimension),
     (b"GDI", 163, b"SETBITMAPDIMENSION", Api::SetBitmapDimension),
@@ -1359,6 +1378,8 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 74, b"COPYRECT", Api::CopyRect),
     (b"USER", 75, b"ISRECTEMPTY", Api::IsRectEmpty),
     (b"USER", 129, b"GETCLASSWORD", Api::GetClassWord),
+    (b"USER", 131, b"GETCLASSLONG", Api::GetClassLong),
+    (b"USER", 132, b"SETCLASSLONG", Api::SetClassLong),
     (b"USER", 130, b"SETCLASSWORD", Api::SetClassWord),
     (b"USER", 133, b"GETWINDOWWORD", Api::GetWindowWord),
     (b"USER", 134, b"SETWINDOWWORD", Api::SetWindowWord),
@@ -1378,6 +1399,8 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 432, b"ANSILOWER", Api::AnsiLower),
     (b"USER", 433, b"ISCHARALPHA", Api::IsCharAlpha),
     (b"USER", 434, b"ISCHARALPHANUMERIC", Api::IsCharAlphaNumeric),
+    (b"USER", 435, b"ISCHARUPPER", Api::IsCharUpper),
+    (b"USER", 436, b"ISCHARLOWER", Api::IsCharLower),
     (b"USER", 268, b"GLOBALADDATOM", Api::GlobalAddAtom),
     (b"USER", 269, b"GLOBALDELETEATOM", Api::GlobalDeleteAtom),
     (b"USER", 270, b"GLOBALFINDATOM", Api::GlobalFindAtom),
@@ -1634,6 +1657,7 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
         Api::GetPrivateProfileInt,
     ),
     (b"KERNEL", 36, b"GETCURRENTTASK", Api::GetCurrentTask),
+    (b"KERNEL", 320, b"ISTASK", Api::IsTask),
     (b"KERNEL", 353, b"LSTRCPYN", Api::Lstrcpyn),
     (b"KERNEL", 84, b"_LLSEEK", Api::SeekFile),
     (b"GDI", 443, b"SETDIBITSTODEVICE", Api::SetDIBitsToDevice),
@@ -1663,12 +1687,14 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     ),
     (b"USER", 41, b"CREATEWINDOW", Api::CreateWindow),
     (b"USER", 42, b"SHOWWINDOW", Api::ShowWindow),
+    (b"USER", 403, b"UNREGISTERCLASS", Api::UnregisterClass),
     (b"USER", 57, b"REGISTERCLASS", Api::RegisterClass),
     (b"USER", 107, b"DEFWINDOWPROC", Api::DefWindowProc),
     (b"USER", 108, b"GETMESSAGE", Api::GetMessage),
     (b"USER", 113, b"TRANSLATEMESSAGE", Api::TranslateMessage),
     (b"USER", 114, b"DISPATCHMESSAGE", Api::DispatchMessage),
     (b"USER", 124, b"UPDATEWINDOW", Api::UpdateWindow),
+    (b"USER", 290, b"REDRAWWINDOW", Api::RedrawWindow),
     (b"USER", 1, b"MESSAGEBOX", Api::Message),
     (b"OLECLI", 2, b"OLEDELETE", Api::OleDelete),
     (b"OLECLI", 3, b"OLESAVETOSTREAM", Api::OleSaveToStream),
@@ -2184,6 +2210,7 @@ pub struct Image {
     ds: u16,
     ss: u16,
     sp: u16,
+    stack_size: u16,
     modules: Vec<Vec<u8>>,
     patches: usize,
     named: Vec<(u16, Vec<u8>, u16)>,
@@ -2370,6 +2397,7 @@ impl Image {
             ss: selector(ss),
             ip,
             sp,
+            stack_size: word(h, 18)?,
             patches,
             local,
             instance: selector(ds),
@@ -2395,7 +2423,7 @@ fn header(file: &[u8]) -> Result<Header<'_>> {
         0 => 9,
         n => n,
     };
-    if count == 0 || count > 128 || imports > 128 || shift > 16 {
+    if count == 0 || count > 255 || imports > 128 || shift > 16 {
         return Err(Error::Limit);
     }
     let tab = word(h, 34)? as usize;
@@ -2469,7 +2497,7 @@ impl Relocator<'_> {
                 }
                 let (sel, off) = match r[1] & !4 {
                     1 if matches!(v, 113 | 114 | 173 | 193 | 194)
-                        && r[0] == 5
+                        && matches!(r[0], 0 | 5)
                         && modules[index(a, imports)?].eq_ignore_ascii_case(b"KERNEL") =>
                     {
                         (
@@ -2510,7 +2538,7 @@ impl Relocator<'_> {
                                     .find(v, by_name)
                             })
                             .or_else(|| {
-                                if !probe || r[0] != 3 || missing.len() >= 4096 {
+                                if !probe || !matches!(r[0], 2 | 3 | 5) || missing.len() >= 4096 {
                                     return None;
                                 }
                                 missing.push(Missing {
@@ -2533,10 +2561,19 @@ impl Relocator<'_> {
                 }
                 while p != 0xffff {
                     *patches += 1;
-                    if *patches > 65536 {
+                    if *patches > 262144 {
                         return Err(Error::Limit);
                     }
                     let at = p as usize;
+                    if r[0] == 0 && r[1] & 4 != 0 {
+                        let used = occupied.get_mut(at).ok_or(Error::Fixup)?;
+                        if *used {
+                            return Err(Error::Fixup);
+                        }
+                        *used = true;
+                        b[at] = b[at].wrapping_add(off as u8);
+                        break;
+                    }
                     let width = if r[0] == 3 { 4 } else { 2 };
                     let span = occupied.get_mut(at..at + width).ok_or(Error::Fixup)?;
                     if span.contains(&true) {

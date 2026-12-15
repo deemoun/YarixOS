@@ -29,6 +29,7 @@ pub struct Control {
 }
 #[derive(Clone, Debug)]
 pub struct Template {
+    pub focused: Option<usize>,
     pub character_grid: bool,
     pub size: (u16, u16),
     pub title: String,
@@ -66,6 +67,7 @@ impl Template {
             result: None,
             title: "Menu".into(),
             size: (150, 12 + options.len() as u16 * 16),
+            focused: None,
             character_grid: false,
             controls: options
                 .iter()
@@ -89,6 +91,13 @@ impl Template {
         }
     }
 
+    pub fn focus_index(&self) -> Option<usize> {
+        let eligible = |c: &Control| c.visible && c.enabled && c.kind != ControlKind::Label;
+        self.focused
+            .filter(|&i| self.controls.get(i).is_some_and(eligible))
+            .or_else(|| self.controls.iter().position(|c| eligible(c) && c.tab_stop))
+            .or_else(|| self.controls.iter().position(eligible))
+    }
     pub(super) fn parent(&self, id: u16) -> Option<u16> {
         if id == DIALOG {
             Some(self.owner)
@@ -179,6 +188,7 @@ impl Template {
             });
         }
         Ok(Self {
+            focused: None,
             character_grid: false,
             size,
             title,
@@ -214,13 +224,13 @@ impl Cpu {
                 self.ptr()?
             };
             self.pop()?;
-            if self.user.dialog.is_some()
-                || (owner > 1
-                    && self
-                        .user
-                        .children
-                        .get(owner.wrapping_sub(0x400) as usize)
-                        .is_none())
+            if owner > 1
+                && owner != DIALOG
+                && self
+                    .user
+                    .children
+                    .get(owner.wrapping_sub(0x400) as usize)
+                    .is_none()
             {
                 return Ok(if modeless { 0 } else { 65535 });
             }
@@ -304,35 +314,62 @@ impl Cpu {
                 self.invoke(proc, handle, 0x110, 0, param, host)?;
                 return Ok(handle);
             }
-            self.user.dialog = Some(template);
-            if let Some(hook) = self.user.call_hook {
-                let sp = self.reg[4];
-                for word in [DIALOG, 0x81, 0, 0, 0] {
-                    self.push(word)?
+            // Modal templates are scoped to the callback. A nested DialogBox
+            // temporarily owns the dialog handles and must unwind on errors too.
+            let first = template.focus_index().map_or(0, |i| FIRST + i as u16);
+            let outer = self.user.dialog.replace(template);
+            let clicks = self.messages.click.take();
+            let focus = core::mem::replace(&mut self.user.focus, DIALOG);
+            let capture = core::mem::take(&mut self.user.capture);
+            let result = (|| {
+                if let Some(hook) = self.user.call_hook {
+                    let sp = self.reg[4];
+                    for word in [DIALOG, 0x81, 0, 0, 0] {
+                        self.push(word)?
+                    }
+                    self.invoke_words(hook, &[0, 0, self.image.ss, self.reg[4]], host)?;
+                    self.reg[4] = sp;
                 }
-                self.invoke_words(hook, &[0, 0, self.image.ss, self.reg[4]], host)?;
-                self.reg[4] = sp;
-            }
-            self.invoke(proc, DIALOG, 0x110, 0, param, host)?;
-            loop {
-                let dialog = self.user.dialog.as_mut().ok_or(Error::UnsupportedDialog)?;
-                if let Some(result) = dialog.result {
-                    self.user.dialog = None;
-                    return Ok(result);
+                let init = self.invoke(proc, DIALOG, 0x110, first, param, host)?;
+                if init != 0 && first != 0 {
+                    self.user.focus = first;
                 }
-                let id = host.modal(dialog)?;
-                let index = dialog.controls.iter().position(|c| c.id == id);
-                let handle = index.map_or(0, |i| FIRST + i as u16);
-                let handled = self.invoke(proc, DIALOG, 0x111, id, (0, handle), host)?;
-                if handled == 0 && matches!(id, 1 | 2) {
-                    self.user
-                        .dialog
-                        .as_mut()
-                        .ok_or(Error::UnsupportedDialog)?
-                        .result
-                        .get_or_insert(id);
+                loop {
+                    let dialog = self.user.dialog.as_mut().ok_or(Error::UnsupportedDialog)?;
+                    if let Some(result) = dialog.result {
+                        self.user.dialog = None;
+                        return Ok(result);
+                    }
+                    dialog.focused = self.user.focus.checked_sub(FIRST).map(usize::from);
+                    let id = host.modal(dialog)?;
+                    if let Some(i) = dialog.focus_index() {
+                        self.user.focus = FIRST + i as u16;
+                    }
+                    let index = dialog.controls.iter().position(|c| c.id == id);
+                    self.remaining = self.input_budget();
+                    let handle = index.map_or(0, |i| FIRST + i as u16);
+                    let handled = self.invoke(proc, DIALOG, 0x111, id, (0, handle), host)?;
+                    if handled == 0 && matches!(id, 1 | 2) {
+                        self.user
+                            .dialog
+                            .as_mut()
+                            .ok_or(Error::UnsupportedDialog)?
+                            .result
+                            .get_or_insert(id);
+                    }
                 }
-            }
+            })();
+            self.user.dialog = outer;
+            // A nested command may have destroyed or hidden its owner.
+            let alive = |h: u16| {
+                h < 0x400 || h >= 0x500 || self.child_bounds((h - 0x400) as usize).is_some()
+            };
+            let valid_focus = alive(focus);
+            self.user.capture = if alive(capture) { capture } else { 0 };
+            self.user.focus = if valid_focus { focus } else { 1 };
+            self.messages.click = clicks.filter(|_| self.user.dialog.is_some());
+            self.paint_child(self.user.focus);
+            return result;
         }
         if matches!(op, EndDialog) {
             let code = self.pop()?;
@@ -474,6 +511,7 @@ impl Cpu {
             size: (140, 106),
             owner: self.read_at(p, 4)?,
             result: None,
+            focused: None,
             character_grid: false,
             controls: faces
                 .iter()

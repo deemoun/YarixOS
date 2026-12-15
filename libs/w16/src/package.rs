@@ -134,7 +134,7 @@ pub fn unpack(
     Some(count)
 }
 
-/// Only INI settings and string registry values survive a clean exit.
+/// Legacy INI settings and string registry values. Drive data is stored separately.
 /// Guest keys never name host files.
 #[derive(Default, Debug, PartialEq)]
 pub struct Settings {

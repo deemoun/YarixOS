@@ -3,7 +3,20 @@
 YarixOS is Dmitry Yarygin’s personal fork of vibeOS, an ARM64 operating system written in Rust.
 It boots to a graphical desktop on QEMU’s `virt` machine and includes tools for APK inspection, desktop automation and network analysis.
 
-![Desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
+## Windows 3.x, Linux and DOS software on YarixOS
+
+**W16Run** runs original 16-bit Windows applications in separate YarixOS windows.
+Here, Paintbrush, Solitaire, Program Manager and Notepad share the desktop with FeatherPad.
+Both editors show Cyrillic text.
+
+![Paintbrush, Solitaire, Program Manager, Notepad and FeatherPad running together on YarixOS](docs/screenshots/w16run-desktop.png)
+
+| LinuxRun | DOSBox Pure |
+| --- | --- |
+| [![Midnight Commander and htop in YarixOS terminals](docs/screenshots/linuxrun-terminal.png)](docs/screenshots/linuxrun-terminal.png) | [![Disney’s Aladdin running in DOSBox Pure on YarixOS](docs/screenshots/dosbox-aladdin.png)](docs/screenshots/dosbox-aladdin.png) |
+| Browse files with Midnight Commander and monitor processes with htop. | Play DOS games such as Disney’s Aladdin from the YarixOS desktop. |
+
+[View the native desktop with Terminal, System Monitor and Calculator](docs/screenshots/desktop.png)
 
 An experimental [Raspberry Pi Zero 2 W build](boards/pi-zero-2w/README.md) boots the desktop in QEMU with four cores, USB keyboard and mouse input, and SDHOST or SDHCI storage. The optional `--image --firmware DIR` build packages a FAT32 boot partition and a separate data partition. The experimental `--gadget` profile provides a USB shell and desktop preview through [Connect.html](boards/pi-zero-2w/Connect.html) on trusted hosts. QEMU `virt` remains the desktop target.
 
@@ -550,10 +563,35 @@ Open **Environment Debug** (envdebug) for installed launchers, guest path
 lookup and W16Run and LinuxRun environment defaults. Try %TEMP% or $HOME.
 The installed program receives a read-only snapshot of package files and
 private DOS storage. On clean exit, INI files and string registry values
-are saved in the package's .settings file. Other DOS writes are transient.
+are saved in the package's .settings file. Installed apps also save their private C: drive changes
+in .drive on clean exit (4 MiB per file, 8 MiB of file data in total).
+Copies, moves and deletions affect that app's view only. TEMP is discarded.
+Standalone programs run with temporary storage. Close the app before restarting.
 The original Total Commander 6.58 executable supplies its own controls.
-Owner-drawn lists may remain blank. The old synthetic file panes are
-removed and existing .workspace archives are left untouched.
+Guest owner-draw callbacks populate both file lists and the upper toolbar.
+Icons for external programs require those executables in the private drive.
+Double-click opens a folder, Backspace goes up and Tab switches panes.
+F5 copies, F6 moves and F8 asks before deleting. Existing .workspace
+archives are left untouched.
+
+To probe Word 6.0 from local 1.44 MB disk images, run
+`python3 xtask/tests/w16_word.py --output Shared/WORD6` once, then
+`w16run --probe /shared/WORD6/WINWORD.EXE` in the guest. This stages
+the executable, seven DLLs and the original WINWORD6.RE_ registration
+data as W16RUN.REG. For standalone launches, this optional sibling file
+seeds the guest's class registry from legacy REGEDIT default string entries.
+No keys are written to the host. Running the script without --output
+uses a temporary directory and runs the Word startup regression.
+Word opens Document1. Click OK or press Enter to dismiss the startup tip,
+then click the document and type. The original toolbar bitmaps, ruler,
+status bar and multiline text render in the ARM64 guest. Font rendering
+uses substitute faces. Formatting and file operations need further testing.
+Use disposable documents only. Alt+F4 opens Word's save prompt after edits.
+Run the startup and shutdown regression with staged English media using
+`cargo test -p yarixos-w16 --test word -- --ignored`. After `cargo xtask build`,
+`python3 xtask/tests/w16_word_guest.py` uses the local disk images and a
+disposable ARM64 guest to verify two visible lines of text and close without saving.
+
 W16Run displays NE icons, provides a 3.11 compatibility About dialog and
 opens supported sibling HLP manuals as searchable text. Help macros,
 hyperlinks and phrase compression are unsupported.

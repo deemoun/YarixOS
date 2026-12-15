@@ -237,6 +237,11 @@ impl Cpu {
                 if !(1..=4096).contains(&a) || !(1..=4096).contains(&h) {
                     return Ok(0);
                 }
+                if focus && self.active_dc(dc) {
+                    return self.graphics.record(Draw::XorRect(
+                        l as i16, t as i16, r as i16, b as i16, 0xffffff, 0,
+                    ));
+                }
                 let g = &self.graphics;
                 let pen = (g.pen != 508).then(|| g.color(g.pen, 0));
                 let fill = (g.brush != 505).then(|| g.color(g.brush, 0xffffff));
@@ -350,7 +355,14 @@ impl Cpu {
                 }
                 Some(output)
             };
-            let header = self.buffer(info, 40 + if bits == 0 { 0 } else { count * 4 })?;
+            if let Some(ref bytes) = output
+                && self.buffer(data, bytes.len()).is_err()
+            {
+                return Ok(0);
+            }
+            let Ok(header) = self.buffer(info, 40 + if bits == 0 { 0 } else { count * 4 }) else {
+                return Ok(0);
+            };
             header[4..].fill(0);
             header[4..8].copy_from_slice(&(w as u32).to_le_bytes());
             header[8..12].copy_from_slice(&(h as u32).to_le_bytes());

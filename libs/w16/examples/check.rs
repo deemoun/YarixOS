@@ -1,11 +1,15 @@
 //! Inspect local NE programs without installing them in an OS image.
 use yarixos_w16::{Error, Host, Image, imports};
 struct Probe {
+    registration: Option<Vec<u8>>,
     trace_left: usize,
     closed: bool,
     seconds: std::cell::Cell<u16>,
 }
 impl Host for Probe {
+    fn registration(&mut self) -> Option<Vec<u8>> {
+        self.registration.take()
+    }
     fn clock(&self) -> [u16; 5] {
         let t = self.seconds.get();
         self.seconds.set(t.wrapping_add(1));
@@ -106,7 +110,15 @@ fn main() {
                 Ok(i) => println!(
                     "{path} execution {:?}",
                     i.run_diagnostic(&mut Probe {
-                        trace_left: if trace { 1024 } else { 0 },
+                        registration: std::fs::File::open(dir.join("W16RUN.REG")).ok().and_then(
+                            |f| {
+                                use std::io::Read;
+                                let mut data = Vec::new();
+                                f.take(65537).read_to_end(&mut data).ok()?;
+                                Some(data)
+                            }
+                        ),
+                        trace_left: if trace { 4096 } else { 0 },
                         seconds: Default::default(),
                         closed: false
                     })

@@ -91,8 +91,12 @@ impl Cpu {
             }
 
             GetTextFace | GetClassName => {
-                let p = self.ptr()?;
-                let n = self.pop()?;
+                let (p, n) = if matches!(api, GetClassName) {
+                    let n = self.pop()?;
+                    (self.ptr()?, n)
+                } else {
+                    (self.ptr()?, self.pop()?)
+                };
                 let id = self.pop()?;
                 let name = if matches!(api, GetTextFace) {
                     String::from("Courier")
@@ -101,7 +105,11 @@ impl Cpu {
                 } else if self.user.is_edit(id) {
                     String::from("EDIT")
                 } else if let Some(c) = self.user.children.get(id.wrapping_sub(0x400) as usize) {
-                    c.class.clone()
+                    self.user
+                        .classes
+                        .iter()
+                        .find(|v| v.0.eq_ignore_ascii_case(&c.class))
+                        .map_or_else(|| c.class.clone(), |v| v.0.clone())
                 } else {
                     return Ok(0);
                 };

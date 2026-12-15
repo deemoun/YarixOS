@@ -10,6 +10,31 @@ pub(in crate::cpu) struct Tools {
     listener: Option<(Ptr, u16)>,
 }
 impl Tools {
+    /// Read only the legacy default string syntax. Never run commands,
+    /// process deletes or write to any native registry.
+    pub(in crate::cpu) fn import_classes(&mut self, bytes: &[u8]) {
+        if bytes.len() > 65536 {
+            return;
+        }
+        let text = clipboard::decode(bytes);
+        let mut lines = text.lines();
+        if lines.next() != Some("REGEDIT") {
+            return;
+        }
+        for line in lines {
+            let Some(item) = line.strip_prefix("HKEY_CLASSES_ROOT\\") else {
+                continue;
+            };
+            let (name, value) = item.split_once('=').unwrap_or((item, ""));
+            let name = name.trim();
+            let value = value.trim();
+            if !name.is_empty() && name.len() <= 255 && value.len() <= 1024 && self.keys.len() < 128
+            {
+                self.keys.insert(name.to_ascii_uppercase(), value.into());
+            }
+        }
+    }
+
     fn key(&self, h: u32) -> Option<String> {
         if matches!(h, 1 | 0x80000000) {
             Some(String::new())
@@ -262,18 +287,26 @@ impl Cpu {
                 } else {
                     Vec::new()
                 };
-                let other = if local {
-                    None
-                } else {
+                let other = self.drive.path(&name).filter(|_| !local).and_then(|k| {
                     self.drive
-                        .path(&name)
-                        .and_then(|k| self.drive.files.get(&k))
-                        .and_then(|b| {
-                            let i = crate::icon::icon_offset(b)?;
-                            Some(b.get(i..i + 744)?.to_vec())
-                        })
-                };
-                let n = groups.len() + usize::from(other.is_some());
+                        .files
+                        .get(&k)
+                        .or_else(|| self.drive.package.get(&k))
+                });
+                let offsets = other
+                    .and_then(|b| {
+                        crate::icon::groups(b)
+                            .filter(|g| !g.is_empty())
+                            .or_else(|| crate::icon::icon_offset(b).map(|p| vec![p]))
+                    })
+                    .unwrap_or_default();
+                let n = groups.len() + offsets.len();
+                let external: Vec<_> = offsets
+                    .iter()
+                    .skip(index as usize)
+                    .take(count as usize)
+                    .map(|&off| other?.get(off..off.checked_add(744)?).map(|s| s.to_vec()))
+                    .collect();
                 if index == 65535 && !matches!(op, InternalExtractIcon) {
                     return Ok(n as u16);
                 }
@@ -288,7 +321,7 @@ impl Cpu {
                         let bytes = if let Some(id) = groups.get(i) {
                             self.icon_bytes(*id)
                         } else {
-                            other.as_deref()
+                            external.get(i - index as usize).and_then(Option::as_deref)
                         };
                         if let Some(b) = bytes.filter(|b| crate::icon::decode_icon(b).is_some()) {
                             let data = b[..744].to_vec();

@@ -78,7 +78,7 @@ pub struct Viewport {
 }
 impl Viewport {
     pub fn new(size: Option<(u16, u16)>) -> Self {
-        let (w, h) = size.unwrap_or((640, 459));
+        let (w, h) = size.unwrap_or((640, 480));
         Self {
             width: i32::from(w.clamp(1, 1280)),
             height: i32::from(h.clamp(1, 960)),
@@ -131,12 +131,19 @@ impl Viewport {
         });
     }
 }
+pub fn guest_style(fonts: Fonts, height: f32, fixed: bool, color: u32) -> TextStyle<'static> {
+    TextStyle::new(
+        if fixed { fonts.mono } else { fonts.ui },
+        height * if fixed { 5. / 6. } else { 0.92 },
+        Color::hex(color),
+    )
+}
 fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
     let px = |v: i16| scale.px(v as i32);
     let bounds = d.canvas.bounds();
     d.canvas.clear(Color::hex(0xffffff));
     let original = d.canvas.clip();
-    for op in ops {
+    for (index, op) in ops.iter().enumerate() {
         match *op {
             Draw::Scroll(l, t, r, b, dx, dy) => d.canvas.copy_within(
                 Rect::new(px(l), px(t), px(r) - px(l), px(b) - px(t)),
@@ -198,13 +205,41 @@ fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
                     }
                 }
             }
-            Draw::Text(x, y, ref s, size, color) => {
-                // Keep the glyph advance inside the half-height GDI cell.
-                let font = TextStyle::new(
-                    d.theme.fonts.mono,
-                    scale.px(size as i32) as f32 * 5. / 6.,
-                    Color::hex(color),
+            Draw::Text(x, y, ref s, size, color) | Draw::FixedText(x, y, ref s, size, color) => {
+                let font = guest_style(
+                    d.theme.fonts,
+                    scale.px(size as i32) as f32,
+                    matches!(op, Draw::FixedText(..)),
+                    color,
                 );
+                // Owner-drawn lists position fields individually. Fit the
+                // measured run into its column, retaining a small gutter.
+                let mut font = font;
+                let previous = d.canvas.clip();
+                if let Some(right) = ops[index + 1..]
+                    .iter()
+                    .take(8)
+                    .take_while(|v| !matches!(v, Draw::Clip(None)))
+                    .find_map(|v| match v {
+                        Draw::Text(nx, ny, ..) | Draw::FixedText(nx, ny, ..) => Some((*nx, *ny)),
+                        _ => None,
+                    })
+                    .filter(|&(nx, ny)| ny == y && nx > x && nx as i32 - x as i32 >= 16)
+                {
+                    let available = px(right.0) - px(x) - scale.px(3);
+                    let width = yarixos_gfx::measure(&font, s) as i32;
+                    if width > available && available > 0 {
+                        font = guest_style(
+                            d.theme.fonts,
+                            scale.px(size as i32) as f32
+                                * (available as f32 / width as f32).max(0.80),
+                            matches!(op, Draw::FixedText(..)),
+                            color,
+                        );
+                        d.canvas
+                            .intersect_clip(Rect::new(px(x), 0, available, bounds.h));
+                    }
+                }
                 draw_text(
                     &mut d.canvas,
                     d.glyphs,
@@ -212,6 +247,7 @@ fn render(d: &mut CanvasDraw<'_>, ops: &[Draw], scale: Scale) {
                     Point::new(px(x), px(y) + scale.px(size as i32) * 4 / 5),
                     s,
                 );
+                d.canvas.set_clip(previous);
             }
             Draw::Line(x, y, r, b, pen) => {
                 let (x, y) = (px(x), px(y));
@@ -359,13 +395,19 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
         let mut radios = Vec::new();
         let mut focus = WidgetId::NONE;
         let mut enter = None;
+        let mut buttons = Vec::new();
+        let initial = template.focus_index();
         ui.build(|b| {
             b.scroll().fill().children(|b| {
                 b.stack()
                     .width(dx(template.size.0))
                     .height(dy(template.size.1))
                     .children(|b| {
-                        for c in &template.controls {
+                        for (i, c) in template.controls.iter().enumerate() {
+                            if !c.visible {
+                                fields.push(WidgetId::NONE);
+                                continue;
+                            }
                             let mut widget = WidgetId::NONE;
                             let label = c.text.replace('&', "");
                             let [x, y, w, h] = c.rect;
@@ -403,9 +445,6 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
                                     }
                                     ControlKind::Edit => {
                                         b.text_field(&c.text).enabled(c.enabled).bind(&mut widget);
-                                        if c.enabled && focus == WidgetId::NONE {
-                                            focus = widget;
-                                        }
                                     }
                                     ControlKind::Check => {
                                         b.checkbox(&label, c.checked)
@@ -425,6 +464,12 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
                                 });
                             if template.character_grid && c.id == 104 {
                                 output = widget;
+                            }
+                            if Some(i) == initial {
+                                focus = widget
+                            }
+                            if c.enabled && c.kind == ControlKind::Button {
+                                buttons.push((widget, c.id as u32))
                             }
                             fields.push(widget);
                         }
@@ -458,6 +503,9 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
             ui.focus(focus);
         }
         for (c, &field) in template.controls.iter().zip(&fields) {
+            if field == WidgetId::NONE {
+                continue;
+            }
             if c.kind == ControlKind::Directory {
                 ui.set_selected(field, c.selection.map(|s| s.0 as usize));
             } else if let Some((a, b)) = c.selection {
@@ -466,9 +514,13 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
             }
         }
         ui.on_close_requested(2);
-        ui.on_key(move |key, _, _| match key {
+        ui.on_key(move |key, _, focused| match key {
             Key::Escape => Some(2),
-            Key::Enter => enter,
+            Key::Enter => buttons
+                .iter()
+                .find(|(id, _)| Some(*id) == focused)
+                .map(|(_, v)| *v)
+                .or(enter),
             _ => None,
         });
         Form {
@@ -491,7 +543,14 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
         .pump(None, |_| false)
         .map_err(|_| Error::UnsupportedDialog)?;
     let (ui, form) = window.parts();
+    template.focused = form
+        .fields
+        .iter()
+        .position(|&id| id != WidgetId::NONE && Some(id) == ui.focused());
     for (c, &id) in template.controls.iter_mut().zip(&form.fields) {
+        if id == WidgetId::NONE {
+            continue;
+        }
         match c.kind {
             ControlKind::Edit => {
                 let s = ui.text(id);

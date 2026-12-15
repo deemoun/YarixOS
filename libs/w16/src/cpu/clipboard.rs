@@ -10,7 +10,7 @@ pub(super) struct Clipboard {
     pub(super) bitmap: u16,
 }
 const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
-fn encode(c: char) -> u8 {
+pub(super) fn encode(c: char) -> u8 {
     match c as u32 {
         0..=127 | 160..=255 => c as u8,
         _ => HIGH

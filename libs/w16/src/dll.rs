@@ -48,7 +48,7 @@ pub(super) fn map(
     segments: &mut Vec<Segment>,
     total: &mut usize,
 ) -> Result<(Library, Fixups, Vec<Vec<u8>>)> {
-    if file.len() > 512 * 1024 {
+    if file.len() > 1024 * 1024 {
         return Err(Error::Limit);
     }
     let (h, n, shift, tab, deps, _) = header(file)?;
@@ -84,7 +84,7 @@ pub(super) fn map(
             alloc += heap as usize;
         }
         *total += alloc;
-        if alloc > 65536 || *total > 4 * 1024 * 1024 {
+        if alloc > 65536 || *total > 8 * 1024 * 1024 {
             return Err(Error::Limit);
         }
         let mut bytes = vec![0; alloc];
