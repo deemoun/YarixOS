@@ -1,0 +1,9 @@
+{
+  "id": "com.yarixos.envdebug",
+  "name": "Environment Debug",
+  "entry": "bin/envdebug",
+  "kind": "gui",
+  "icon": "terminal",
+  "version": "1.0",
+  "functions": "open"
+}

@@ -7,3 +7,5 @@ edition.workspace = true
 bench = false
 
 [dependencies]
+yarixos-archive.workspace = true
+yarixos-flate.workspace = true

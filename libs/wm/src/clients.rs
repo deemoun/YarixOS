@@ -97,6 +97,26 @@ impl Engine {
             },
             Request::AttachBuffer { window, buffer, width, height, stride } => self.attach(client, window, buffer, width, height, stride),
             Request::Commit { window, damage } => self.commit(client, window, damage.rects(), mem),
+            Request::SetIcon { window, pixels } => {
+                let Some(i) = self.idx_of(client, window) else {
+                    return self.protocol_error(client, ErrorCode::BadWindow, window);
+                };
+                if pixels.len() != 1024 { return; }
+                let w = &mut self.wins[i];
+                w.bitmap_icon = Some(pixels.into_iter().map(|p| {
+                    let p = u32::from(p);
+                    let channel = |v: u32| (v & 31) * 255 / 31;
+                    if p < 32768 { 0 } else {
+                        0xff000000 | channel(p >> 10) << 16 | channel(p >> 5) << 8 | channel(p)
+                    }
+                }).collect());
+                w.title_dirty = true;
+                w.snap_dirty = true;
+                if w.drawn() {
+                    self.damage.add(Rect::new(w.frame.x, w.frame.y, w.frame.w, self.look.title_h));
+                }
+                if w.in_taskbar() { self.relayout_panel(); }
+            }
             Request::SetTitle { window, title } => {
                 let Some(i) = self.idx_of(client, window) else {
                     return self.protocol_error(client, ErrorCode::BadWindow, window);
@@ -300,6 +320,7 @@ impl Engine {
             resizable: flags.has(WindowFlags::RESIZABLE),
             skip_taskbar: flags.has(WindowFlags::SKIP_TASKBAR),
             title,
+            bitmap_icon: None,
             icon,
             frame: Rect::EMPTY,
             restore: Rect::EMPTY,

@@ -46,6 +46,18 @@ def run(folder, arch, documents=False):
                     monitor.sendall(b"mouse_button 0\n")
                     time.sleep(.7)
                     assert first != capture("move"), "no response to click"
+                    # Move away from the revealed square to the face above the grid.
+                    monitor.sendall(b"mouse_move 0 -60\n")
+                    time.sleep(.15)
+                    monitor.sendall(b"mouse_move 0 -57\n")
+                    time.sleep(.25)
+                    changed = capture("revealed")
+                    monitor.sendall(b"mouse_button 1\n")
+                    time.sleep(.2)
+                    monitor.sendall(b"mouse_button 0\n")
+                    time.sleep(.6)
+                    reset = capture("reset")
+                    assert changed != reset and reset == first, "face did not reset board"
             elif app in ("CARDFILE", "PACKAGER"):
                 # The File popup is above the central crop on larger desktops.
                 before = screenshot(monitor, work / f"{app}-before.ppm")

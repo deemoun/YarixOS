@@ -1,12 +1,22 @@
 //! A single registered frame and one multiline edit child per guest.
 //! The desktop yields on commands, frame input, timers and close requests.
 use super::*;
+mod accessory;
+mod controls;
+mod dde;
+mod media;
+mod ole;
 type Ptr = (u16, u16);
 const FRAME: u16 = 1;
 const EDIT: u16 = 2;
 const SECOND_EDIT: u16 = 512;
 #[derive(Default)]
 pub(super) struct State {
+    props: alloc::collections::BTreeMap<(u16, String), u16>,
+    media: media::Media,
+    exchange: dde::Exchange,
+    objects: ole::Objects,
+    pub(super) tools: accessory::Tools,
     pub(super) mci: Option<audio::Mci>,
     pub(super) wave: audio::Wave,
     pub(super) wrap: bool,
@@ -48,6 +58,13 @@ pub(super) struct State {
     pub(super) cursor_clip: Option<[i16; 4]>,
     cursor: u16,
     pub(super) pointer: [u16; 2],
+    pub(super) last_time: u32,
+    pub(super) keys: Option<alloc::boxed::Box<[u8; 256]>>,
+    pub(super) viewers: Vec<u16>,
+    pub(super) flashing: bool,
+    filter: Option<Ptr>,
+    pub(super) icons: Vec<Option<Vec<u8>>>,
+    ports: Vec<controls::Port>,
     scroll: [(i16, i16, i16); 3],
     slots: Vec<((u16, u16, bool), (u16, u16))>,
     cursor_count: i16,
@@ -60,6 +77,9 @@ pub(super) struct State {
     pub(super) mdi: bool,
     mdi_visible: bool,
     pub(super) drops: bool,
+    pub(super) drop_info: Option<(u16, String, [u16; 2])>,
+    pub(super) drop_seq: u16,
+    pub(super) workspace: workspace::State,
     pub(super) visible: bool,
     pub(super) quit: Option<u16>,
 }
@@ -86,14 +106,19 @@ impl Cpu {
         })
     }
     pub(super) fn read_at(&self, (sel, off): Ptr, delta: usize) -> Result<u16> {
-        word(&self.seg(sel)?.bytes, off as usize + delta)
+        word(self.seg(sel)?.bytes, off as usize + delta)
     }
     pub(super) fn buffer(&mut self, (sel, off): Ptr, n: usize) -> Result<&mut [u8]> {
-        if !self.seg(sel)?.data {
+        let (target, base) = self.address(sel);
+        if matches!(target, 0xf007 | 0xf00f)
+            || !self.seg(target)?.data
+                && !(target != sel && self.heap.globals.iter().any(|b| b.addr == target))
+        {
             return Err(Error::Address);
         }
-        let p = off as usize;
-        self.image.segments[(sel >> 3) as usize - 1]
+        let p = base + off as usize;
+        let i = index(target >> 3, self.image.segments.len())?;
+        self.image.segments[i]
             .bytes
             .get_mut(p..p + n)
             .ok_or(Error::Address)
@@ -114,6 +139,37 @@ impl Cpu {
     ) -> Result<u16> {
         self.invoke(self.user.proc, FRAME, msg, wp, lp, host)
     }
+    fn default_window(&mut self, hwnd: u16, msg: u16, wp: u16, lp: Ptr) -> Result<u16> {
+        self.reg[2] = 0;
+        match msg {
+            0xd if wp > 0 && self.text(hwnd).is_ok() => return self.copy_caption(hwnd, wp, lp),
+            0xe => return Ok(self.text(hwnd).map_or(0, |s| s.len() as u16)),
+            0xc if hwnd >= 0x400 => {
+                let caption = self.optional_text(lp)?;
+                if let Some(c) = self.user.children.get_mut((hwnd - 0x400) as usize) {
+                    c.title = caption;
+                    return Ok(1);
+                }
+            }
+            _ => {}
+        }
+        if msg == 0x10 {
+            self.user.quit = Some(0)
+        }
+        Ok(0)
+    }
+    fn copy_caption(&mut self, id: u16, n: u16, p: Ptr) -> Result<u16> {
+        if n == 0 {
+            return Ok(0);
+        }
+        let text = self.text(id)?.as_bytes();
+        let len = text.len().min(n as usize - 1);
+        let copy = text[..len].to_vec();
+        let out = self.buffer(p, len + 1)?;
+        out[..len].copy_from_slice(&copy);
+        out[len] = 0;
+        Ok(len as u16)
+    }
     pub(super) fn invoke(
         &mut self,
         proc: Ptr,
@@ -123,6 +179,15 @@ impl Cpu {
         lp: Ptr,
         host: &mut impl Host,
     ) -> Result<u16> {
+        // Classes can register the imported default procedure directly.
+        if proc.0 == GATE
+            && matches!(
+                API.get(proc.1 as usize).map(|v| v.3),
+                Some(Api::DefWindowProc)
+            )
+        {
+            return self.default_window(hwnd, msg, wp, lp);
+        }
         self.invoke_words(proc, &[hwnd, msg, wp, lp.0, lp.1], host)
     }
     pub(super) fn invoke_words(
@@ -243,7 +308,7 @@ impl Cpu {
         b[n] = 0;
         Ok(n as u16)
     }
-    fn create_callback(
+    pub(super) fn create_callback(
         &mut self,
         hwnd: u16,
         wndproc: Ptr,
@@ -300,6 +365,7 @@ impl Cpu {
             _param.1,
         ];
         let title = self.optional_text(title)?;
+
         let class = self.string(class_ptr)?;
         if class.eq_ignore_ascii_case("CharGridWClass")
             && let Some(d) = self.user.modeless_mut(parent)
@@ -309,10 +375,8 @@ impl Cpu {
         let class = self.string(class_ptr)?;
         // Invisible tiny helper windows must not claim the desktop frame.
         if parent == 0
-            && hi == 0
-            && lo == 0
-            && width <= 1
-            && height <= 1
+            && ((hi == 0 && lo == 0 && width <= 1 && height <= 1)
+                || class.eq_ignore_ascii_case("TApplication"))
             && self.user.children.len() < 64
             && let Some((_, proc, _, _)) = self
                 .user
@@ -332,6 +396,7 @@ impl Cpu {
         }
         if parent == FRAME && self.user.frame && class.eq_ignore_ascii_case("MDICLIENT") {
             self.user.mdi = true;
+            self.user.mdi_visible = hi & 0x1000 != 0;
             return Ok(0x300);
         }
         if parent == 0
@@ -356,12 +421,24 @@ impl Cpu {
         }
         let class = self.string(class_ptr)?;
         if parent == 0
-            && self.user.proc.0 != GATE
+            && (self.user.proc.0 != GATE
+                || matches!(
+                    API.get(self.user.proc.1 as usize).map(|v| v.3),
+                    Some(Api::DefWindowProc)
+                ))
             && !self.user.frame
             && class.eq_ignore_ascii_case(&self.user.class)
             && !class.is_empty()
         {
             self.user.frame = true;
+            // Cardfile anchors its stack at the bottom of the initial client.
+            // Convert the requested outer bounds to a client before WM_CREATE.
+            if self.user.class.eq_ignore_ascii_case("Cardfile")
+                && (200..=1024).contains(&width)
+                && (200..=768).contains(&height)
+            {
+                self.user.size = Some((width - 8, height - 50));
+            }
             self.user.title = title;
             self.user.visible = hi & 0x1000 != 0;
             let result = self.create_callback(FRAME, self.user.proc, words, host)?;
@@ -417,7 +494,7 @@ impl Cpu {
                 (hi, lo),
                 [x, y, width, height],
             ))
-        } else if (parent == FRAME || parent >= 0x400)
+        } else if (parent == FRAME || parent >= 0x400 || parent == 0 && self.user.frame)
             && let Some((_, proc, _, _)) = self
                 .user
                 .classes
@@ -469,7 +546,7 @@ impl Cpu {
                 }
             }
             0x300 if self.user.mdi => Ok(""),
-            0x400..=0x43f => self
+            0x400..=0x4ff => self
                 .user
                 .children
                 .get((id - 0x400) as usize)
@@ -493,6 +570,308 @@ impl Cpu {
     }
     pub(super) fn user_call(&mut self, api: Api, host: &mut impl Host) -> Result<u16> {
         match api {
+            Api::InterruptRegister => {
+                self.ptr()?;
+                self.pop()?;
+                Ok(0)
+            } // No native exception hooks
+            Api::InterruptUnregister => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::Yield => Ok(0),
+            Api::AllocCSToDSAlias => self.kernel_call(Api::AllocSelector),
+            Api::GetExePtr => {
+                let h = self.pop()?;
+                Ok(if h == 0 || self.seg(h).is_ok() {
+                    self.image.instance
+                } else {
+                    0
+                })
+            }
+            Api::GetWindowTask => {
+                self.pop()?;
+                Ok(1)
+            }
+            Api::GetFreeSystemResources => {
+                self.pop()?;
+                Ok(85)
+            }
+            Api::GetCursor => Ok(0),
+            Api::IsBadWritePtr => {
+                let n = self.pop()?;
+                let p = self.ptr()?;
+                Ok(self.buffer(p, n as usize).is_err() as u16)
+            }
+            Api::Hmemcpy | Api::AnsiToOemBuff | Api::OemToAnsiBuff => {
+                let raw = matches!(api, Api::Hmemcpy);
+                let n = if raw {
+                    self.dword_arg()? as usize
+                } else {
+                    self.pop()? as usize
+                };
+                let a = self.ptr()?;
+                let b = self.ptr()?;
+                let (src, dst) = if raw { (a, b) } else { (b, a) };
+                if n != 0 {
+                    let bytes = self.bytes_at(src, n)?.to_vec();
+                    self.buffer(dst, n)?.copy_from_slice(&bytes);
+                }
+                Ok(1)
+            }
+            Api::PrestoChangoSelector => {
+                let dst = self.pop()?;
+                let src = self.pop()?;
+                if src != dst || !self.heap.globals.iter().any(|b| b.addr == src) {
+                    return Ok(0);
+                }
+                let seg = &mut self.image.segments[(src >> 3) as usize - 1];
+                seg.data = !seg.data;
+                Ok(dst)
+            }
+            Api::GlobalEntryHandle | Api::ModuleFindHandle => {
+                let h = self.pop()?;
+                let p = self.ptr()?;
+                if p == (0, 0) {
+                    return Ok(0);
+                }
+                if matches!(api, Api::GlobalEntryHandle) {
+                    if self.read32(p, 0)? < 36 {
+                        return Ok(0);
+                    }
+                    let Ok(seg) = self.seg(h) else { return Ok(0) };
+                    let size = seg.bytes.len() as u32;
+                    let owner = self.image.instance;
+                    let b = self.buffer(p, 36)?;
+                    b[4..].fill(0);
+                    b[8..12].copy_from_slice(&size.to_le_bytes());
+                    b[12..14].copy_from_slice(&h.to_le_bytes());
+                    b[22..24].copy_from_slice(&owner.to_le_bytes());
+                } else {
+                    if h != self.image.instance || self.read32(p, 0)? < 276 {
+                        return Ok(0);
+                    }
+                    let b = self.buffer(p, 276)?;
+                    b[4..].fill(0);
+                    b[13..15].copy_from_slice(&h.to_le_bytes());
+                    let name = host.image_name().split('.').next().unwrap_or("").as_bytes();
+                    let n = name.len().min(8);
+                    b[4..4 + n].copy_from_slice(&name[..n]);
+                    let path = alloc::format!("C:\\{}", host.image_name());
+                    let n = path.len().min(255);
+                    b[17..17 + n].copy_from_slice(&path.as_bytes()[..n]);
+                }
+                Ok(1)
+            }
+            Api::_Hread | Api::_Hwrite => {
+                let n = self.dword_arg()? as usize;
+                let p = self.ptr()?;
+                let h = self.pop()?;
+                if n > 65535 {
+                    return self.ret32(u32::MAX);
+                }
+                let result = match (api, h) {
+                    (Api::_Hread, 6) if self.user.resource.is_some() => {
+                        Some(self.resource_read(p, n)? as usize)
+                    }
+                    (Api::_Hread, 5) => {
+                        if let Some(v) = self.drive.read(n, host) {
+                            self.buffer(p, v.len())?.copy_from_slice(&v);
+                            Some(v.len())
+                        } else {
+                            None
+                        }
+                    }
+                    (Api::_Hwrite, 5) => {
+                        let v = self.bytes_at(p, n)?.to_vec();
+                        self.drive.write(&v, host)
+                    }
+                    _ => None,
+                };
+                self.ret32(result.map_or(u32::MAX, |n| n as u32))
+            }
+            Api::SetProp | Api::GetProp | Api::RemoveProp => {
+                let v = if matches!(api, Api::SetProp) {
+                    self.pop()?
+                } else {
+                    0
+                };
+                let p = self.ptr()?;
+                let h = self.pop()?;
+                let key = if p.0 == 0 {
+                    alloc::format!("#{}", p.1)
+                } else {
+                    let name = self.string(p)?;
+                    if name.len() > 255 {
+                        return Ok(0);
+                    }
+                    name.to_ascii_uppercase()
+                };
+                let k = (h, key);
+                let props = &mut self.user.props;
+                Ok(match api {
+                    Api::SetProp => {
+                        if props.len() >= 256 && !props.contains_key(&k) {
+                            return Ok(0);
+                        }
+                        props.insert(k, v);
+                        1
+                    }
+                    Api::RemoveProp => props.remove(&k).unwrap_or(0),
+                    _ => props.get(&k).copied().unwrap_or(0),
+                })
+            }
+            Api::ShowOwnedPopups => {
+                self.ptr()?;
+                Ok(0)
+            }
+            Api::LockWindowUpdate => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::GetDCEx => {
+                self.ptr()?;
+                self.pop()?;
+                self.visual(Api::GetDC, host)
+            }
+            Api::AnsiLowerBuff => {
+                let n = self.pop()?;
+                let p = self.ptr()?;
+                self.buffer(p, if n == 0 { 65536 } else { n as usize })?
+                    .make_ascii_lowercase();
+                Ok(n)
+            }
+            Api::GetTabbedTextExtent => {
+                self.ptr()?;
+                self.pop()?;
+                self.visual(Api::GetTextExtent, host)
+            }
+            Api::MoveToEx
+            | Api::GetCurrentPositionEx
+            | Api::GetTextExtentPoint
+            | Api::GetViewportOrgEx
+            | Api::SetViewportExtEx
+            | Api::SetViewportOrgEx
+            | Api::SetWindowExtEx => {
+                let out = self.ptr()?;
+                let x = match api {
+                    Api::MoveToEx => self.visual(Api::MoveTo, host)?,
+                    Api::GetTextExtentPoint => self.visual(Api::GetTextExtent, host)?,
+                    Api::GetCurrentPositionEx | Api::GetViewportOrgEx => {
+                        self.pop()?;
+                        let (x, y) = if matches!(api, Api::GetCurrentPositionEx) {
+                            self.graphics.pos
+                        } else {
+                            self.graphics.origins[1]
+                        };
+                        self.reg[2] = y as u16;
+                        x as u16
+                    }
+                    _ => self.user_call(
+                        match api {
+                            Api::SetViewportExtEx => Api::SetViewportExt,
+                            Api::SetViewportOrgEx => Api::SetViewportOrg,
+                            _ => Api::SetWindowExt,
+                        },
+                        host,
+                    )?,
+                };
+                if out != (0, 0) {
+                    self.store32(out, long((self.reg[2], x)))?;
+                }
+                Ok(1)
+            }
+            Api::CreateBrushIndirect | Api::CreatePenIndirect => {
+                let p = self.ptr()?;
+                let style = self.read_at(p, 0)?;
+                let (kind, color) = if matches!(api, Api::CreatePenIndirect) {
+                    self.push(style)?;
+                    self.push(self.read_at(p, 2)?)?;
+                    (Api::CreatePen, self.read32(p, 6)?)
+                } else {
+                    match style {
+                        0 => (Api::CreateSolidBrush, self.read32(p, 2)?),
+                        1 => return Ok(505),
+                        2 => {
+                            self.push(self.read_at(p, 6)?)?;
+                            (Api::CreateHatchBrush, self.read32(p, 2)?)
+                        }
+                        _ => return Ok(0),
+                    }
+                };
+                self.push((color >> 16) as u16)?;
+                self.push(color as u16)?;
+                self.visual(kind, host)
+            }
+            Api::DestroyCursor => {
+                self.pop()?;
+                Ok(0)
+            }
+            Api::UnhookWindowsHookEx => {
+                self.ptr()?;
+                Ok(0)
+            }
+            Api::CreateIcon => {
+                let xor = self.ptr()?;
+                let mask = self.ptr()?;
+                let bits = self.pop()? & 255;
+                let planes = self.pop()? & 255;
+                let h = self.pop()?;
+                let w = self.pop()?;
+                self.pop()?;
+
+                if (w, h, planes) != (32, 32, 1) || !matches!(bits, 1 | 4 | 32) {
+                    return Ok(0);
+                }
+                let mut data = vec![0; 744];
+                data[0] = 40;
+                data[4] = 32;
+                data[8] = 64;
+                data[12] = 1;
+                data[14] = 4;
+                for i in 0..16 {
+                    for j in 0..3 {
+                        data[40 + 4 * i + j] = if i & (1 << j) != 0 {
+                            if i < 8 { 128 } else { 255 }
+                        } else if i == 8 {
+                            128
+                        } else {
+                            0
+                        }
+                    }
+                }
+                let pixels = self.bytes_at(xor, 128 * bits as usize)?;
+                let and = self.bytes_at(mask, 128)?;
+                for y in 0..32 {
+                    let dst = 104 + (31 - y) * 16;
+                    for x in 0..32 {
+                        let v = if bits == 32 {
+                            let c = &pixels[4 * (y * 32 + x)..][..3];
+                            ((c[0] > 64) as u8)
+                                | (((c[1] > 64) as u8) << 1)
+                                | (((c[2] > 64) as u8) << 2)
+                                | (((c.iter().any(|v| *v > 192)) as u8) << 3)
+                        } else if bits == 4 {
+                            pixels[y * 16 + x / 2] >> (4 * (1 - x % 2)) & 15
+                        } else {
+                            (pixels[y * 4 + x / 8] >> (7 - x % 8) & 1) * 15
+                        };
+                        data[dst + x / 2] |= v << (4 * (1 - x % 2))
+                    }
+                    let a = 616 + (31 - y) * 4;
+                    data[a..a + 4].copy_from_slice(&and[y * 4..y * 4 + 4]);
+                }
+                Ok(self.add_icon(data))
+            }
+            Api::GetDosEnvironment => {
+                self.reg[2] = if self.heap.cmdline != 0 {
+                    self.read_at((self.heap.cmdline, 44), 0)?
+                } else {
+                    0
+                };
+                Ok(0)
+            }
+            Api::WaitMessage => self.message_call(api, host),
             Api::GetBrushOrg => {
                 self.reg[2] = self.user.brush_origin.0;
                 Ok(self.user.brush_origin.1)
@@ -511,28 +890,95 @@ impl Cpu {
                 }
                 Ok(0)
             }
-            Api::OleCreateLinkFromClip | Api::OleCreateFromClip => {
-                self.pop()?;
-                self.pop()?;
-                let out = self.ptr()?;
-                for _ in 0..4 {
-                    self.ptr()?;
-                }
-                if out != (0, 0) {
-                    self.buffer(out, 4)?.fill(0)
-                }
-                host.trace(
-                    self.last,
-                    b"OLECLI",
-                    b"UNAVAILABLE",
-                    if matches!(api, Api::OleCreateFromClip) {
-                        12
-                    } else {
-                        11
-                    },
-                );
-                Ok(11) // OLE_ERROR_CLIPBOARD
-            }
+            Api::OleDelete
+            | Api::OleSaveToStream
+            | Api::OleLoadFromStream
+            | Api::OleClone
+            | Api::OleCopyToClipboard
+            | Api::OleQueryType
+            | Api::OleSetHostNames
+            | Api::OleQueryBounds
+            | Api::OleDraw
+            | Api::OleQueryOpen
+            | Api::OleActivate
+            | Api::OleUpdate
+            | Api::OleSetLinkUpdateOptions
+            | Api::OleClose
+            | Api::OleSetData
+            | Api::OleObjectConvert
+            | Api::OleQueryReleaseStatus
+            | Api::OleQueryReleaseError
+            | Api::OleQueryReleaseMethod
+            | Api::OleCreateFromFile
+            | Api::OleCreateLinkFromFile
+            | Api::OleRelease
+            | Api::OleReconnect
+            | Api::OleCreate
+            | Api::OleRename
+            | Api::OleSetTargetDevice
+            | Api::OleEnumFormats
+            | Api::OleQuerySize => self.ole(api, host),
+            Api::WaveInClose
+            | Api::WaveInPrepareHeader
+            | Api::WaveInUnprepareHeader
+            | Api::WaveInAddBuffer
+            | Api::WaveInStart
+            | Api::WaveInReset
+            | Api::WaveInGetPosition
+            | Api::MmioOpen
+            | Api::MmioClose
+            | Api::MmioRead
+            | Api::MmioWrite
+            | Api::MmioGetInfo
+            | Api::MmioDescend
+            | Api::MmioAscend
+            | Api::MmioCreateChunk
+            | Api::OpenSound
+            | Api::CloseSound
+            | Api::SetVoiceNote
+            | Api::SetVoiceAccent
+            | Api::StartSound
+            | Api::StopSound => self.media(api, host),
+            Api::DdeConnect
+            | Api::DdeDisconnect
+            | Api::DdeClientTransaction
+            | Api::DdeCreateDataHandle
+            | Api::DdeGetData
+            | Api::DdeQueryConvInfo
+            | Api::DdeSetUserHandle
+            | Api::DdeAccessData
+            | Api::DdeUnaccessData
+            | Api::DdeFreeDataHandle
+            | Api::DdeKeepStringHandle
+            | Api::NddeShareAdd
+            | Api::NddeShareDel
+            | Api::NddeShareGetInfo
+            | Api::NddeShareSetInfo
+            | Api::NddeIsValidShareName
+            | Api::NddeIsValidPassword
+            | Api::NddeIsValidTopic
+            | Api::NddeGetWindow
+            | Api::NddeIsSharingAllowed => self.dde_service(api, host),
+            Api::RegCloseKey
+            | Api::ExtractIcon
+            | Api::ExtractAssociatedIcon
+            | Api::RegCreateKey
+            | Api::RegDeleteKey
+            | Api::FindExecutable
+            | Api::FindEnvironmentString
+            | Api::InternalExtractIcon
+            | Api::MenuHelp
+            | Api::CreateMappedBitmap
+            | Api::NotifyRegister
+            | Api::NotifyUnregister
+            | Api::GetKeyNameText
+            | Api::ChooseColor => self.accessory(api, host),
+            Api::OleCreateLinkFromClip
+            | Api::OleCreateFromClip
+            | Api::OleQueryLinkFromClip
+            | Api::OleQueryCreateFromClip
+            | Api::OleGetData
+            | Api::OleGetLinkUpdateOptions => self.ole(api, host),
             Api::FatalExit | Api::FatalAppExit => self.interaction(api, host),
             Api::CreateCaret
             | Api::DestroyCaret
@@ -568,20 +1014,6 @@ impl Cpu {
             | Api::UnionRect
             | Api::EqualRect => self.interaction(api, host),
             Api::GetTextFace => self.interaction(api, host),
-            Api::OleQueryLinkFromClip | Api::OleQueryCreateFromClip => {
-                self.pop()?;
-                self.pop()?;
-                self.ptr()?;
-                Ok(1)
-            } // no embedded clipboard object
-            Api::RegEnumKey => {
-                self.ptr()?;
-                self.ptr()?;
-                self.ptr()?;
-                self.ptr()?;
-                self.reg[2] = 0;
-                Ok(259)
-            }
 
             Api::EnumWindows => {
                 let (s, o) = self.ptr()?;
@@ -598,12 +1030,6 @@ impl Cpu {
                 let dc = self.pop()?;
                 Ok((dc != 0 && (breaks == 0 || extra == 0)) as u16)
             }
-            Api::OleGetData => {
-                self.ptr()?;
-                self.pop()?;
-                self.ptr()?;
-                Ok(16)
-            }
 
             Api::ValidateRect => {
                 let p = self.ptr()?;
@@ -614,11 +1040,6 @@ impl Cpu {
                 self.validate(id);
                 Ok((id != 0) as u16)
             }
-            Api::OleGetLinkUpdateOptions => {
-                self.ptr()?;
-                self.ptr()?;
-                Ok(16)
-            } // OLE_ERROR_OBJECT: no linked objects
 
             Api::GetUpdateRect => {
                 self.pop()?;
@@ -972,11 +1393,14 @@ impl Cpu {
                     return Ok(1);
                 }
                 match api {
-                    Api::OleRevokeClientDoc => self.user.ole_clients[i] = None,
+                    Api::OleRevokeClientDoc => {
+                        self.release_document(h);
+                        self.user.ole_clients[i] = None
+                    }
                     Api::OleRenameClientDoc => {
                         self.user.ole_clients[i] = Some(self.optional_text(p)?)
                     }
-                    Api::OleEnumObjects => self.buffer(p, 4)?.fill(0),
+                    Api::OleEnumObjects => self.next_object(h, p)?,
                     _ => {}
                 }
                 Ok(0)
@@ -1171,7 +1595,10 @@ impl Cpu {
             Api::UnhookWindowsHook => {
                 let proc = self.ptr()?;
                 let kind = self.pop()?;
-                if kind == 4 && self.user.call_hook == Some(proc) {
+                if kind == 65535 && self.user.filter == Some(proc) {
+                    self.user.filter = None;
+                    Ok(1)
+                } else if kind == 4 && self.user.call_hook == Some(proc) {
                     self.user.call_hook = None;
                     Ok(1)
                 } else {
@@ -1213,7 +1640,7 @@ impl Cpu {
                     let style = self.ptr()?;
                     (self.optional_text(title)?, id, style, parent)
                 };
-                if parent != 1 || self.user.children.len() >= 64 {
+                if parent != 1 || self.user.children.len() >= 256 {
                     return Ok(0);
                 }
                 let (w, h) = self.client_size();
@@ -1384,6 +1811,7 @@ impl Cpu {
                 if self.ptr()? != (0, 1) || self.user.dde.take().is_none() {
                     return Ok(0);
                 }
+                self.clear_exchange()?;
                 self.user.dde_strings.clear();
                 self.user.services.clear();
                 Ok(1)
@@ -1571,26 +1999,9 @@ impl Cpu {
                 Ok(0x30)
             }
             Api::FreeResource => self.kernel_call(Api::GlobalFree),
-            Api::RegSetValue => {
-                for _ in 0..5 {
-                    self.ptr()?;
-                }
-                self.reg[2] = 0;
-                Ok(5)
+            Api::RegSetValue | Api::RegOpenKey | Api::RegQueryValue | Api::RegEnumKey => {
+                self.accessory(api, host)
             }
-
-            Api::RegOpenKey | Api::RegQueryValue => {
-                if matches!(api, Api::RegQueryValue) {
-                    self.ptr()?;
-                }
-                self.ptr()?;
-                self.ptr()?;
-                self.ptr()?;
-                // The session has no file associations. ERROR_BADKEY.
-                self.reg[2] = 0;
-                Ok(2)
-            }
-
             Api::SetHandleCount => Ok(self.pop()?.clamp(20, 255)),
             Api::RegisterClipboardFormat => {
                 let ptr = self.ptr()?;
@@ -1749,6 +2160,30 @@ impl Cpu {
                 };
                 let idx = self.pop()?;
                 let hwnd = self.pop()?;
+                if idx == 0xfffc
+                    && matches!(api, Api::GetWindowLong | Api::SetWindowLong)
+                    && let Some(child) = self
+                        .user
+                        .children
+                        .get_mut(hwnd.wrapping_sub(0x400) as usize)
+                {
+                    // Built-in controls have an implicit default procedure.
+                    // Return a callable previous procedure when subclassed.
+                    let old = if child.proc == (0, 0) {
+                        let slot = API
+                            .iter()
+                            .position(|v| matches!(v.3, Api::DefWindowProc))
+                            .ok_or(Error::Selector)?;
+                        (GATE, slot as u16)
+                    } else {
+                        child.proc
+                    };
+                    if let Some(proc) = value {
+                        child.proc = proc
+                    }
+                    self.reg[2] = old.0;
+                    return Ok(old.1);
+                }
                 if hwnd == FRAME
                     && idx == 0xfffc
                     && matches!(api, Api::GetWindowLong | Api::SetWindowLong)
@@ -1782,6 +2217,15 @@ impl Cpu {
             Api::SetWindowsHook => {
                 let proc = self.ptr()?;
                 let kind = self.pop()?;
+                if kind == 65535 && proc.0 != 0 && proc.0 != GATE {
+                    let old = self
+                        .user
+                        .filter
+                        .replace(proc)
+                        .unwrap_or((GATE, DEFAULT_HOOK));
+                    self.reg[2] = old.0;
+                    return Ok(old.1);
+                }
                 if kind == 4 && proc.0 != 0 && proc.0 != GATE {
                     let old = self.user.call_hook.replace(proc).unwrap_or_default();
                     self.reg[2] = old.0;
@@ -1796,12 +2240,23 @@ impl Cpu {
                 self.user.quit = Some(0);
                 Ok(1)
             }
-            Api::GetKeyState => Ok(host.key_state(self.pop()?)),
+            Api::GetKeyState => {
+                let k = self.pop()?;
+                Ok(self
+                    .user
+                    .keys
+                    .as_ref()
+                    .and_then(|a| a.get(k as usize))
+                    .map_or_else(
+                        || host.key_state(k),
+                        |b| ((*b as u16 & 128) << 8) | (*b as u16 & 1),
+                    ))
+            }
             Api::GetWindow => {
                 let cmd = self.pop()?;
                 let id = self.pop()?;
-                Ok(if self.user.mdi && id == 1 && cmd == 5 {
-                    0x300
+                Ok(if self.user.mdi {
+                    self.mdi_window(id, cmd)
                 } else {
                     0
                 })
@@ -1927,10 +2382,35 @@ impl Cpu {
                 Ok(id)
             }
             Api::GetActiveWindow => Ok(self.user.active),
-            Api::DestroyIcon => Ok((self.pop()? != 0) as u16),
+            Api::DestroyIcon => {
+                let id = self.pop()?;
+                if let Some(slot) = self.user.icons.get_mut(id.wrapping_sub(0x7000) as usize) {
+                    Ok(slot.take().is_some() as u16)
+                } else {
+                    Ok((id != 0) as u16)
+                }
+            }
             Api::TranslateMDISysAccel => {
-                self.ptr()?;
-                self.pop()?;
+                let p = self.ptr()?;
+                let id = self.pop()?;
+                if id == 0x300
+                    && self.user.mdi
+                    && self.user.workspace.active != 0
+                    && self.read_at(p, 2)? == 0x100
+                    && host.key_state(17) & 0x8000 != 0
+                {
+                    let key = self.read_at(p, 4)?;
+                    let active = self.user.workspace.active;
+                    if matches!(key, 0x75 | 9) {
+                        let reverse = host.key_state(16) >> 15;
+                        return self.mdi_message(0x224, active, (0, reverse), host);
+                    }
+                    if key == 0x73 {
+                        let proc = self.user.children[(active - 0x400) as usize].proc;
+                        self.invoke(proc, active, 0x10, 0, (0, 0), host)?;
+                        return Ok(1);
+                    }
+                }
                 Ok(0)
             }
             Api::SetMessageQueue => Ok((self.pop()? <= 256) as u16),
@@ -1941,7 +2421,12 @@ impl Cpu {
                 if size == 0 || h != 0 && h != self.image.instance {
                     return Ok(0);
                 }
-                let name = br"C:\APP.EXE";
+                let file = if let Some(dir) = &self.drive.install_dir {
+                    alloc::format!("C:\\{}\\{}", dir, host.image_name())
+                } else {
+                    String::from(r"C:\APP.EXE")
+                };
+                let name = file.as_bytes();
                 let n = (size - 1).min(name.len());
                 let buf = self.buffer(p, n + 1)?;
                 buf[..n].copy_from_slice(&name[..n]);
@@ -2248,22 +2733,35 @@ impl Cpu {
                 self.pop()?;
                 let name = self.optional_text(name)?;
                 let msg = self.optional_text(msg)?;
-                host.message(
-                    &alloc::format!("About {name}"),
-                    &alloc::format!("{name}\n{msg}"),
-                )
+                let mut body = String::from(msg.trim());
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                let [major, minor] = GUEST_VERSION.to_le_bytes();
+                body.push_str(&alloc::format!(
+                    "W16Run on YarixOS\nCompatibility version {major}.{minor}"
+                ));
+                host.message(&alloc::format!("About {name}"), &body)
             }
             Api::SendDlgItemMessage => self.dialog_call(api, host),
             Api::WinHelp => {
                 self.ptr()?;
                 let cmd = self.pop()?;
-                self.ptr()?;
+                let file = self.ptr()?;
                 self.pop()?;
-                if cmd != 2 {
-                    host.message("Help","A legacy Help viewer is unavailable. Use Alt and the first menu letter to browse commands.")?;
+                if cmd == 2 {
+                    return Ok(1);
                 }
-                Ok(1)
+                let name = self.optional_text(file).unwrap_or_default();
+                Ok(u16::from(host.help(&name)))
             }
+            Api::DragQueryFile
+            | Api::DragFinish
+            | Api::DragQueryPoint
+            | Api::GetFileVersionInfoSize
+            | Api::GetFileVersionInfo
+            | Api::VerLanguageName
+            | Api::VerQueryValue => self.shell_call(api, host),
             Api::DragAcceptFiles => {
                 let enabled = self.pop()?;
                 if self.pop()? == FRAME {
@@ -2344,6 +2842,13 @@ impl Cpu {
                             (self.user.visible && self.child_bounds(i).is_some()) as u16
                         }
                         _ => 1,
+                    });
+                }
+                if id == 0x300 && self.user.mdi {
+                    return Ok(if matches!(api, Api::IsWindowVisible) {
+                        (self.user.visible && self.user.mdi_visible) as u16
+                    } else {
+                        1
                     });
                 }
                 let parent = self.user.dialog.as_ref().and_then(|d| d.parent(id));
@@ -2461,8 +2966,15 @@ impl Cpu {
                         return Ok(0);
                     }
                     c.destroyed = true;
+                    if self.user.focus == id {
+                        self.user.focus = FRAME;
+                    }
+                    if self.user.capture == id {
+                        self.user.capture = 0;
+                    }
                     c.ops.clear();
                     let proc = c.proc;
+                    self.mdi_closed(id);
                     if proc != (0, 0) {
                         self.invoke(proc, id, 2, 0, (0, 0), host)?;
                     }
@@ -2576,7 +3088,25 @@ impl Cpu {
                     .children
                     .get_mut(hwnd.wrapping_sub(0x400) as usize)
                 {
-                    return Ok(core::mem::replace(&mut c.visible, show != 0) as u16);
+                    if c.destroyed {
+                        return Ok(0);
+                    }
+                    let was = core::mem::replace(&mut c.visible, show != 0);
+                    if c.parent == 0x300 {
+                        if show == 0 {
+                            self.mdi_closed(hwnd)
+                        } else if matches!(show, 3 | 9) {
+                            self.mdi_message(
+                                if show == 3 { 0x225 } else { 0x223 },
+                                hwnd,
+                                (0, 0),
+                                host,
+                            )?;
+                        } else if !matches!(show, 4 | 8) {
+                            self.activate_mdi(hwnd)
+                        }
+                    }
+                    return Ok(was as u16);
                 }
                 if hwnd == 0x300 && self.user.mdi {
                     return Ok(core::mem::replace(&mut self.user.mdi_visible, show != 0) as u16);
@@ -2674,13 +3204,7 @@ impl Cpu {
                 if n <= 0 {
                     return Ok(0);
                 }
-                let text = self.text(id)?.as_bytes();
-                let len = text.len().min(n as usize - 1);
-                let copy = text[..len].to_vec();
-                let out = self.buffer(p, len + 1)?;
-                out[..len].copy_from_slice(&copy);
-                out[len] = 0;
-                Ok(len as u16)
+                self.copy_caption(id, n as u16, p)
             }
             Api::SetWindowText => {
                 let p = self.ptr()?;
@@ -2763,6 +3287,14 @@ impl Cpu {
                     if hwnd == 0 {
                         return Ok(0);
                     }
+                    if hwnd == 0x300 && self.user.mdi {
+                        return self.mdi_message(
+                            self.read_at(p, 2)?,
+                            self.read_at(p, 4)?,
+                            (self.read_at(p, 8)?, self.read_at(p, 6)?),
+                            host,
+                        );
+                    }
                     let Some(child) = self.user.children.get(hwnd.wrapping_sub(0x400) as usize)
                     else {
                         return Err(Error::UnsupportedWindow);
@@ -2791,21 +3323,121 @@ impl Cpu {
                 self.user.quit = Some(self.pop()?);
                 Ok(0)
             }
-            Api::DefFrameProc | Api::DefWindowProc => {
+            Api::DefMDIChildProc => {
                 self.ptr()?;
                 self.pop()?;
                 let msg = self.pop()?;
-                self.pop()?;
-                if matches!(api, Api::DefFrameProc) {
-                    self.pop()?;
-                }
+                let id = self.pop()?;
                 if msg == 0x10 {
-                    self.user.quit = Some(0)
+                    self.mdi_message(0x221, id, (0, 0), host)?;
+                }
+                if msg == 7 || msg == 0x201 {
+                    self.activate_mdi(id)
                 }
                 self.reg[2] = 0;
                 Ok(0)
             }
+            Api::DefFrameProc | Api::DefWindowProc => {
+                let lp = self.ptr()?;
+                let wp = self.pop()?;
+                let msg = self.pop()?;
+                if matches!(api, Api::DefFrameProc) {
+                    self.pop()?;
+                }
+                let hwnd = self.pop()?;
+                self.default_window(hwnd, msg, wp, lp)
+            }
+            Api::GetScrollRange
+            | Api::DlgDirList
+            | Api::FlashWindow
+            | Api::DlgDirSelect
+            | Api::InvalidateRgn
+            | Api::OpenComm
+            | Api::SetCommState
+            | Api::GetCommState
+            | Api::GetCommError
+            | Api::WriteComm
+            | Api::CloseComm
+            | Api::FlushComm
+            | Api::GetKeyboardState
+            | Api::SetKeyboardState
+            | Api::GetDlgCtrlID
+            | Api::DragObject
+            | Api::WindowFromPoint
+            | Api::GetMessageTime
+            | Api::CallMsgFilter
+            | Api::GetClipboardFormatName
+            | Api::SetClipboardViewer
+            | Api::ChangeClipboardChain
+            | Api::ReadComm
+            | Api::SetCommEventMask
+            | Api::SetCommBreak
+            | Api::ClearCommBreak
+            | Api::EscapeCommFunction
+            | Api::GetNextDlgTabItem
+            | Api::CopyIcon
+            | Api::GetInternalIconHeader
+            | Api::LoadIconHandler
+            | Api::DumpIcon
+            | Api::CalcChildScroll
+            | Api::WNetErrorText
+            | Api::WNetBrowseDialog
+            | Api::WNetAddConnection
+            | Api::WNetCancelConnection
+            | Api::WNetRestoreConnection
+            | Api::WNetConnectDialog
+            | Api::WNetDisconnectDialog
+            | Api::WNetConnectionDialog
+            | Api::WNetPropertyDialog
+            | Api::WNetGetDirectoryType
+            | Api::WNetDirectoryNotify
+            | Api::WNetGetPropertyText => self.controls(api, host),
+            Api::DialogBoxIndirect | Api::CreateDialogIndirect => self.dialog_call(api, host),
             _ => self.visual(api, host),
         }
+    }
+}
+
+// Pascal arguments are pushed left to right, high word first.
+fn ptr32(v: u32) -> Ptr {
+    ((v >> 16) as u16, v as u16)
+}
+fn long((s, o): Ptr) -> u32 {
+    (s as u32) << 16 | o as u32
+}
+impl Cpu {
+    fn dword_arg(&mut self) -> Result<u32> {
+        self.ptr().map(long)
+    }
+    fn ret32(&mut self, v: u32) -> Result<u16> {
+        self.reg[2] = (v >> 16) as u16;
+        Ok(v as u16)
+    }
+    fn read32(&self, p: Ptr, at: usize) -> Result<u32> {
+        Ok(long((self.read_at(p, at + 2)?, self.read_at(p, at)?)))
+    }
+    fn store32(&mut self, p: Ptr, v: u32) -> Result<()> {
+        self.buffer(p, 4)?.copy_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+    fn bytes_at(&self, p: Ptr, n: usize) -> Result<&[u8]> {
+        self.seg(p.0)?
+            .bytes
+            .get(p.1 as usize..p.1 as usize + n)
+            .ok_or(Error::Address)
+    }
+    fn guest_block(&mut self, n: usize) -> Result<u16> {
+        if n > 65535 {
+            return Ok(0);
+        }
+        self.push(0)?;
+        self.push(0)?;
+        self.push(n as u16)?;
+        self.kernel_call(Api::GlobalAlloc)
+    }
+    fn free_block(&mut self, h: u16) -> Result<()> {
+        self.push(h)?;
+        self.kernel_call(Api::GlobalFree)?;
+        Ok(())
     }
 }

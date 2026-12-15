@@ -86,6 +86,17 @@ pub fn record(parts: &[&[u8]]) {
     #[cfg(target_arch = "aarch64")]
     PENDING.store(true, core::sync::atomic::Ordering::Release);
 }
+// Only the system runner can emit these single-line records. The PID comes
+// from the kernel, never from a guest image or a user-supplied process name.
+pub fn w16_event(pid: u64, data: &[u8]) {
+    let Some(body) = data.strip_prefix(b"w16run image=").and_then(|b| b.strip_suffix(b"\n")) else { return };
+    if body.len() > 512 || body.iter().any(|&c| c.is_ascii_control() && c != b'\t') {
+        return;
+    }
+    let prefix = alloc::format!("w16run pid={pid} image=");
+    record(&[prefix.as_bytes(), body, b"\n"]);
+}
+
 pub fn append(data: &[u8]) {
     record(&[data]);
     #[cfg(target_arch = "aarch64")]

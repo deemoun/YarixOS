@@ -374,6 +374,13 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
                                 .height(dy(y) + dy(h))
                                 .insets(Insets::new(dx(x), dy(y), 0, 0))
                                 .children(|b| match c.kind {
+                                    ControlKind::Directory => {
+                                        let items = c.text.lines().map(ListItem::new).collect();
+                                        b.list(VecModel { items })
+                                            .fill()
+                                            .enabled(c.enabled)
+                                            .bind(&mut widget);
+                                    }
                                     ControlKind::Radio => {
                                         b.radio(&[&label], c.checked.then_some(0))
                                             .enabled(c.enabled)
@@ -451,7 +458,9 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
             ui.focus(focus);
         }
         for (c, &field) in template.controls.iter().zip(&fields) {
-            if let Some((a, b)) = c.selection {
+            if c.kind == ControlKind::Directory {
+                ui.set_selected(field, c.selection.map(|s| s.0 as usize));
+            } else if let Some((a, b)) = c.selection {
                 let n = c.text.len();
                 ui.select_text(field, (a as usize).min(n)..(b as usize).min(n));
             }
@@ -492,6 +501,7 @@ pub fn modal(template: &mut Template, classic: bool) -> Result<u16, Error> {
                 }
                 c.text = s[..n].into();
             }
+            ControlKind::Directory => c.selection = ui.selected(id).map(|n| (n as u16, n as u16)),
             ControlKind::Radio => c.checked = ui.selected(id).is_some(),
             ControlKind::Check => c.checked = ui.checked(id),
             _ => {}

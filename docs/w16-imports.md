@@ -1,6 +1,26 @@
 # W16Run import inventory
 
-Snapshot from the local English 3.11 sample set. See [Phase 6](w16-phase-6.md) for priorities and acceptance tests.
+Phase 9 resolves all 83 system imports left after [Phase 8](w16-phase-8.md) in the local English 3.11 sample set of 20 EXEs and three DLLs. The tables below identify each export and its callers. A resolved import means the dispatcher recognizes the call. Device availability, file formats and interprocess behavior still limit what applications can do.
+
+## Reading System Log
+
+In the W16Run tab, select all events to see optional probes. SOL and PROGMAN request `PENWIN!RegisterPenApp`. WRITE also requests `PENWIN!ProcessWriting`. These programs probe for pen input using a null handle. W16Run infers PENWIN from the symbol and reports these as informational when pen input is unavailable. A missing named library reports its basename. An unresolved procedure reports the library or numeric handle and the requested name or ordinal. The address is the guest call site. A missing procedure that is actually invoked stops execution.
+
+## Coverage and remaining limits
+
+| Module | Added | Remaining limits |
+| --- | ---: | --- |
+| OLECLI | 28 | Task-local objects, private links, clipboard, simple embedded streams and text previews. No external servers, general presentation formats or in-place editing. |
+| MMSYSTEM | 15 | Eight RIFF and file/memory stream calls, up to 65535 bytes per stream. Seven wave input calls report invalid handles because capture has no driver. |
+| DDEML | 11 | Synchronous conversations and data handles within one guest. No cross-process or asynchronous transactions. |
+| NDDEAPI | 9 | Local name validation and availability queries. Four share operations fail because network sharing is unavailable. Dismiss the ClipBook connection error to use the local Clipboard window. |
+| SHELL | 8 | Session-local registry, basic associations, environment and NE icons. Registry changes expire on exit. |
+| SOUND | 6 | One synthesized voice with a bounded queue. Requires an output device. |
+| COMMCTRL | 2 | Basic menu help and bitmap loading. Limited color mapping. |
+| TOOLHELP | 2 | Local task registration and debug string notifications only. |
+| KEYBOARD | 1 | Key names use a US scan-code map. |
+| COMMDLG | 1 | Preset color selection without custom palette editing. |
+| **Total** | **83** | **0 unresolved static system imports in this set** |
 
 ## Method
 
@@ -10,98 +30,40 @@ Run from the repository root with locally supplied files.
 cargo run -q -p yarixos-w16 --example check -- Shared/*.EXE Shared/*.DLL
 ```
 
-Count each missing module and ordinal or name once per binary. The inspector recognizes the built-in table and special KERNEL constants. It does not resolve companion libraries. Of 191 distinct unrecognized imports, the local PBRUSH.DLL exports seven and RECORDER.DLL exports thirteen. The tables below exclude those 20. The DLLs add no unique missing system imports beyond the EXEs. Names were matched against local NE export tables, including KRNL386 for KERNEL and MMSOUND for SOUND. No executables are included.
+The 23 files contain 7,618 import records. Count each distinct module and ordinal or name once across the set. The inspector recognizes built-ins and special KERNEL constants. Its remaining 20 references target companion libraries, seven in PBRUSH.DLL and thirteen in RECORDER.DLL. Supply those libraries beside their EXEs. The inventory regression test also links all 20 EXEs with deferred lookup disabled and the local companion DLLs available. No sample binaries are distributed here. Export names come from local NE tables.
 
-These are static references. A rarely used error path counts as much as a normal interaction. Dynamic lookups and incomplete implementations require separate testing.
+Run `cargo test -p yarixos-w16 --lib phase9` for the export and stack checks and functional tests. With local samples, run `cargo test -p yarixos-w16 --tests -- --include-ignored` and, after building the guest, `python3 xtask/tests/w16_log.py --accessories` (also supports `--arch x86_64`).
 
 ## By executable
 
-| File | Missing system imports | Companion imports excluded |
+All rows now have zero unresolved system imports. Multiple programs share exports, so the historical counts overlap.
+
+| File | Unresolved before Phase 9 | Companion imports excluded |
 | --- | ---: | ---: |
-| CARDFILE.EXE | 39 | 0 |
-| WRITE.EXE | 35 | 0 |
-| CLIPBRD.EXE | 34 | 0 |
-| PACKAGER.EXE | 33 | 0 |
-| WINFILE.EXE | 29 | 0 |
-| PROGMAN.EXE | 21 | 0 |
-| SOUNDREC.EXE | 21 | 0 |
-| TERMINAL.EXE | 20 | 0 |
-| WINHELP.EXE | 15 | 0 |
-| MSHEARTS.EXE | 11 | 0 |
-| PBRUSH.EXE | 10 | 7 |
+| PACKAGER.EXE | 29 | 0 |
+| WRITE.EXE | 27 | 0 |
+| CARDFILE.EXE | 26 | 0 |
+| CLIPBRD.EXE | 21 | 0 |
+| SOUNDREC.EXE | 15 | 0 |
 | WINMINE.EXE | 6 | 0 |
-| MPLAYER.EXE | 5 | 0 |
-| WINMETER.EXE | 5 | 0 |
-| NOTEPAD.EXE | 4 | 0 |
-| RECORDER.EXE | 4 | 13 |
-| CHARMAP.EXE | 3 | 0 |
-| SOL.EXE | 2 | 0 |
-| CLOCK.EXE | 1 | 0 |
+| MSHEARTS.EXE | 5 | 0 |
+| PROGMAN.EXE | 5 | 0 |
+| WINFILE.EXE | 4 | 0 |
+| PBRUSH.EXE | 2 | 7 |
+| WINMETER.EXE | 2 | 0 |
 | CALC.EXE | 0 | 0 |
+| CHARMAP.EXE | 0 | 0 |
+| CLOCK.EXE | 0 | 0 |
+| MPLAYER.EXE | 0 | 0 |
+| NOTEPAD.EXE | 0 | 0 |
+| RECORDER.EXE | 0 | 13 |
+| SOL.EXE | 0 | 0 |
+| TERMINAL.EXE | 0 | 0 |
+| WINHELP.EXE | 0 | 0 |
 
 ## By module
 
 Counts include EXEs only in the reach column. Each row lists every importing file, including DLLs.
-
-### USER (55)
-
-| Ordinal | Export | EXE reach | Importing files |
-| ---: | --- | ---: | --- |
-| 65 | `GETSCROLLRANGE` | 4 | CARDFILE.EXE, CLIPBRD.EXE, PACKAGER.EXE, PROGMAN.EXE |
-| 185 | `GRAYSTRING` | 4 | MPLAYER.EXE, PROGMAN.EXE, SOUNDREC.EXE, TERMINAL.EXE |
-| 100 | `DLGDIRLIST` | 3 | RECORDER.EXE, TERMINAL.EXE, WINHELP.EXE |
-| 105 | `FLASHWINDOW` | 3 | RECORDER.EXE, TERMINAL.EXE, WRITE.EXE |
-| 447 | `DEFMDICHILDPROC` | 3 | CLIPBRD.EXE, PROGMAN.EXE, WINFILE.EXE |
-| 99 | `DLGDIRSELECT` | 2 | TERMINAL.EXE, WINHELP.EXE |
-| 126 | `INVALIDATERGN` | 2 | PROGMAN.EXE, WINMETER.EXE |
-| 161 | `GETMENUSTRING` | 2 | CLIPBRD.EXE, WINFILE.EXE |
-| 196 | `TABBEDTEXTOUT` | 2 | CARDFILE.EXE, NOTEPAD.EXE |
-| 200 | `OPENCOMM` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 201 | `SETCOMMSTATE` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 202 | `GETCOMMSTATE` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 203 | `GETCOMMERROR` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 205 | `WRITECOMM` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 207 | `CLOSECOMM` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 215 | `FLUSHCOMM` | 2 | CARDFILE.EXE, TERMINAL.EXE |
-| 222 | `GETKEYBOARDSTATE` | 2 | RECORDER.EXE, TERMINAL.EXE, RECORDER.DLL |
-| 223 | `SETKEYBOARDSTATE` | 2 | RECORDER.EXE, TERMINAL.EXE, RECORDER.DLL |
-| 277 | `GETDLGCTRLID` | 2 | CHARMAP.EXE, SOUNDREC.EXE |
-| 464 | `DRAGOBJECT` | 2 | PROGMAN.EXE, WINFILE.EXE |
-| 30 | `WINDOWFROMPOINT` | 1 | CHARMAP.EXE, RECORDER.DLL |
-| 120 | `GETMESSAGETIME` | 1 | MSHEARTS.EXE |
-| 123 | `CALLMSGFILTER` | 1 | WINHELP.EXE |
-| 146 | `GETCLIPBOARDFORMATNAME` | 1 | CLIPBRD.EXE |
-| 147 | `SETCLIPBOARDVIEWER` | 1 | CLIPBRD.EXE |
-| 149 | `CHANGECLIPBOARDCHAIN` | 1 | CLIPBRD.EXE |
-| 151 | `CREATEMENU` | 1 | WINHELP.EXE |
-| 162 | `HILITEMENUITEM` | 1 | WRITE.EXE |
-| 204 | `READCOMM` | 1 | TERMINAL.EXE |
-| 208 | `SETCOMMEVENTMASK` | 1 | TERMINAL.EXE |
-| 210 | `SETCOMMBREAK` | 1 | TERMINAL.EXE |
-| 211 | `CLEARCOMMBREAK` | 1 | TERMINAL.EXE |
-| 214 | `ESCAPECOMMFUNCTION` | 1 | TERMINAL.EXE |
-| 218 | `DIALOGBOXINDIRECT` | 1 | MSHEARTS.EXE |
-| 219 | `CREATEDIALOGINDIRECT` | 1 | MSHEARTS.EXE |
-| 228 | `GETNEXTDLGTABITEM` | 1 | CHARMAP.EXE |
-| 319 | `SCROLLWINDOWEX` | 1 | WINMETER.EXE |
-| 368 | `COPYICON` | 1 | PROGMAN.EXE |
-| 372 | `GETINTERNALICONHEADER` | 1 | PROGMAN.EXE |
-| 416 | `TRACKPOPUPMENU` | 1 | WINHELP.EXE |
-| 456 | `LOADICONHANDLER` | 1 | WINHELP.EXE |
-| 459 | `DUMPICON` | 1 | PROGMAN.EXE |
-| 462 | `CALCCHILDSCROLL` | 1 | PROGMAN.EXE |
-| 499 | `WNETERRORTEXT` | 1 | WINFILE.EXE |
-| 515 | `WNETBROWSEDIALOG` | 1 | WINFILE.EXE |
-| 517 | `WNETADDCONNECTION` | 1 | WINFILE.EXE |
-| 518 | `WNETCANCELCONNECTION` | 1 | WINFILE.EXE |
-| 523 | `WNETRESTORECONNECTION` | 1 | WINFILE.EXE |
-| 525 | `WNETCONNECTDIALOG` | 1 | WINFILE.EXE |
-| 526 | `WNETDISCONNECTDIALOG` | 1 | WINFILE.EXE |
-| 527 | `WNETCONNECTIONDIALOG` | 1 | WINFILE.EXE |
-| 529 | `WNETPROPERTYDIALOG` | 1 | WINFILE.EXE |
-| 530 | `WNETGETDIRECTORYTYPE` | 1 | WINFILE.EXE |
-| 531 | `WNETDIRECTORYNOTIFY` | 1 | WINFILE.EXE |
-| 532 | `WNETGETPROPERTYTEXT` | 1 | WINFILE.EXE |
 
 ### OLECLI (28)
 
@@ -156,54 +118,15 @@ Counts include EXEs only in the reach column. Each row lists every importing fil
 | 1224 | `MMIOASCEND` | 1 | SOUNDREC.EXE |
 | 1225 | `MMIOCREATECHUNK` | 1 | SOUNDREC.EXE |
 
-### GDI (14)
+### SHELL (8)
 
 | Ordinal | Export | EXE reach | Importing files |
 | ---: | --- | ---: | --- |
-| 38 | `ESCAPE` | 6 | CARDFILE.EXE, NOTEPAD.EXE, PBRUSH.EXE, TERMINAL.EXE, WINHELP.EXE, WRITE.EXE |
-| 104 | `RECTVISIBLE` | 4 | CLIPBRD.EXE, MPLAYER.EXE, PROGMAN.EXE, SOUNDREC.EXE |
-| 123 | `PLAYMETAFILE` | 3 | PBRUSH.EXE, WINHELP.EXE, WRITE.EXE |
-| 47 | `COMBINERGN` | 2 | MSHEARTS.EXE, PROGMAN.EXE |
-| 49 | `CREATEBITMAPINDIRECT` | 2 | CLIPBRD.EXE, WRITE.EXE |
-| 100 | `LINEDDA` | 2 | PBRUSH.EXE, SOL.EXE |
-| 160 | `SETMETAFILEBITS` | 2 | CLIPBRD.EXE, WINHELP.EXE |
-| 63 | `CREATEPOLYGONRGN` | 1 | PBRUSH.EXE |
-| 127 | `DELETEMETAFILE` | 1 | SOUNDREC.EXE |
-| 151 | `COPYMETAFILE` | 1 | PACKAGER.EXE |
-| 175 | `ENUMMETAFILE` | 1 | CLIPBRD.EXE |
-| 176 | `PLAYMETAFILERECORD` | 1 | CLIPBRD.EXE |
-| 307 | `GETCHARABCWIDTHS` | 1 | PBRUSH.EXE |
-| 345 | `GETTEXTALIGN` | 1 | WINHELP.EXE |
-
-### KERNEL (12)
-
-| Ordinal | Export | EXE reach | Importing files |
-| ---: | --- | ---: | --- |
-| 54 | `GETINSTANCEDATA` | 11 | CARDFILE.EXE, CLIPBRD.EXE, CLOCK.EXE, MPLAYER.EXE, PBRUSH.EXE, PROGMAN.EXE, SOL.EXE, WINFILE.EXE, WINHELP.EXE, WINMETER.EXE, WRITE.EXE |
-| 166 | `WINEXEC` | 4 | CLIPBRD.EXE, MSHEARTS.EXE, PROGMAN.EXE, WINHELP.EXE |
-| 11 | `LOCALHANDLE` | 1 | WINHELP.EXE |
-| 56 | `THROW` | 1 | MSHEARTS.EXE |
-| 106 | `SETSWAPAREASIZE` | 1 | TERMINAL.EXE |
-| 121 | `LOCALSHRINK` | 1 | WINHELP.EXE |
-| 168 | `DIRECTRESALLOC` | 1 | WINHELP.EXE |
-| 175 | `ALLOCSELECTOR` | 1 | WINFILE.EXE |
-| 176 | `FREESELECTOR` | 1 | WINFILE.EXE |
-| 180 | `LONGPTRADD` | 1 | WINFILE.EXE |
-| 184 | `GLOBALDOSALLOC` | 1 | WINFILE.EXE |
-| 185 | `GLOBALDOSFREE` | 1 | WINFILE.EXE |
-
-### SHELL (11)
-
-| Ordinal | Export | EXE reach | Importing files |
-| ---: | --- | ---: | --- |
-| 11 | `DRAGQUERYFILE` | 8 | CARDFILE.EXE, MPLAYER.EXE, NOTEPAD.EXE, PACKAGER.EXE, PBRUSH.EXE, PROGMAN.EXE, SOUNDREC.EXE, WRITE.EXE |
-| 12 | `DRAGFINISH` | 8 | CARDFILE.EXE, MPLAYER.EXE, NOTEPAD.EXE, PACKAGER.EXE, PBRUSH.EXE, PROGMAN.EXE, SOUNDREC.EXE, WRITE.EXE |
 | 3 | `REGCLOSEKEY` | 5 | CARDFILE.EXE, PACKAGER.EXE, PBRUSH.EXE, WINFILE.EXE, WRITE.EXE |
 | 34 | `EXTRACTICON` | 2 | PACKAGER.EXE, PROGMAN.EXE |
 | 36 | `EXTRACTASSOCIATEDICON` | 2 | PACKAGER.EXE, PROGMAN.EXE |
 | 2 | `REGCREATEKEY` | 1 | PBRUSH.EXE |
 | 4 | `REGDELETEKEY` | 1 | WINFILE.EXE |
-| 13 | `DRAGQUERYPOINT` | 1 | PROGMAN.EXE |
 | 21 | `FINDEXECUTABLE` | 1 | PROGMAN.EXE |
 | 38 | `FINDENVIRONMENTSTRING` | 1 | WINFILE.EXE |
 | 39 | `INTERNALEXTRACTICON` | 1 | PROGMAN.EXE |
@@ -248,15 +171,6 @@ Counts include EXEs only in the reach column. Each row lists every importing fil
 | 5 | `SETVOICEACCENT` | 1 | WINMINE.EXE |
 | 9 | `STARTSOUND` | 1 | WINMINE.EXE |
 | 10 | `STOPSOUND` | 1 | WINMINE.EXE |
-
-### VER (4)
-
-| Ordinal | Export | EXE reach | Importing files |
-| ---: | --- | ---: | --- |
-| 6 | `GETFILEVERSIONINFOSIZE` | 1 | WINFILE.EXE |
-| 7 | `GETFILEVERSIONINFO` | 1 | WINFILE.EXE |
-| 10 | `VERLANGUAGENAME` | 1 | WINFILE.EXE |
-| 11 | `VERQUERYVALUE` | 1 | WINFILE.EXE |
 
 ### COMMCTRL (2)
 

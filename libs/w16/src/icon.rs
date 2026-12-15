@@ -76,3 +76,82 @@ fn masked_icon() {
     assert_eq!(&p[992..994], &[0xff0000, 0xffffff]);
     assert!(decode_icon(&b[..743]).is_none());
 }
+
+/// Decode an executable icon without flattening transparent pixels onto white.
+/// Prefer a 32px color image, then fall back to another supported DIB.
+pub fn application_icon(bytes: &[u8]) -> Option<alloc::boxed::Box<[u32; 1024]>> {
+    if !bytes.starts_with(b"MZ") {
+        return None;
+    }
+    let ne = bytes.get((word(bytes, 60)? + (word(bytes, 62)? << 16))..)?;
+    if !ne.starts_with(b"NE") {
+        return None;
+    }
+    let table = ne.get(word(ne, 36)?..word(ne, 38)?)?;
+    let shift = word(table, 0)?;
+    if shift > 16 {
+        return None;
+    }
+    let mut p = 2;
+    let mut best = None;
+    let mut rank = 0;
+    loop {
+        let kind = word(table, p)?;
+        if kind == 0 {
+            break;
+        }
+        let n = word(table, p + 2)?;
+        p += 8;
+        let entries = table.get(p..p + 12 * n)?;
+        if kind == 0x8003 {
+            for e in entries.chunks_exact(12) {
+                let off = word(e, 0)? << shift;
+                let len = word(e, 2)? << shift;
+                let Some(d) = bytes.get(off..off + len) else {
+                    continue;
+                };
+                if d.len() < 40 || d[..4] != 40u32.to_le_bytes() || d[16..20] != [0; 4] {
+                    continue;
+                }
+                let w = word(d, 4)?;
+                let h = word(d, 8)? / 2;
+                let bpp = word(d, 14)?;
+                if w == 0 || w > 128 || h != w || !matches!(bpp, 1 | 4 | 8 | 24 | 32) {
+                    continue;
+                }
+                let start = 40 + if bpp <= 8 { 4 << bpp } else { 0 };
+                let stride = (w * bpp).div_ceil(32) * 4;
+                let mask = start + stride * h;
+                let row = w.div_ceil(32) * 4;
+                let score = if w == 32 { 100 + bpp } else { bpp };
+                if score <= rank || mask + row * h > d.len() {
+                    continue;
+                }
+                let mut out = alloc::boxed::Box::new([0u32; 1024]);
+                for (i, pixel) in out.iter_mut().enumerate() {
+                    let x = i % 32 * w / 32;
+                    let y = h - 1 - i / 32 * h / 32;
+                    if d[mask + y * row + x / 8] & (128 >> (x % 8)) != 0 {
+                        continue;
+                    }
+                    let pos = start + y * stride + x * bpp / 8;
+                    let j = if bpp <= 8 {
+                        let idx = (d[pos] as usize >> (8 - bpp - x * bpp % 8)) & ((1 << bpp) - 1);
+                        40 + idx * 4
+                    } else {
+                        pos
+                    };
+                    *pixel = u32::from_le_bytes([d[j], d[j + 1], d[j + 2], 255]);
+                }
+                best = Some(out);
+                rank = score;
+                if w == 32 && bpp >= 4 {
+                    break;
+                }
+            }
+            break;
+        }
+        p += entries.len();
+    }
+    best
+}

@@ -9,17 +9,22 @@ mod fpu;
 pub use dialog::{Control, ControlKind, Template};
 mod drive;
 mod messages;
+
 mod visual;
 pub use visual::Draw;
 mod clipboard;
 mod interaction;
 mod kernel;
+mod shell;
 mod user;
+const GUEST_VERSION: u16 = 0x0b03;
+mod workspace;
 
 /// Presentation snapshot passed at a guest message wait.
 pub struct Frame<'a> {
     pub local_bitmap: bool,
     pub mdi: bool,
+    pub accepts_drop: bool,
     pub size: Option<(u16, u16)>,
     pub wrap: bool,
     pub title: &'a str,
@@ -38,6 +43,21 @@ pub struct Input {
     pub edit: Option<(String, usize, usize)>,
 }
 pub trait Host {
+    /// One user-supplied snapshot, consumed only on a host drop event.
+    fn take_drop(&mut self) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    /// Read-only package snapshot. Never resolve guest requests against the host.
+    fn package_files(&mut self) -> Vec<(String, Vec<u8>)> {
+        Vec::new()
+    }
+    fn settings(&mut self) -> Option<(String, package::Settings)> {
+        None
+    }
+    fn save_settings(&mut self, _settings: package::Settings) {}
+    fn image_name(&self) -> &str {
+        "APP.EXE"
+    }
     fn audio_available(&self) -> bool {
         false
     }
@@ -65,6 +85,19 @@ pub trait Host {
         None
     }
     fn clipboard(&mut self, _text: Option<&str>) {}
+    /// Dynamic lookups may probe optional features. Keep the requested export
+    /// separate from a missing module handle and from static import failures.
+    fn lookup_miss(
+        &mut self,
+        at: (u16, u16),
+        module: &[u8],
+        handle: u16,
+        symbol: Option<&[u8]>,
+        ordinal: u16,
+    ) {
+        let _ = handle;
+        self.trace(at, module, symbol.unwrap_or(b"MISSING_PROC"), ordinal);
+    }
     fn trace(&mut self, _at: (u16, u16), _module: &[u8], _name: &[u8], _ordinal: u16) {}
     fn fault(&mut self, _regs: [u16; 8], _segments: [u16; 4], _flags: u16, _bytes: &[u8]) {}
     fn modal(&mut self, _window: &mut Template) -> Result<u16> {
@@ -136,7 +169,15 @@ pub trait Host {
     fn question(&mut self, _title: &str, _text: &str) -> Result<u16> {
         Err(Error::UnsupportedDialog)
     }
+    fn help(&mut self, _file: &str) -> bool {
+        false
+    }
     fn message(&mut self, title: &str, text: &str) -> Result<u16>;
+}
+// All reads (including FPU and string operands) see the same alias base.
+struct SegmentView<'a> {
+    bytes: &'a [u8],
+    data: bool,
 }
 struct Cpu {
     drive: drive::Drive,
@@ -152,9 +193,19 @@ struct Cpu {
     es: u16,
     depth: u8,
     // AX CX DX BX SP BP SI DI
+    upper: [u16; 8],
     reg: [u16; 8],
 }
 impl Image {
+    // Allow larger programs to decode their resource streams, but keep a
+    // finite instruction limit between host events even for large images.
+    fn step_budget(&self) -> usize {
+        if self.segments.len() > 55 {
+            60_000_000
+        } else {
+            300_000
+        }
+    }
     pub fn run(self, host: &mut impl Host) -> Result<u16> {
         self.run_diagnostic(host).map_err(|f| f.2)
     }
@@ -165,23 +216,34 @@ impl Image {
         let start = (self.cs, self.ip);
         let mut reg = [0; 8];
         reg[4] = self.sp;
+        let remaining = self.step_budget();
         let mut c = Cpu {
             drive: Default::default(),
             messages: Default::default(),
             menu: Default::default(),
             graphics: Default::default(),
             heap: kernel::Heap::default(),
+            upper: [0; 8],
             image: self,
             reg,
             user: user::State::default(),
             last: start,
-            remaining: 300_000,
+            remaining,
             flags: 0,
             es: 0,
             depth: 0,
         };
+        let persistent = if let Some((dir, settings)) = host.settings() {
+            let entries = host.package_files();
+            c.drive.mount(dir, settings.ini, entries);
+            c.user.tools.keys = settings.registry;
+            true
+        } else {
+            false
+        };
         // A far return to 0:0 exits the initial invocation.
-        c.initialize_libraries(host)
+        let result = c
+            .initialize_libraries(host)
             .and_then(|_| c.push(0))
             .and_then(|_| c.push(0))
             .and_then(|_| c.execute(host))
@@ -202,7 +264,18 @@ impl Image {
                     &bytes[..bytes.len().min(8)],
                 );
                 (c.last.0, c.last.1, e)
-            })
+            });
+        if persistent && result == Ok(0) {
+            let mut ini = c.drive.files;
+            ini.retain(|k, v| {
+                k.ends_with(".INI") && k.split('\\').all(package::leaf) && v.len() <= 65535
+            });
+            host.save_settings(package::Settings {
+                ini,
+                registry: c.user.tools.keys,
+            });
+        }
+        result
     }
 }
 impl Cpu {
@@ -327,11 +400,23 @@ impl Cpu {
         }
         Err(Error::Budget)
     }
-    fn seg(&self, sel: u16) -> Result<&Segment> {
+    fn seg(&self, sel: u16) -> Result<SegmentView<'_>> {
+        // Read-only compatibility pages for BIOS equipment and ROM probes.
+        if matches!(sel, 0xf007 | 0xf00f) {
+            return Ok(SegmentView {
+                data: true,
+                bytes: &[0; 65536],
+            });
+        }
+        let (sel, base) = self.address(sel);
         if sel & 7 != 7 {
             return Err(Error::Selector);
         }
-        Ok(&self.image.segments[index(sel >> 3, self.image.segments.len())?])
+        let s = &self.image.segments[index(sel >> 3, self.image.segments.len())?];
+        Ok(SegmentView {
+            data: s.data,
+            bytes: s.bytes.get(base..).ok_or(Error::Address)?,
+        })
     }
     fn byte(&mut self) -> Result<u8> {
         let s = self.seg(self.image.cs)?;
@@ -454,6 +539,13 @@ impl Cpu {
                     }
                 }
             }
+            0x59 => {
+                self.reg[0] = self.drive.last_error;
+                self.reg[3] = 0;
+                self.reg[1] = 0;
+            }
+            0x4e | 0x4f => self.find_dos(ax >> 8 == 0x4e)?,
+            0x1a => self.drive.dta = Some((self.image.ds, self.reg[2])),
             0x11 | 0x12 => self.reg[0] = (ax & 0xff00) | 255, // FCB searches: no matching directory entries.
             0x44 if ax == 0x440d => {
                 self.flags |= 1;
@@ -494,6 +586,42 @@ impl Cpu {
                 self.reg[3] = 0;
                 self.reg[1] = 0;
             }
+            0x3c | 0x3d => {
+                let path = String::from(self.string((self.image.ds, self.reg[2]))?);
+                let create = ax >> 8 == 0x3c;
+                if self.drive.open(&path, create, host) {
+                    self.reg[0] = 5
+                } else {
+                    self.flags |= 1;
+                    self.reg[0] = if create { 5 } else { 2 }
+                }
+            }
+            0x42 => {
+                let delta = ((self.reg[1] as u32) << 16 | self.reg[2] as u32) as i32;
+                if self.reg[3] == 5
+                    && let Some(pos) = self.drive.seek(delta, ax & 255, host)
+                {
+                    self.reg[0] = pos as u16;
+                    self.reg[2] = (pos >> 16) as u16;
+                } else {
+                    self.reg[0] = 6;
+                    self.flags |= 1
+                }
+            }
+            0x39 | 0x3a => {
+                let path = String::from(self.string((self.image.ds, self.reg[2]))?);
+                if !self.drive.change(
+                    &path,
+                    if ax >> 8 == 0x39 {
+                        Api::CreateDirectory
+                    } else {
+                        Api::RemoveDirectory
+                    },
+                ) {
+                    self.flags |= 1;
+                    self.reg[0] = 5
+                }
+            }
             0x3b => {
                 let s = String::from(self.string((self.image.ds, self.reg[2]))?);
                 if !self.drive.change(&s, Api::SetCurrentDirectory) {
@@ -519,6 +647,7 @@ impl Cpu {
                 let path = self.string((self.image.ds, self.reg[2]))?;
                 match self.drive.path(path) {
                     Some(p) if self.drive.directory(&p) => self.reg[1] = 16,
+                    Some(p) if self.drive.package.contains_key(&p) => self.reg[1] = 1,
                     Some(p) if self.drive.files.contains_key(&p) => self.reg[1] = 0,
                     _ => {
                         self.reg[0] = 2;
@@ -541,14 +670,26 @@ impl Cpu {
             }
             0x19 => self.reg[0] = ax & 0xff00 | 2,
             0x2f => {
-                self.es = self.image.instance;
-                self.reg[3] = 0x80;
+                (self.es, self.reg[3]) = self.drive.dta.unwrap_or((self.image.instance, 0x80));
             }
             _ => return Err(Error::Dos(ax)),
+        }
+        if self.flags & 1 != 0 {
+            self.drive.last_error = self.reg[0]
         }
         Ok(())
     }
     pub(super) fn api(&mut self, id: u16, host: &mut impl Host) -> Result<()> {
+        // Terminal hook for the task's message filter chain. Its three
+        // arguments are a code, a word and a far pointer.
+        if id == DEFAULT_HOOK {
+            self.ptr()?;
+            self.pop()?;
+            self.pop()?;
+            self.reg[0] = 0;
+            self.reg[2] = 0;
+            return Ok(());
+        }
         let Some(&(module, ordinal, name, api)) = API.get(id as usize) else {
             let m = self
                 .image
@@ -565,6 +706,21 @@ impl Cpu {
         };
         host.trace(self.last, module, name, ordinal);
         self.reg[0] = match api {
+            Api::WinExec => {
+                self.pop()?;
+                let p = self.ptr()?;
+                let line = self.string(p)?.trim();
+                let parts = if let Some(s) = line.strip_prefix('"') {
+                    s.split_once('"')
+                } else {
+                    Some(line.split_once(char::is_whitespace).unwrap_or((line, "")))
+                };
+                match parts {
+                    Some((file, args)) if !file.is_empty() => host.launch(file, args.trim_start()),
+                    _ => 2,
+                }
+            }
+            op @ (Api::GetModuleHandle | Api::LoadLibrary) => self.lookup_module(op, host)?,
             Api::GetProcAddress => self.lookup_proc(host)?,
             Api::OpenLegacy => self.legacy_open(host)?,
             Api::GetProfileString
@@ -600,6 +756,7 @@ impl Cpu {
             Api::OutputDebugString => {
                 let p = self.ptr()?;
                 self.string(p)?;
+                self.debug_notice(p, host)?;
                 0
             }
             Api::CompareString16 => self.kernel_call(Api::Lstrcmp)?,
@@ -683,7 +840,7 @@ impl Cpu {
             }
             Api::Version => {
                 self.reg[2] = 0x0500;
-                0x0a03
+                GUEST_VERSION
             }
             Api::Length => {
                 let p = self.ptr()?;
@@ -730,7 +887,18 @@ impl Cpu {
                     host.message(title, self.string(text)?)?
                 }
             }
-            api @ (Api::LocalCompact
+            api @ (Api::GetInstanceData
+            | Api::LocalHandle
+            | Api::Throw
+            | Api::SetSwapAreaSize
+            | Api::LocalShrink
+            | Api::DirectResAlloc
+            | Api::AllocSelector
+            | Api::FreeSelector
+            | Api::LongPtrAdd
+            | Api::GlobalDOSAlloc
+            | Api::GlobalDOSFree
+            | Api::LocalCompact
             | Api::LocalReAlloc
             | Api::GlobalReAlloc
             | Api::LocalFlags
@@ -756,8 +924,6 @@ impl Cpu {
             | Api::GlobalLock
             | Api::GlobalUnlock
             | Api::GlobalSize
-            | Api::GetModuleHandle
-            | Api::LoadLibrary
             | Api::FreeLibrary
             | Api::InitTask
             | Api::GetWinFlags
@@ -770,3 +936,5 @@ impl Cpu {
 
 #[cfg(test)]
 mod tests;
+
+const DEFAULT_HOOK: u16 = u16::MAX;

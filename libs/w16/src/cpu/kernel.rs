@@ -3,15 +3,18 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Heap {
+    aliases: Vec<(u16, u16, usize)>,
+    dos: Vec<(u16, u16, u16)>,
+    swap_hint: u16,
     blocks: Vec<Block>,
     dll_arenas: Vec<(u16, core::ops::Range<usize>, Vec<Block>)>,
     pub(super) globals: Vec<Block>,
-    refs: [u16; 5],
-    cmdline: u16,
+    refs: [u16; MODULES.len()],
+    pub(super) cmdline: u16,
     pub(super) delta: Option<u16>,
 }
 pub(super) struct Block {
-    addr: u16,
+    pub(super) addr: u16,
     handle: u16,
     size: usize,
     locks: u16,
@@ -38,8 +41,34 @@ impl Block {
         (self.locks != 0) as u16
     }
 }
-const MODULES: [&[u8]; 5] = [b"KERNEL", b"USER", b"GDI", b"COMMDLG", b"CARDS"];
+const MODULES: &[&[u8]] = &[
+    b"KERNEL",
+    b"USER",
+    b"GDI",
+    b"COMMDLG",
+    b"CARDS",
+    b"SHELL",
+    b"DDEML",
+    b"OLECLI",
+    b"OLESVR",
+    b"MMSYSTEM",
+    b"NDDEAPI",
+    b"SOUND",
+    b"KEYBOARD",
+    b"COMMCTRL",
+    b"TOOLHELP",
+    b"VER",
+];
 impl Cpu {
+    pub(super) fn address(&self, sel: u16) -> (u16, usize) {
+        if (0xe007..0xe407).contains(&sel) {
+            if let Some(&(_, target, base)) = self.heap.aliases.iter().find(|v| v.0 == sel) {
+                return (target, base);
+            }
+        }
+        (sel, 0)
+    }
+
     pub(super) fn local_addr(&self, h: u16) -> Result<u16> {
         self.heap
             .blocks
@@ -110,18 +139,45 @@ impl Cpu {
                 self.reg[2] = seg;
                 return Ok(off);
             }
-            host.trace(self.last, &lib.name, b"MISSING_EXPORT", ordinal);
+            host.lookup_miss(self.last, &lib.name, h, sym, ordinal);
         } else if let Some(module) = MODULES.get(h.wrapping_sub(64) as usize) {
             if let Some(id) = resolve(module, p.1, sym) {
                 host.trace(self.last, module, b"RESOLVED", API[id].1);
                 self.reg[2] = GATE;
                 return Ok(id as u16);
             }
-            host.trace(self.last, module, b"MISSING_PROC", ordinal);
+            host.lookup_miss(self.last, module, h, sym, ordinal);
         } else {
-            host.trace(self.last, b"UNKNOWN", b"MISSING_MODULE", ordinal)
+            host.lookup_miss(self.last, b"", h, sym, ordinal)
         }
         Ok(0)
+    }
+    pub(super) fn lookup_module(&mut self, op: Api, host: &mut impl Host) -> Result<u16> {
+        let p = self.ptr()?;
+        if p == (0, 0) {
+            return Ok(self.image.instance);
+        }
+        let name = self.string(p)?.rsplit(['\\', '/']).next().unwrap_or("");
+        let name = name.split_once('.').map_or(name, |(n, _)| n);
+        if let Some(i) = self
+            .image
+            .libraries
+            .iter()
+            .position(|l| l.name.eq_ignore_ascii_case(name.as_bytes()))
+        {
+            return Ok(128 + i as u16);
+        }
+        let Some(i) = MODULES
+            .iter()
+            .position(|m| m.eq_ignore_ascii_case(name.as_bytes()))
+        else {
+            host.lookup_miss(self.last, name.as_bytes(), 0, None, 0);
+            return Ok(0);
+        };
+        if matches!(op, Api::LoadLibrary) {
+            self.heap.refs[i] = self.heap.refs[i].saturating_add(1)
+        }
+        Ok(64 + i as u16)
     }
     pub(super) fn kernel_call(&mut self, op: Api) -> Result<u16> {
         use Api::*;
@@ -130,6 +186,8 @@ impl Cpu {
         if matches!(
             op,
             LocalAlloc
+                | LocalHandle
+                | LocalShrink
                 | LocalInit
                 | LocalSize
                 | LocalFree
@@ -164,6 +222,177 @@ impl Cpu {
             return result;
         }
         match op {
+            LocalHandle => {
+                let p = self.pop()?;
+                Ok(self
+                    .heap
+                    .blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.addr == p)
+                    .map_or(0, |b| b.handle))
+            }
+            LocalShrink => {
+                let minimum = self.pop()? as usize;
+                let ds = self.pop()?;
+                if ds != 0 && ds != self.image.instance {
+                    return Ok(0);
+                }
+                let start = self.image.local.start;
+                let end = self
+                    .heap
+                    .blocks
+                    .iter()
+                    .map(|b| b.addr as usize + b.size)
+                    .max()
+                    .unwrap_or(start)
+                    .max(start + minimum)
+                    .min(self.image.local.end);
+                let bytes = &mut self.image.segments[(self.image.instance >> 3) as usize - 1].bytes;
+                if self.image.local.end == bytes.len()
+                    && self.image.instance == self.image.ds
+                    && !self.image.libraries.iter().any(|l| l.data == self.image.ds)
+                {
+                    bytes.truncate(end);
+                    self.image.local.end = end;
+                }
+                Ok(self.image.local.end.saturating_sub(start).min(65535) as u16)
+            }
+            SetSwapAreaSize => {
+                self.reg[2] = 0;
+                let n = self.pop()?;
+                Ok(core::mem::replace(&mut self.heap.swap_hint, n))
+            }
+            GetInstanceData => {
+                let n = self.pop()? as usize;
+                let off = self.pop()?;
+                let src = self.pop()?;
+                let Some(data) = self.seg(src).ok().and_then(|s| s.bytes.get(off as usize..))
+                else {
+                    return Ok(0);
+                };
+                let n = n.min(data.len()).min(
+                    self.seg(self.image.ds)?
+                        .bytes
+                        .len()
+                        .saturating_sub(off as usize),
+                );
+                let copy = data[..n].to_vec();
+                if n > 0 {
+                    self.buffer((self.image.ds, off), n)?.copy_from_slice(&copy);
+                }
+                Ok(n as u16)
+            }
+            Throw => {
+                let value = self.pop()?;
+                let p = self.ptr()?;
+                let mut ctx = [0; 9];
+                for (i, v) in ctx.iter_mut().enumerate() {
+                    *v = self.read_at(p, 2 * i)?;
+                }
+                let [sp, bp, si, di, ds, ss, ip, cs, bx] = ctx;
+                if ss != self.image.ss
+                    || sp as usize > self.seg(ss)?.bytes.len()
+                    || self.seg(cs)?.data
+                    || ip as usize >= self.seg(cs)?.bytes.len()
+                {
+                    return Err(Error::Stack);
+                }
+                self.reg[3..].copy_from_slice(&[bx, sp, bp, si, di]);
+                self.image.ds = ds;
+                self.image.cs = cs;
+                self.image.ip = ip;
+                Ok(value)
+            }
+            DirectResAlloc => {
+                let size = self.pop()?;
+                let kind = self.pop()?;
+                self.pop()?;
+                // Direct resource memory is movable for nonzero resource types.
+                self.push(if kind == 0 { 0 } else { 2 })?;
+                self.push(0)?;
+                self.push(size)?;
+                self.kernel_call(GlobalAlloc)
+            }
+            AllocSelector => {
+                let src = self.pop()?;
+                if src != 0 && self.seg(src).is_err() {
+                    return Ok(0);
+                }
+                let (target, base) = self.address(src);
+                let Some(h) = (0xe007..0xe407u16)
+                    .step_by(8)
+                    .find(|h| !self.heap.aliases.iter().any(|a| a.0 == *h))
+                else {
+                    return Ok(0);
+                };
+                self.heap.aliases.push((h, target, base));
+                Ok(h)
+            }
+            FreeSelector => {
+                let h = self.pop()?;
+                if let Some(i) = self.heap.aliases.iter().position(|a| a.0 == h) {
+                    self.heap.aliases.swap_remove(i);
+                    Ok(0)
+                } else {
+                    Ok(h)
+                }
+            }
+            LongPtrAdd => {
+                let (hi, lo) = self.ptr()?;
+                let (s, _) = self.ptr()?;
+                let delta = ((hi as u32) << 16 | lo as u32) as i32;
+                let (target, base) = self.address(s);
+                let Some(pos) = base.checked_add_signed(delta as isize) else {
+                    return Ok(0);
+                };
+                if self.seg(target).is_err() || pos > self.seg(target)?.bytes.len() {
+                    return Ok(0);
+                }
+                if let Some(a) = self.heap.aliases.iter_mut().find(|a| a.0 == s) {
+                    a.2 = pos;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+            GlobalDOSAlloc => {
+                let (hi, lo) = self.ptr()?;
+                self.reg[2] = 0;
+                let size = (hi as usize) << 16 | lo as usize;
+                if size == 0 || size > 65536 {
+                    return Ok(0);
+                }
+                let len = size.div_ceil(16) as u16;
+                let mut para = 0x1000;
+                for &(_, start, n) in &self.heap.dos {
+                    if para + len <= start {
+                        break;
+                    }
+                    para = start + n;
+                }
+                if para + len > 0xa000 {
+                    return Ok(0);
+                }
+                self.push(0)?;
+                self.push(hi)?;
+                self.push(lo)?;
+                let h = self.kernel_call(GlobalAlloc)?;
+                if h != 0 {
+                    self.heap.dos.push((h, para, len));
+                    self.heap.dos.sort_unstable_by_key(|v| v.1);
+                    self.reg[2] = para;
+                }
+                Ok(h)
+            }
+            GlobalDOSFree => {
+                let h = self.pop()?;
+                if !self.heap.dos.iter().any(|b| b.0 == h) {
+                    return Ok(h);
+                }
+                self.push(h)?;
+                self.kernel_call(GlobalFree)
+            }
             Lstrcmp | Lstrcmpi => {
                 let b = self.ptr()?;
                 let a = self.ptr()?;
@@ -281,32 +510,6 @@ impl Cpu {
                     *r = r.saturating_sub(1)
                 }
                 Ok(0)
-            }
-            GetModuleHandle | LoadLibrary => {
-                let p = self.ptr()?;
-                if p == (0, 0) {
-                    return Ok(self.image.instance);
-                }
-                let name = self.string(p)?.rsplit(['\\', '/']).next().unwrap_or("");
-                let name = name.split_once('.').map_or(name, |(n, _)| n);
-                if let Some(i) = self
-                    .image
-                    .libraries
-                    .iter()
-                    .position(|l| l.name.eq_ignore_ascii_case(name.as_bytes()))
-                {
-                    return Ok(128 + i as u16);
-                }
-                let Some(i) = MODULES
-                    .iter()
-                    .position(|m| m.eq_ignore_ascii_case(name.as_bytes()))
-                else {
-                    return Ok(0);
-                };
-                if matches!(op, LoadLibrary) {
-                    self.heap.refs[i] = self.heap.refs[i].saturating_add(1)
-                }
-                Ok(64 + i as u16)
             }
             LocalInit => {
                 let end = self.pop()? as usize;
@@ -512,6 +715,8 @@ impl Cpu {
                             return Ok(h);
                         }
                         if global {
+                            self.heap.dos.retain(|b| b.0 != h);
+                            self.heap.aliases.retain(|a| a.1 != h);
                             self.image.segments[(h >> 3) as usize - 1].bytes = Vec::new()
                         }
                         let old = blocks.remove(i);

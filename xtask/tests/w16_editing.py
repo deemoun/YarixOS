@@ -43,6 +43,13 @@ def check(arch):
         discard("NOTEPAD")
         launch("WRITE")
         empty = lines("empty")
+        mon.sendall(b"mouse_button 1\n")
+        time.sleep(.18)
+        mon.sendall(b"mouse_button 0\n")
+        time.sleep(.4)
+        keys("q")
+        assert lines("clicked")[0] != empty[0], "Write lost keyboard focus on click"
+        keys("backspace")
         keys("ctrl-v")
         first = lines("pasted")
         assert first[0] != empty[0], "Write did not paint pasted text"

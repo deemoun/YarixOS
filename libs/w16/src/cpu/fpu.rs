@@ -283,6 +283,11 @@ impl Cpu {
                     self.buffer((s, o), 10)?.copy_from_slice(&store_extended(v));
                     return Ok(());
                 }
+                if op == 0xdf && m >> 3 & 7 == 7 {
+                    let v = self.user.fp.pop().ok_or(Error::Opcode(op))? as i64;
+                    self.buffer((s, o), 8)?.copy_from_slice(&v.to_le_bytes());
+                    return Ok(());
+                }
                 if op == 0xdf && m >> 3 & 7 == 5 {
                     let bytes = self
                         .seg(s)?
@@ -341,6 +346,62 @@ impl Cpu {
                         return Err(Error::Opcode(op));
                     }
                     self.user.fp.swap(n - 1, n - 1 - i);
+                    return Ok(());
+                }
+                if m == 0xfa {
+                    let x = self.user.fp.last_mut().ok_or(Error::Opcode(op))?;
+                    if *x < 0.0 {
+                        *x = f64::NAN
+                    } else if *x > 0.0 && x.is_finite() {
+                        let mut root = f64::from_bits((x.to_bits() >> 1) + 0x1ff8000000000000);
+                        for _ in 0..7 {
+                            root = (root + *x / root) * 0.5
+                        }
+                        *x = root;
+                    }
+                    return Ok(());
+                }
+                if m == 0xf2 {
+                    if self.user.fp.len() >= 8 {
+                        return Err(Error::Limit);
+                    }
+                    let top = self.user.fp.last_mut().ok_or(Error::Opcode(op))?;
+                    if top.abs() > 1e12 {
+                        self.user.fpu_status |= 0x400;
+                        return Ok(());
+                    }
+                    let pi = core::f64::consts::PI;
+                    let x = *top
+                        - ((*top / pi + if *top < 0.0 { -0.5 } else { 0.5 }) as i64 as f64) * pi;
+                    let (mut sin, mut cos) = (x, 1.0);
+                    let (mut s, mut c) = (x, 1.0);
+                    for k in 1..=12 {
+                        let n = (2 * k) as f64;
+                        s *= -x * x / (n * (n + 1.0));
+                        c *= -x * x / (n * (n - 1.0));
+                        sin += s;
+                        cos += c
+                    }
+                    *top = sin / cos;
+                    self.user.fp.push(1.0);
+                    self.user.fpu_status &= !0x400;
+                    return Ok(());
+                }
+                if m == 0xf8 {
+                    let n = self.user.fp.len();
+                    if n < 2 {
+                        return Err(Error::Opcode(op));
+                    }
+                    let (x, y) = (self.user.fp[n - 1], self.user.fp[n - 2]);
+                    if y == 0.0 || !x.is_finite() || !y.is_finite() {
+                        return Err(Error::Divide);
+                    }
+                    let q = (x / y) as i64;
+                    self.user.fp[n - 1] = x - y * q as f64;
+                    self.user.fpu_status = (self.user.fpu_status & !0x4700)
+                        | (((q as u16) & 4) << 6)
+                        | (((q as u16) & 2) << 13)
+                        | (((q as u16) & 1) << 9);
                     return Ok(());
                 }
                 if m == 0xf1 {
@@ -455,6 +516,14 @@ impl Cpu {
                 }
                 let operand = self.operand(m, over)?;
                 match (m >> 3 & 7, operand) {
+                    (0, Mem(s, o)) => {
+                        if self.user.fp.len() >= 8 {
+                            return Err(Error::Limit);
+                        }
+                        let bits = self.read_at((s, o), 0)? as u32
+                            | ((self.read_at((s, o), 2)? as u32) << 16);
+                        self.user.fp.push(f32::from_bits(bits) as f64);
+                    }
                     (7, Mem(..)) => self.put(operand, true, self.user.fpu_control)?,
                     (5, Mem(..)) => self.user.fpu_control = self.get(operand, true)?,
                     _ => return Err(Error::Opcode(op)),

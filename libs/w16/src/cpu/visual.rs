@@ -1,4 +1,5 @@
 use super::*;
+mod extra;
 mod raster;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -19,7 +20,8 @@ pub(super) struct Graphics {
     pub(super) origins: [(i16, i16); 2],
     pub ops: Vec<Draw>,
     saved: Vec<(u16, DcState)>,
-    nested: [u8; 8],
+    nested: [u8; 32],
+    released: [bool; 32],
     targets: Vec<(u16, usize, [(i16, i16); 2], [(i16, i16); 2], u16)>,
     pub(super) memory_origin: [(i16, i16); 16],
     pub(super) memory: [Option<u16>; 16],
@@ -27,14 +29,17 @@ pub(super) struct Graphics {
     cards: Vec<(u16, Vec<u8>)>,
     palette: u16,
     palettes: Vec<Option<Vec<u8>>>,
+    shapes: Vec<(u16, Vec<[i16; 4]>)>,
+    metafiles: Vec<Option<Vec<u8>>>,
     regions: Vec<Option<[u16; 4]>>,
+    clip_parts: Option<Vec<[i16; 4]>>,
     clip: Option<[u16; 4]>,
     pub(super) dimensions: Vec<(u16, u16)>,
     pub(super) bitmaps: Vec<Option<(usize, Vec<u32>)>>,
     objects: Vec<Option<(bool, u32)>>,
     pen: u16,
     brush: u16,
-    pos: (i16, i16),
+    pub(super) pos: (i16, i16),
     fonts: Vec<u16>,
     font: u16,
     background: Option<u32>,
@@ -53,8 +58,9 @@ struct DcState {
     pen: u16,
     brush: u16,
     font: u16,
-    pos: (i16, i16),
+    pub(super) pos: (i16, i16),
     rop: u16,
+    clip_parts: Option<Vec<[i16; 4]>>,
     clip: Option<[u16; 4]>,
     align: u16,
     background: Option<u32>,
@@ -337,7 +343,7 @@ impl Cpu {
         let Some(c) = self.user.children.get_mut(h.wrapping_sub(0x400) as usize) else {
             return Ok(0);
         };
-        if c.destroyed || self.graphics.targets.len() >= 8 {
+        if c.destroyed || self.graphics.targets.len() >= self.graphics.nested.len() {
             return Ok(0);
         }
         if clear {
@@ -371,13 +377,19 @@ impl Cpu {
         Ok(h)
     }
     fn end_dc(&mut self, h: u16) {
-        if let Some(&(id, pixels, origins, extents, mode)) = self.graphics.targets.last()
-            && id == h
-        {
-            let refs = &mut self.graphics.nested[self.graphics.targets.len() - 1];
-            if *refs > 0 {
-                *refs -= 1;
-                return;
+        // A caller can release a cached DC while another child is active.
+        let Some(i) = self.graphics.targets.iter().rposition(|t| t.0 == h) else {
+            return;
+        };
+        if self.graphics.nested[i] > 0 {
+            self.graphics.nested[i] -= 1;
+            return;
+        }
+        self.graphics.released[i] = true;
+        while let Some(&(h, pixels, origins, extents, mode)) = self.graphics.targets.last() {
+            let last = self.graphics.targets.len() - 1;
+            if !core::mem::take(&mut self.graphics.released[last]) {
+                break;
             }
             self.graphics.targets.pop();
             self.graphics.origins = origins;
@@ -391,8 +403,19 @@ impl Cpu {
     pub(super) fn visual(&mut self, api: Api, host: &mut impl Host) -> Result<u16> {
         use Api::*;
         match api {
-            ScrollDC | ScrollWindow => {
-                let (update, region) = if matches!(api, ScrollDC) {
+            Escape | RectVisible | PlayMetaFile | CombineRgn | CreateBitmapIndirect | LineDDA
+            | SetMetaFileBits | CreatePolygonRgn | DeleteMetaFile | CopyMetaFile | EnumMetaFile
+            | PlayMetaFileRecord | GetCharABCWidths | GetTextAlign | GetMenuString
+            | HiliteMenuItem | TrackPopupMenu | GrayString | TabbedTextOut => {
+                self.extra_visual(api, host)
+            }
+            ScrollDC | ScrollWindow | ScrollWindowEx => {
+                let flags = if matches!(api, ScrollWindowEx) {
+                    self.pop()?
+                } else {
+                    2
+                };
+                let (update, region) = if matches!(api, ScrollDC | ScrollWindowEx) {
                     (self.ptr()?, self.pop()?)
                 } else {
                     ((0, 0), 0)
@@ -443,7 +466,21 @@ impl Cpu {
                         (d, 0) => [r.saturating_add(d).max(l), t, r, b],
                         _ => [l, t, r, b],
                     };
-                    if matches!(api, ScrollWindow) {
+                    if flags & 1 != 0 {
+                        for child in &mut self.user.children {
+                            if child.parent == id
+                                && !child.destroyed
+                                && child.rect[0] < r
+                                && child.rect[1] < b
+                                && child.rect[0].saturating_add(child.rect[2]) > l
+                                && child.rect[1].saturating_add(child.rect[3]) > t
+                            {
+                                child.rect[0] = child.rect[0].saturating_add(dx);
+                                child.rect[1] = child.rect[1].saturating_add(dy);
+                            }
+                        }
+                    }
+                    if !matches!(api, ScrollDC) && flags & 2 != 0 {
                         if id == 1 {
                             self.invalidate();
                         } else {
@@ -461,9 +498,14 @@ impl Cpu {
                     .regions
                     .get_mut(region.wrapping_sub(800) as usize)
                 {
-                    *rect = dirty.map(|x| x as u16)
+                    *rect = dirty.map(|x| x as u16);
+                    self.graphics.shapes.retain(|a| a.0 != region);
                 }
-                Ok(1)
+                Ok(if matches!(api, ScrollWindowEx) && dirty != [0; 4] {
+                    if dx != 0 && dy != 0 { 3 } else { 2 }
+                } else {
+                    1
+                })
             }
 
             GetOpenFileName | GetSaveFileName => {
@@ -736,6 +778,7 @@ impl Cpu {
                         return Ok(0);
                     };
                     *v = r;
+                    self.graphics.shapes.retain(|a| a.0 != id);
                     return Ok(1);
                 }
                 let pool = &mut self.graphics.regions;
@@ -747,6 +790,7 @@ impl Cpu {
                     pool.push(None)
                 }
                 pool[i] = Some(r);
+                self.graphics.shapes.retain(|a| a.0 != 800 + i as u16);
                 Ok(800 + i as u16)
             }
             SelectClipRgn => {
@@ -761,7 +805,12 @@ impl Cpu {
                     };
                     Some(*r)
                 };
-                Ok(2)
+                self.graphics.clip_parts = self.graphics.shape(h);
+                Ok(match self.graphics.clip_parts.as_deref() {
+                    Some([]) => 1,
+                    Some(rs) if rs.len() > 1 => 3,
+                    _ => 2,
+                })
             }
             GetClipBox => {
                 let p = self.ptr()?;
@@ -982,7 +1031,7 @@ impl Cpu {
                 self.graphics.bitmaps[slot] = Some(bitmap);
                 Ok(600 + slot as u16)
             }
-            CreatePopupMenu => {
+            CreatePopupMenu | CreateMenu => {
                 if self.menu.lists.len() >= 64 {
                     return Ok(0);
                 }
@@ -1307,6 +1356,7 @@ impl Cpu {
                     } else {
                         return Ok(3);
                     }
+                    self.graphics.clip_parts = None;
                     self.graphics.clip = Some(rect);
                     return Ok(if rect[0] >= rect[2] || rect[1] >= rect[3] {
                         1
@@ -1344,6 +1394,7 @@ impl Cpu {
                         pos: g.pos,
                         rop: g.rop,
                         clip: g.clip,
+                        clip_parts: g.clip_parts.clone(),
                         align: g.align,
                         background: g.background,
                         mode: g.mode,
@@ -1384,6 +1435,7 @@ impl Cpu {
                 g.palette = s.palette;
                 g.rop = s.rop;
                 g.clip = s.clip;
+                g.clip_parts = s.clip_parts;
                 g.align = s.align;
                 g.background = s.background;
                 g.mode = s.mode;

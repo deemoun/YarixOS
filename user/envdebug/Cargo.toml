@@ -1,0 +1,15 @@
+[package]
+name = "envdebug"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "envdebug"
+test = false
+bench = false
+
+[dependencies]
+yarixos-rt = { workspace = true }
+yarixos-ui = { workspace = true }
+yarixos-app = { workspace = true }
+yarixos-w16 = { path = "../../libs/w16" }

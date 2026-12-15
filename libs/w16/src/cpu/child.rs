@@ -39,7 +39,7 @@ impl Child {
             destroyed: false,
         }
     }
-    fn render(&self, ops: &mut Vec<Draw>) {
+    fn render(&self, ops: &mut Vec<Draw>, foreground: bool) {
         let [_, _, w, h] = self.rect;
         let gray = 0xc0c0c0;
         let mut x = 3;
@@ -57,8 +57,29 @@ impl Child {
                 ));
                 return;
             }
-            "STATIC" => {}
-            "BUTTON" => {
+            "STATIC" => {
+                if h < 16 {
+                    let size = h.clamp(6, 12);
+                    ops.push(Draw::Text(
+                        x,
+                        (h - size).max(0) / 2,
+                        self.title.replace('&', ""),
+                        size as u16,
+                        0,
+                    ));
+                    return;
+                }
+            }
+            "TCHECKBOX" => {
+                ops.push(Draw::Rect(0, 1, 10, 11, 0, 0xffffff));
+                ops.push(Draw::Text(14, 0, self.title.replace('&', ""), 11, 0));
+                return;
+            }
+            "CARD" => {
+                ops.push(Draw::Rect(0, 0, w, h, 0x808080, 0x808080));
+                return;
+            }
+            "BUTTON" | "TBUTTON" => {
                 ops.push(Draw::Rect(0, 0, w, h, 0, gray));
                 if matches!(self.style & 15, 2..=6 | 9) {
                     ops.push(Draw::Rect(2, 3, 13, 14, 0, 0xffffff));
@@ -80,24 +101,35 @@ impl Child {
                 }
                 return;
             }
-            "EDIT" | "LISTBOX" | "COMBOBOX" => ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff)),
+            "TPANEL" | "TMYPANEL" | "TPAGE" | "TNOTEBOOK" => {
+                ops.push(Draw::Rect(0, 0, w, h, 0x808080, gray))
+            }
+            "EDIT" | "TLISTBOX" | "LISTBOX" | "COMBOBOX" | "TMYLISTBOX" | "TMYCOMBOBOX"
+            | "TCOMBOBOX" => ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff)),
             "STATUS" | "TOOLBAR" => ops.push(Draw::Rect(0, 0, w, h, 0x808080, gray)),
             _ if self.parent == 0x300 => {
                 ops.push(Draw::Rect(0, 0, w, h, 0, 0xffffff));
-                ops.push(Draw::Rect(1, 1, w - 1, 20, 0, 0x800000));
+                ops.push(Draw::Rect(
+                    1,
+                    1,
+                    w - 1,
+                    20,
+                    0,
+                    if foreground { 0x000080 } else { 0x808080 },
+                ));
                 ops.push(Draw::Text(5, 2, self.title.clone(), 16, 0xffffff));
                 return;
             }
             _ => return,
         }
-        if !self.title.is_empty() {
+        if self.class != "TPAGE" && !self.title.is_empty() {
             ops.push(Draw::Text(x, y, self.title.replace('&', ""), 14, 0))
         }
     }
 }
 impl Cpu {
     pub(super) fn add_child(&mut self, c: Child) -> Result<u16> {
-        if self.user.children.len() >= 64 {
+        if self.user.children.len() >= 256 {
             return Err(Error::Limit);
         }
         let h = 0x400 + self.user.children.len() as u16;
@@ -121,14 +153,122 @@ impl Cpu {
             }
             path[n] = j;
             n += 1;
-            if matches!(c.parent, 1 | 0x300) {
+            if matches!(c.parent, 1 | 0x300)
+                || c.parent == 0 && c.class != "TAPPLICATION"
+                || self
+                    .user
+                    .children
+                    .get(c.parent.wrapping_sub(0x400) as usize)
+                    .is_some_and(|owner| owner.class == "TAPPLICATION")
+            {
                 break;
             }
             j = c.parent.checked_sub(0x400)? as usize;
         }
         let (mut x, mut y) = (0i16, 0i16);
         for &k in path[..n].iter().rev() {
-            let [a, b, w, h] = self.user.children[k].rect;
+            let control = &self.user.children[k];
+            let [mut a, mut b, mut w, mut h] = control.rect;
+            // A Delphi notebook may retain the default form width even though
+            // buttons have already been laid out for the larger page.
+            let id = 0x400 + k as u16;
+            let children = || {
+                self.user
+                    .children
+                    .iter()
+                    .filter(|c| c.visible && !c.destroyed && c.parent == id)
+            };
+            if w == 320 && h == 240 && children().any(|c| c.class == "TNOTEBOOK") {
+                // Form resources can position buttons beyond the notebook's
+                // initial client width. Include the active page in the bounds.
+                for c in self
+                    .user
+                    .children
+                    .iter()
+                    .filter(|c| c.visible && !c.destroyed && c.class == "TBUTTON")
+                {
+                    if let Some(page) = self
+                        .user
+                        .children
+                        .get(c.parent.wrapping_sub(0x400) as usize)
+                        && page.class == "TPAGE"
+                        && page.visible
+                        && self
+                            .user
+                            .children
+                            .get(page.parent.wrapping_sub(0x400) as usize)
+                            .is_some_and(|book| book.parent == id)
+                    {
+                        w = w.max(c.rect[0].saturating_add(c.rect[2]).saturating_add(10));
+                    }
+                }
+                for c in children() {
+                    w = w.max(c.rect[0].saturating_add(c.rect[2]).saturating_add(8));
+                    h = h.max(c.rect[1].saturating_add(c.rect[3]).saturating_add(8));
+                }
+                if w > 320 || h > 240 {
+                    a = ((r[2] - w) / 2).max(0);
+                    b = ((r[3] - h) / 2).max(0);
+                }
+            }
+            if control.class == "TNOTEBOOK" && a == 0 {
+                for sibling in self
+                    .user
+                    .children
+                    .iter()
+                    .filter(|c| c.parent == control.parent && c.visible && !c.destroyed)
+                {
+                    if sibling.class == "TLISTBOX" {
+                        a = sibling.rect[2].saturating_add(5)
+                    }
+                    if sibling.class == "TPANEL" && sibling.rect[1] == 0 {
+                        b = sibling.rect[3];
+                    }
+                }
+            }
+            if w == 320 && matches!(control.class.as_str(), "TPAGE" | "TNOTEBOOK") {
+                w = r[2].saturating_sub(x).saturating_sub(a);
+            }
+            if control.parent == 1 && control.class == "TMYPANEL" && h == 0 && w > 0 {
+                h = r[3].saturating_sub(48);
+            }
+            // Some split views create both columns at the origin before the
+            // first resize. Use the splitter for drawing and hit testing.
+            if control.parent == 1
+                && a == 0
+                && (control.class == "TMYLISTBOX"
+                    || control.class == "TMYPANEL" && control.rect[3] == 0)
+            {
+                let siblings = || {
+                    self.user.children.iter().enumerate().filter(|(_, c)| {
+                        c.visible
+                            && !c.destroyed
+                            && c.parent == 1
+                            && c.class == control.class
+                            && c.rect[0] == 0
+                            && (control.class == "TMYLISTBOX" || c.rect[3] == 0)
+                    })
+                };
+                if siblings().count() == 2
+                    && let Some(split) = self.user.children.iter().find(|c| {
+                        c.parent == 1
+                            && c.class == "TPANEL"
+                            && c.rect[0] > 0
+                            && c.rect[2] <= 5
+                            && !c.destroyed
+                    })
+                {
+                    if siblings().next().is_some_and(|(i, _)| i != k) {
+                        a = split.rect[0].saturating_add(split.rect[2]);
+                    }
+                    if control.rect[3] == 0 {
+                        h = r[3].saturating_sub(48)
+                    } else {
+                        b = 42;
+                        h = 305.min(r[3].saturating_sub(92));
+                    }
+                }
+            }
             x = x.saturating_add(a);
             y = y.saturating_add(b);
             r = [
@@ -143,9 +283,49 @@ impl Cpu {
         }
         Some(([x, y], r))
     }
+    // Keep handles stable while bringing the entire active subtree to front.
+    pub(super) fn child_order(&self) -> impl DoubleEndedIterator<Item = (usize, &Child)> {
+        // A form owned by a hidden application window floats above the frame.
+        let active = self
+            .user
+            .children
+            .iter()
+            .rposition(|c| {
+                c.visible
+                    && !c.destroyed
+                    && self
+                        .user
+                        .children
+                        .get(c.parent.wrapping_sub(0x400) as usize)
+                        .is_some_and(|owner| owner.class == "TAPPLICATION")
+            })
+            .map_or(self.user.workspace.active, |i| 0x400 + i as u16);
+        let front = move |mut i: usize| {
+            if active == 0 {
+                return false;
+            }
+            for _ in 0..64 {
+                if i + 0x400 == active as usize {
+                    return true;
+                }
+                let Some(c) = self.user.children.get(i) else {
+                    break;
+                };
+                let Some(parent) = c.parent.checked_sub(0x400) else {
+                    break;
+                };
+                i = parent as usize;
+            }
+            false
+        };
+        let all = self.user.children.iter().enumerate();
+        all.clone()
+            .filter(move |(i, _)| !front(*i))
+            .chain(all.filter(move |(i, _)| front(*i)))
+    }
     pub(super) fn compose_children(&self, out: &mut Vec<Draw>) {
         let active = self.graphics.active_child();
-        for (i, c) in self.user.children.iter().enumerate() {
+        for (i, c) in self.child_order() {
             let Some(([x, y], r)) = self.child_bounds(i) else {
                 continue;
             };
@@ -156,12 +336,37 @@ impl Cpu {
             }
             out.push(Draw::Clip(Some(r)));
             let start = out.len();
-            c.render(out);
+            if c.rect[2..] == [320, 240]
+                && self
+                    .user
+                    .children
+                    .iter()
+                    .any(|ch| ch.parent == 0x400 + i as u16 && ch.class == "TNOTEBOOK")
+            {
+                out.push(Draw::Rect(
+                    0,
+                    0,
+                    r[2].saturating_sub(x),
+                    r[3].saturating_sub(y),
+                    0,
+                    0xc0c0c0,
+                ));
+            }
+            c.render(out, 0x400 + i as u16 == self.user.workspace.active);
             out.extend_from_slice(if active == Some(i) {
                 &self.graphics.ops
             } else {
                 &c.ops
             });
+            // Delphi uses short recessed panels as labels. Preserve the caption
+            // over background paint, including the shareware challenge number.
+            if c.class == "TPANEL" && c.title.len() == 1 && c.rect[3] <= 16 {
+                out.push(Draw::Rect(0, 0, c.rect[2], c.rect[3], 0x000080, 0x000080));
+                out.push(Draw::Text(4, 0, c.title.clone(), 14, 0xffffff));
+            } else if c.class == "TPANEL" && !c.title.is_empty() && (10..=20).contains(&c.rect[3]) {
+                out.push(Draw::Rect(0, 0, c.rect[2], c.rect[3], 0x808080, 0xffffff));
+                out.push(Draw::Text(3, 0, c.title.clone(), 11, 0));
+            }
             for op in &mut out[start..] {
                 match op {
                     Draw::Scroll(a, b, u, v, ..)
@@ -239,7 +444,7 @@ impl Cpu {
                     hi.wrapping_sub(y as u16),
                 ];
             }
-            for (i, c) in self.user.children.iter().enumerate().rev() {
+            for (i, c) in self.child_order().rev() {
                 let Some(([x, y], [l, t, r, b])) = self.child_bounds(i) else {
                     continue;
                 };
@@ -247,7 +452,7 @@ impl Cpu {
                     continue;
                 }
                 let h = 0x400 + i as u16;
-                if c.class == "BUTTON" && msg == 0x202 {
+                if matches!(c.class.as_str(), "BUTTON" | "TBUTTON") && msg == 0x202 {
                     return [c.parent, 0x111, c.id, h, 0];
                 }
                 if c.proc != (0, 0) {

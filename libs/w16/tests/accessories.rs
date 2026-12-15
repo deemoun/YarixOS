@@ -200,3 +200,63 @@ fn paint_and_audio_startup() {
         }
     }
 }
+
+#[test]
+#[ignore = "local English 3.11 sample set"]
+fn core_import_inventory() {
+    for app in [
+        "CALC",
+        "CARDFILE",
+        "CHARMAP",
+        "CLIPBRD",
+        "CLOCK",
+        "MPLAYER",
+        "MSHEARTS",
+        "NOTEPAD",
+        "PACKAGER",
+        "PBRUSH",
+        "PROGMAN",
+        "RECORDER",
+        "SOL",
+        "SOUNDREC",
+        "TERMINAL",
+        "WINFILE",
+        "WINHELP",
+        "WINMETER",
+        "WINMINE",
+        "WRITE",
+        "CARDS.DLL",
+        "PBRUSH.DLL",
+        "RECORDER.DLL",
+    ] {
+        let file = if app.ends_with(".DLL") {
+            app.to_string()
+        } else {
+            format!("{app}.EXE")
+        };
+        let bytes = fs::read(format!("../../Shared/{file}")).unwrap();
+        // Strict linking checks the companion exports that the single-file
+        // inventory cannot resolve. Never fall back to deferred probes here.
+        if file.ends_with(".EXE") {
+            Image::load_with(&bytes, |module| match module {
+                "PBRUSH" | "RECORDER" | "CARDS" => {
+                    fs::read(format!("../../Shared/{module}.DLL")).ok()
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|error| panic!("{file}: {error:?}"));
+        }
+        yarixos_w16::imports(&bytes, |module, ordinal, symbol, known| {
+            if !(app == "PBRUSH" && module.eq_ignore_ascii_case(b"PBRUSH")
+                || app == "RECORDER" && module.eq_ignore_ascii_case(b"RECORDER"))
+            {
+                assert!(
+                    known,
+                    "{file}: {} #{ordinal} {symbol:?}",
+                    String::from_utf8_lossy(module)
+                );
+            }
+        })
+        .unwrap();
+    }
+}

@@ -448,7 +448,9 @@ pub(crate) fn render_panel(p: &mut Panel, st: &PanelState<'_>, look: &Look, g: &
         let ic = w.icon.app_accent(look.dark);
         let tc = if dim { colors.text_dim } else { colors.text };
         let icon_r = Rect::new(r.x + px(10), r.y, px(18), r.h);
-        icons.draw_centered(&mut c, w.icon, icon_r, px(18), ic);
+        if !crate::window::draw_bitmap_icon(&mut c, w.bitmap_icon.as_deref(), icon_r) {
+            icons.draw_centered(&mut c, w.icon, icon_r, px(18), ic);
+        }
         if r.w > px(64) {
             let s = style(look, 13.5, tc);
             let x = icon_r.right() + px(8);
@@ -1352,7 +1354,9 @@ pub(crate) fn render_switcher(s: &mut Switcher, wins: &[Window], look: &Look, g:
             c.fill_rounded_rect(area, pxf(8.0), look.content_bg);
         }
         let label = Rect::new(t.x + px(14), area.bottom() + px(8), t.w - px(28), px(22));
-        icons.draw_centered(&mut c, w.icon, Rect::new(label.x, label.y, px(16), label.h), px(16), w.icon.app_accent(look.dark));
+        if !crate::window::draw_bitmap_icon(&mut c, w.bitmap_icon.as_deref(), Rect::new(label.x, label.y, px(16), label.h)) {
+            icons.draw_centered(&mut c, w.icon, Rect::new(label.x, label.y, px(16), label.h), px(16), w.icon.app_accent(look.dark));
+        }
         let st = style(look, 13.0, colors.text);
         let tx = px(22);
         draw_text_elided(&mut c, g, &st, Point::new(label.x + tx, baseline(&st, label.y, label.h)), &w.title, (label.w - tx) as f32);

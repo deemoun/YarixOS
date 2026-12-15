@@ -46,7 +46,7 @@ impl Cpu {
             Reg(i) if !w => (self.reg[i & 3] >> ((i >> 2) * 8)) & 255,
             Reg(i) => self.reg[i],
             Mem(s, p) => {
-                let b = &self.seg(s)?.bytes;
+                let b = self.seg(s)?.bytes;
                 if w {
                     word(b, p as usize)?
                 } else {
@@ -152,6 +152,125 @@ impl Cpu {
         }
         Ok(())
     }
+    fn wide(&self, i: usize) -> u32 {
+        (self.upper[i] as u32) << 16 | self.reg[i] as u32
+    }
+    fn set_wide(&mut self, i: usize, v: u32) {
+        self.reg[i] = v as u16;
+        self.upper[i] = (v >> 16) as u16
+    }
+    // Register-only 386 operations used by 16-bit Pascal LongInt helpers.
+    fn wide_op(&mut self, over: Option<u16>) -> Result<()> {
+        let op = self.byte()?;
+        if op == 0x99 {
+            self.set_wide(2, ((self.wide(0) as i32) >> 31) as u32);
+            return Ok(());
+        }
+        let sub = if op == 15 { self.byte()? } else { 0 };
+        let m = self.byte()?;
+        if matches!(op, 0x89 | 0x8b) {
+            let j = (m >> 3 & 7) as usize;
+            let r = self.operand(m, over)?;
+            match (r, op) {
+                (Mem(s, p), 0x8b) => {
+                    let x =
+                        self.read_at((s, p), 0)? as u32 | ((self.read_at((s, p), 2)? as u32) << 16);
+                    self.set_wide(j, x)
+                }
+                (Mem(s, p), _) => {
+                    let bytes = self.wide(j).to_le_bytes();
+                    self.buffer((s, p), 4)?.copy_from_slice(&bytes)
+                }
+                (Reg(i), 0x8b) => self.set_wide(j, self.wide(i)),
+                (Reg(i), _) => self.set_wide(i, self.wide(j)),
+            }
+            return Ok(());
+        }
+        if m < 192 {
+            return Err(Error::Opcode(op));
+        }
+        let i = (m & 7) as usize;
+        let j = ((m >> 3) & 7) as usize;
+        let x = self.wide(i);
+        let y = self.wide(j);
+        match op {
+            0x31 | 0x01 => {
+                let v = if op == 1 { x.wrapping_add(y) } else { x ^ y };
+                self.set_wide(i, v);
+                self.flags &= !(C | P | A | Z | S | O);
+                if v == 0 {
+                    self.flags |= Z
+                }
+                if v >> 31 != 0 {
+                    self.flags |= S
+                }
+                if (v as u8).count_ones() % 2 == 0 {
+                    self.flags |= P
+                }
+                if op == 1 {
+                    if v < x {
+                        self.flags |= C
+                    }
+                    if (x ^ v) & (y ^ v) & 0x80000000 != 0 {
+                        self.flags |= O
+                    }
+                    if (x ^ y ^ v) & 16 != 0 {
+                        self.flags |= A
+                    }
+                }
+            }
+            0xf7 if j == 5 => {
+                let v = (self.wide(0) as i32 as i64) * (x as i32 as i64);
+                self.set_wide(0, v as u32);
+                self.set_wide(2, (v >> 32) as u32);
+                self.flags &= !(C | O);
+                if v != v as i32 as i64 {
+                    self.flags |= C | O
+                }
+            }
+            0xf7 if j == 7 => {
+                let a = ((self.wide(2) as i64) << 32) | self.wide(0) as i64;
+                let b = x as i32 as i64;
+                let q = a
+                    .checked_div(b)
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or(Error::Divide)?;
+                self.set_wide(0, q as u32);
+                self.set_wide(2, (a % b) as u32)
+            }
+            0x0f | 0xc1 | 0xd3 => {
+                let n = if op == 0xd3 {
+                    self.reg[1] as u8
+                } else {
+                    self.byte()?
+                } & 31;
+                if n == 0 {
+                    return Ok(());
+                }
+                let (v, c) = match (op, sub, j) {
+                    (15, 0xac, _) => (x >> n | y << (32 - n), x >> (n - 1)),
+                    (15, 0xa4, _) => (x << n | y >> (32 - n), x >> (32 - n)),
+                    (_, 0, 4) => (x << n, x >> (32 - n)),
+                    (_, 0, 5) => (x >> n, x >> (n - 1)),
+                    (_, 0, 7) => (((x as i32) >> n) as u32, x >> (n - 1)),
+                    _ => return Err(Error::Opcode(op)),
+                };
+                self.set_wide(i, v);
+                self.flags = (self.flags & !(C | Z | P | O | S))
+                    | (c as u16 & 1)
+                    | if v == 0 { Z } else { 0 }
+                    | if v >> 31 != 0 { S } else { 0 }
+                    | if (v as u8).count_ones() % 2 == 0 {
+                        P
+                    } else {
+                        0
+                    }
+                    | if n == 1 && (x ^ v) >> 31 != 0 { O } else { 0 };
+            }
+            _ => return Err(Error::Opcode(op)),
+        }
+        Ok(())
+    }
     pub(super) fn instruction(&mut self, mut op: u8, host: &mut impl Host) -> Result<()> {
         let mut over = None;
         let mut rep = 0;
@@ -169,6 +288,7 @@ impl Cpu {
             return Err(Error::Opcode(op));
         }
         match op {
+            0x66 => return self.wide_op(over),
             0xc8 => {
                 let bytes = self.imm()?;
                 let nesting = self.byte()? & 31;

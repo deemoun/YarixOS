@@ -180,7 +180,7 @@ def run(arch, dn):
                 guest.stdin.flush()
                 wait_for(guest, b"eventlog: window shown")
                 time.sleep(0.5)
-                for key in ["tab", "tab", "ret", "tab", "tab", "tab", "down", "down", "tab", "spc"]:
+                for key in ["tab", "tab", "ret", "tab", "tab", "tab", "right", "tab", "down", "tab", "spc"]:
                     monitor.sendall(f"sendkey {key} 50\n".encode())
                     time.sleep(0.2)
                 if dn:

@@ -122,17 +122,7 @@ impl Cpu {
                 let y = self.pop()? as i16;
                 let x = self.pop()? as i16;
                 let dc = self.pop()?;
-                let res = |k, i| {
-                    self.image
-                        .strings
-                        .iter()
-                        .find(|e| e.0 == k && e.1 == i)
-                        .map(|e| e.2.as_slice())
-                };
-                let Some(icon) = res(0x800e, id)
-                    .and_then(|g| word(g, 18).ok())
-                    .and_then(|i| res(0x8003, i))
-                else {
+                let Some(icon) = self.icon_bytes(id) else {
                     return Ok(0);
                 };
                 let Some(colors) = crate::icon::decode_icon(icon) else {

@@ -145,6 +145,7 @@ pub struct Process {
     exit: SpinLock<ExitState>,
     /// Set once the process is exiting: threads leave at their next kernel exit.
     pub(crate) session_diagnostics: AtomicBool,
+    pub(crate) w16_diagnostics: AtomicBool,
     pub(crate) module_updater: AtomicBool,
     killed: AtomicBool,
     signals: SignalState,
@@ -212,6 +213,7 @@ impl Process {
             }),
             linux: linux.then(||alloc::boxed::Box::new(LinuxState::new())),
             session_diagnostics: AtomicBool::new(false),
+            w16_diagnostics: AtomicBool::new(false),
             uid: core::sync::atomic::AtomicU32::new(caller_uid()),
             nice: AtomicU64::new(current_thread().map_or(0, |t| t.process.nice.load(Ordering::Relaxed))),
             sandbox,

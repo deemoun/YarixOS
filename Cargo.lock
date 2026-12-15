@@ -446,6 +446,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "envdebug"
+version = "0.2.0"
+dependencies = [
+ "yarixos-app",
+ "yarixos-rt",
+ "yarixos-ui",
+ "yarixos-w16",
+]
+
+[[package]]
 name = "eventlog"
 version = "0.2.0"
 dependencies = [
@@ -1602,6 +1612,10 @@ dependencies = [
 [[package]]
 name = "yarixos-w16"
 version = "0.2.0"
+dependencies = [
+ "yarixos-archive",
+ "yarixos-flate",
+]
 
 [[package]]
 name = "yarixos-webclient"

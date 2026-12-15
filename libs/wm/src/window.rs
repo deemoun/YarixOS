@@ -9,6 +9,14 @@ use yarixos_ui::{Icon, IconCache};
 use crate::look::Look;
 use crate::ClientId;
 
+pub(crate) fn draw_bitmap_icon(c: &mut yarixos_gfx::Canvas<'_>, pixels: Option<&[u32]>, r: Rect) -> bool {
+    let Some(view) = pixels.and_then(|p| yarixos_gfx::View::new(p, 32, 32, 32)) else { return false };
+    let d = r.w.min(r.h);
+    let square = Rect::new(r.x + (r.w - d) / 2, r.y + (r.h - d) / 2, d, d);
+    c.blit_scaled(&view, view.bounds(), square, yarixos_gfx::Filter::Bilinear);
+    true
+}
+
 /// Geometry state of a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -94,6 +102,7 @@ pub(crate) struct Window {
     pub resizable: bool,
     pub skip_taskbar: bool,
     pub title: String,
+    pub bitmap_icon: Option<alloc::vec::Vec<u32>>,
     pub icon: Icon,
     pub frame: Rect,
     pub restore: Rect,
@@ -354,8 +363,10 @@ impl Window {
         let badge = Rect::new(px(12), (size.h - bs) / 2, bs, bs);
         let badge_fg = if look.ui.classic { Color::WHITE } else { icon.app_accent(look.dark) };
         let badge_bg = badge_fg.fade(if focused { 42 } else { 24 });
-        c.fill_rounded_rect(badge, look.pxf(7.0), badge_bg);
-        icons.draw_centered(&mut c, icon, badge, px(16), badge_fg);
+        if !draw_bitmap_icon(&mut c, self.bitmap_icon.as_deref(), badge) {
+            c.fill_rounded_rect(badge, look.pxf(7.0), badge_bg);
+            icons.draw_centered(&mut c, icon, badge, px(16), badge_fg);
+        }
         // Title.
         let fg = if focused { look.title_fg } else { look.title_fg_idle };
         let style = TextStyle::new(look.ui.fonts.ui, look.pxf(14.0), fg);

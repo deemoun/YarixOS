@@ -26,6 +26,7 @@ fn requests() -> Vec<Request> {
         Request::AttachBuffer { window: 1, buffer: 0xABCD, width: 640, height: 480, stride: 656 },
         Request::Commit { window: 1, damage },
         Request::Commit { window: 1, damage: Damage::new() },
+        Request::SetIcon { window: 1, pixels: vec![0xabcd; 1024] },
         Request::SetTitle { window: 1, title: "x".repeat(MAX_TITLE) },
         Request::SetSizeLimits { window: 1, min_width: 1, min_height: 2, max_width: 3, max_height: 4 },
         Request::SetPointerCapture { window: 1, on: true },

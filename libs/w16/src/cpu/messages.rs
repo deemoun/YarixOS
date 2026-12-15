@@ -67,9 +67,24 @@ impl Cpu {
         Some(now.saturating_add(interval - elapsed % interval))
     }
 
+    pub(super) fn notify(&mut self, h: u16, msg: u16, wp: u16, lo: u16) {
+        if h != 0 && self.messages.queue.len() < 256 {
+            self.messages.queue.push_back([h, msg, wp, lo, 0]);
+        }
+    }
     pub(super) fn wave_notify(&mut self, w: u16, msg: u16, p: (u16, u16)) {
         if w != 0 && self.messages.queue.len() < 256 {
             self.messages.queue.push_back([w, msg, 0x7100, p.1, p.0]);
+        }
+    }
+    pub(super) fn mdi_resized(&mut self, id: u16, kind: u16) {
+        let (w, h) = self.child_size(id);
+        self.messages
+            .queue
+            .retain(|m| m[0] != id || !matches!(m[1], 5 | 15));
+        if self.messages.queue.len() <= 254 {
+            self.messages.queue.push_back([id, 5, kind, w, h]);
+            self.paint_child(id);
         }
     }
     pub(super) fn paint_child(&mut self, id: u16) -> bool {
@@ -277,6 +292,9 @@ impl Cpu {
             _ => Err(Error::UnsupportedWindow),
         }
     }
+    fn input_budget(&self) -> usize {
+        self.image.step_budget().max(INPUT_STEPS)
+    }
     pub(super) fn message_call(&mut self, op: Api, host: &mut impl Host) -> Result<u16> {
         use Api::*;
         match op {
@@ -297,7 +315,12 @@ impl Cpu {
                 let id = self.pop()?;
                 if id == 0x300 && self.user.mdi && msg == 0x220 && matches!(op, SendMessage) {
                     let class = self.string((self.read_at(lp, 2)?, self.read_at(lp, 0)?))?;
-                    let title = self.string((self.read_at(lp, 6)?, self.read_at(lp, 4)?))?;
+                    let title_ptr = (self.read_at(lp, 6)?, self.read_at(lp, 4)?);
+                    let title = if title_ptr == (0, 0) {
+                        ""
+                    } else {
+                        self.string(title_ptr)?
+                    };
 
                     let Some((_, proc, _, _)) = self
                         .user
@@ -307,21 +330,66 @@ impl Cpu {
                     else {
                         return Ok(0);
                     };
-                    if self.user.children.len() >= 64 {
+                    if self.user.children.len() >= 256 {
                         return Ok(0);
                     }
+                    let proc = *proc;
                     let (w, height) = self.client_size();
+                    // MDICREATESTRUCT uses little-endian far pointers. CREATESTRUCT
+                    // is pushed in reverse word order and points back to it.
+                    let mut words = [0; 15];
+                    for i in 0..11 {
+                        words[14 - i] = self.read_at(lp, 2 * i)?;
+                    }
+                    let (x, y, cx, cy) =
+                        if words[9] == 0x8000 || words[7] == 0 || words[7] == 0x8000 {
+                            let step = 6 + (self.user.children.len() as u16 % 6) * 18;
+                            (
+                                step,
+                                step,
+                                w.saturating_sub(step + 6),
+                                height.saturating_sub(step + 6),
+                            )
+                        } else {
+                            (words[9], words[8], words[7], words[6])
+                        };
+                    let create = [
+                        words[13],
+                        words[14],
+                        words[11],
+                        words[12],
+                        words[4] | 0x5000,
+                        words[5],
+                        x,
+                        y,
+                        cx,
+                        cy,
+                        id,
+                        0,
+                        words[10],
+                        lp.0,
+                        lp.1,
+                    ];
                     let h = self.add_child(Child::new(
                         title.into(),
-                        *proc,
+                        proc,
                         0,
                         id,
                         class,
-                        (0x1000, 0),
-                        [6, 6, w.saturating_sub(12), height.saturating_sub(12)],
+                        (create[4], create[5]),
+                        [x, y, cx, cy],
                     ))?;
+                    if self.create_callback(h, proc, create, host)? == 0xffff {
+                        self.user.children[(h - 0x400) as usize].destroyed = true;
+                        return Ok(0);
+                    }
+                    self.activate_mdi(h);
+                    self.paint_child(h);
                     self.reg[2] = 0;
                     return Ok(h);
+                }
+                if id == 0x300 && self.user.mdi && matches!(op, SendMessage) {
+                    return self.mdi_message(msg, wp, lp, host);
                 }
                 if matches!(op, PostMessage) {
                     if self.messages.queue.len() >= 256 {
@@ -377,14 +445,20 @@ impl Cpu {
                 });
                 Ok(id)
             }
-            GetMessage | PeekMessage => {
+            GetMessage | PeekMessage | WaitMessage => {
+                let waiting = matches!(op, WaitMessage);
                 let peek = matches!(op, PeekMessage);
-                let remove = !peek || self.pop()? & 1 != 0;
-                let max = self.pop()?;
-                let min = self.pop()?;
-                let hwnd = self.pop()?;
-                let p = self.ptr()?;
-                self.buffer(p, 18)?;
+                let remove = !waiting && (!peek || self.pop()? & 1 != 0);
+                let (min, max, hwnd, p) = if waiting {
+                    (0, 0, 0, (0, 0))
+                } else {
+                    let max = self.pop()?;
+                    let min = self.pop()?;
+                    let hwnd = self.pop()?;
+                    let p = self.ptr()?;
+                    self.buffer(p, 18)?;
+                    (min, max, hwnd, p)
+                };
                 let accepts = |id, msg| {
                     (hwnd == 0 || hwnd == id)
                         && ((min == 0 && max == 0) || (min..=max).contains(&msg))
@@ -444,7 +518,7 @@ impl Cpu {
                             .position(|c| c.id == id)
                             .map_or(0, |index| hwnd + index as u16 + 1);
                         let proc = *proc;
-                        self.remaining = INPUT_STEPS;
+                        self.remaining = self.input_budget();
                         if id == 2 {
                             self.invoke(proc, hwnd, 16, 0, (0, 0), host)?;
                             if self.user.quit.is_none() {
@@ -457,7 +531,7 @@ impl Cpu {
                     }
                     if !self.user.visible
                         || !self.user.frame
-                        || (self.depth != 0 && self.user.capture == 0)
+                        || (self.depth != 0 && self.user.capture == 0 && !waiting)
                     {
                         if peek {
                             return Ok(0);
@@ -506,13 +580,21 @@ impl Cpu {
                     // Some guests split idle layout over several PeekMessage calls.
                     let wait = peek && self.messages.idle_peek >= 8;
                     let blink = now.saturating_add(530);
+                    let attention;
+                    let title = if self.user.flashing {
+                        attention = alloc::format!("• {}", self.user.title);
+                        attention.as_str()
+                    } else {
+                        self.user.title.as_str()
+                    };
                     let input = host.input(
                         Frame {
                             mdi: self.user.mdi,
+                            accepts_drop: self.user.drops && self.user.drop_info.is_none(),
                             local_bitmap: self.user.clip.bitmap != 0,
                             size: self.user.size,
                             wrap: self.user.wrap,
-                            title: &self.user.title,
+                            title,
                             text: self.user.text.as_deref(),
                             selection: self.messages.selection,
                             commands: &self.menu.commands,
@@ -539,7 +621,7 @@ impl Cpu {
                         0
                     };
                     if wait && host.millis() > now {
-                        self.remaining = INPUT_STEPS;
+                        self.remaining = self.input_budget();
                     }
                     if let Some((edited, a, b)) = input.edit {
                         if edited.len() > 32766
@@ -578,25 +660,62 @@ impl Cpu {
                         if matches!(msg, 0x200..=0x205) {
                             self.user.pointer = [lo, hi];
                         }
-                        let event = self.child_event(msg, wp, lo, hi);
+                        let event = if msg == 0x233 {
+                            self.remaining = self.input_budget();
+                            let Some((name, bytes)) = host.take_drop() else {
+                                continue;
+                            };
+                            let Some(handle) = self.stage_drop(&name, bytes) else {
+                                continue;
+                            };
+                            [1, msg, handle, 0, 0]
+                        } else {
+                            self.child_event(msg, wp, lo, hi)
+                        };
+                        if msg == 0x201 && self.user.mdi {
+                            self.activate_mdi(event[0]);
+                        }
                         self.messages.queue.push_back(event);
 
                         // A real input event starts a fresh timeslice even when
                         // delivered through PeekMessage. Empty polls never do.
-                        self.remaining = INPUT_STEPS;
+                        self.remaining = self.input_budget();
                     } else if !peek {
                         if deadline.is_none_or(|end| host.millis() < end) {
                             return Err(Error::UnsupportedWindow);
                         }
-                        self.remaining = INPUT_STEPS;
+                        self.remaining = self.input_budget();
                     }
                 };
+                if waiting {
+                    return Ok(1);
+                }
+                // MSG.pt is in desktop coordinates even when lParam is child-relative.
+                let [x, y] = self.user.pointer;
+                let time = host.millis() as u32;
+                self.user.last_time = time;
+                if remove && matches!(event[1], 0x100 | 0x101 | 0x104 | 0x105) && event[2] < 256 {
+                    let keys = self
+                        .user
+                        .keys
+                        .get_or_insert_with(|| alloc::boxed::Box::new([0; 256]));
+                    for vk in 16..=18 {
+                        keys[vk] = (host.key_state(vk as u16) >> 8) as u8 & 128;
+                    }
+                    let k = &mut keys[event[2] as usize];
+                    if matches!(event[2], 20 | 144 | 145) && event[1] & 1 == 0 && *k & 128 == 0 {
+                        *k ^= 1
+                    }
+                    *k = (*k & 1) | if event[1] & 1 == 0 { 128 } else { 0 };
+                }
                 let out = self.buffer(p, 18)?;
                 out.fill(0);
                 for (pair, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(event) {
                     pair.copy_from_slice(&v.to_le_bytes())
                 }
-                out[10..14].copy_from_slice(&(host.millis() as u32).to_le_bytes());
+                out[10..14].copy_from_slice(&time.to_le_bytes());
+                out[14..16].copy_from_slice(&x.to_le_bytes());
+                out[16..18].copy_from_slice(&y.to_le_bytes());
                 Ok((peek || event[1] != 0x12) as u16)
             }
             _ => Err(Error::UnsupportedWindow),

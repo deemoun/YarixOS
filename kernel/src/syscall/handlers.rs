@@ -185,6 +185,9 @@ fn add(p: &Process, obj: ObjRef, rights: u32) -> SysResult {
 
 fn debug_write(ptr: u64, len: u64) -> SysResult {
     let buf = copy_vec_from_user(usize_arg(ptr), usize_arg(len), limits::DEBUG_WRITE_MAX)?;
+    if proc::current().w16_diagnostics.load(core::sync::atomic::Ordering::Acquire) {
+        crate::bootlog::w16_event(proc::current().pid(), &buf);
+    }
     if proc::current().session_diagnostics.load(core::sync::atomic::Ordering::Acquire) && (buf.starts_with(b"init:") || buf.starts_with(b"compositor:")) {crate::bootlog::append(&buf);}
     Ok(crate::console::write_bytes(&buf) as u64)
 }
@@ -443,6 +446,7 @@ pub(super) fn process_spawn(args_ptr: u64, group: u64, exec: Option<&mut crate::
         p.vm.replace_current(&image.vm);
         p.with_handles(|active| image.with_handles(|fresh| core::mem::swap(active, fresh)));
         p.module_updater.store(false, core::sync::atomic::Ordering::Relaxed);
+        p.w16_diagnostics.store(false, core::sync::atomic::Ordering::Relaxed);
         p.session_diagnostics.store(false, core::sync::atomic::Ordering::Relaxed);
         *tf = crate::arch::TrapFrame::new_user(pc, sp, arg);
         crate::arch::cpu::set_user_tls(0);

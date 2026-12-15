@@ -852,7 +852,7 @@ Keep the offline starting page and linked manuals in `assets/help`. Each install
 
 ## Linux CLI compatibility
 
-Use `w16run [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE` for the experimental NE subset. Keep W16Run in userspace.
+Use `w16run [--install] [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE` for the experimental NE subset. Keep W16Run in userspace. Install bounded INSTALL.INF packages under /data/w16run/apps. Keep envdebug in sync with both compatibility layers. Test local Total Commander 6.58 media with python3 xtask/tests/w16_install.py.
 Run `cargo test -p yarixos-w16` and, after `cargo xtask build`, `python3 xtask/tests/w16_guest.py`.
 
 Use the opt-in guest launcher `linuxrun PATH [ARGS...]` for Linux ELF programs.

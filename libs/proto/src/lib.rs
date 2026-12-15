@@ -828,6 +828,13 @@ pub enum Request {
         /// Damaged rectangles in buffer coordinates.
         damage: Damage,
     },
+    /// 32x32 top-down ARGB1555, transparent pixels have bit 15 clear.
+    SetIcon {
+        /// Window id.
+        window: u32,
+        /// Exactly 1024 packed pixels.
+        pixels: Vec<u16>,
+    },
     /// Changes the title.
     SetTitle {
         /// Window id.
@@ -1470,6 +1477,12 @@ impl Request {
                     w.i32(r.h);
                 }
             }
+            Request::SetIcon { window, pixels } => {
+                if pixels.len() != 1024 { return Err(EncodeError::TooLong); }
+                w.u8(28);
+                w.u32(*window);
+                for &pixel in pixels { w.u16(pixel); }
+            }
             Request::SetTitle { window, title } => {
                 w.u8(6);
                 w.u32(*window);
@@ -1598,6 +1611,12 @@ impl Request {
                 }
                 damage.len = n as u8;
                 Request::Commit { window, damage }
+            }
+            28 => {
+                let window = r.u32()?;
+                let pixels = r.take(2048)?.chunks_exact(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                Request::SetIcon { window, pixels }
             }
             6 => Request::SetTitle { window: r.u32()?, title: r.str(MAX_TITLE)? },
             7 => Request::SetSizeLimits {

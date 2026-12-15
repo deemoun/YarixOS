@@ -21,6 +21,7 @@ fn cpu() -> Cpu {
     let mut reg = [0; 8];
     reg[4] = image.sp;
     Cpu {
+        upper: [0; 8],
         reg,
         image,
         messages: Default::default(),
@@ -36,7 +37,7 @@ fn cpu() -> Cpu {
         depth: 0,
     }
 }
-fn call(c: &mut Cpu, api: Api, words: &[u16], host: &mut Mock) -> u16 {
+fn call(c: &mut Cpu, api: Api, words: &[u16], host: &mut impl Host) -> u16 {
     let sp = c.reg[4];
     for &v in words {
         c.push(v).unwrap()
@@ -133,7 +134,7 @@ fn startup_and_dynamic_export() {
     let off = call(&mut c, Api::GetProcAddress, &[module, 0, 3], &mut h);
     assert_eq!(c.reg[2], GATE);
     c.far(GATE, off, &mut h).unwrap();
-    assert_eq!(c.reg[0], 0xa03);
+    assert_eq!(c.reg[0], 0x0b03);
 }
 
 #[test]
@@ -908,4 +909,196 @@ fn caret_blink_is_overlay_only() {
     call(&mut c, HideCaret, &[1], &mut h);
     assert_eq!(c.caret_overlay(&mut overlay, 1100), None);
     assert_eq!(call(&mut c, DestroyCaret, &[], &mut h), 1);
+}
+
+#[test]
+fn mdi_dispatch_focus_layout_and_close() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    c.user.frame = true;
+    c.user.visible = true;
+    c.user.mdi = true;
+    c.image.segments[0].bytes = vec![0xc7, 6, 120, 0, 42, 0, 0x31, 0xc0, 0xca, 10, 0];
+    c.user.classes.push(("VIEW".into(), (c.image.cs, 0), 0, 0));
+    c.buffer((ds, 160), 10)
+        .unwrap()
+        .copy_from_slice(b"VIEW\0TEST\0");
+    for (i, w) in [160, ds, 165, ds, 0, 0x8000, 0, 0, 0, 0, 0, 0, 0]
+        .iter()
+        .enumerate()
+    {
+        c.buffer((ds, 200 + i as u16 * 2), 2)
+            .unwrap()
+            .copy_from_slice(&w.to_le_bytes());
+    }
+    let mut send = |c: &mut Cpu, m, w, seg, off| {
+        call(c, Api::SendMessage, &[0x300, m, w, seg, off], &mut host)
+    };
+    let a = send(&mut c, 0x220, 0, ds, 200);
+    assert_eq!(c.read_at((ds, 120), 0), Ok(42));
+    let b = send(&mut c, 0x220, 0, ds, 200);
+    assert_ne!(a, b);
+    assert_eq!(send(&mut c, 0x229, 0, 0, 0), b);
+    send(&mut c, 0x224, b, 0, 0);
+    assert_eq!(send(&mut c, 0x229, 0, 0, 0), a);
+    assert_eq!(c.child_event(0x201, 0, 45, 45)[0], a);
+    send(&mut c, 0x226, 0, 0, 0);
+    assert_eq!(c.child_size(a), (320, 480));
+    send(&mut c, 0x225, a, 0, 0);
+    assert_eq!(c.child_size(a), (640, 480));
+    send(&mut c, 0x223, a, 0, 0);
+    assert_eq!(c.child_size(a), (320, 480));
+    send(&mut c, 0x221, a, 0, 0);
+    assert_eq!(send(&mut c, 0x229, 0, 0, 0), b);
+    assert_eq!(call(&mut c, Api::IsWindow, &[a], &mut host), 0);
+    assert_eq!(call(&mut c, Api::GetParent, &[b], &mut host), 0x300);
+    call(&mut c, Api::DefMDIChildProc, &[b, 16, 0, 0, 0], &mut host);
+    assert_eq!(c.user.workspace.active, 0);
+    assert_eq!(c.user.quit, None);
+}
+
+#[test]
+fn drop_handle_lifetime_and_private_search() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    assert!(c.stage_drop("a.txt", vec![]).is_none());
+    call(&mut c, Api::DragAcceptFiles, &[1, 1], &mut host);
+    c.user.pointer = [30, 40];
+    let h = c
+        .stage_drop("/private/path/name.txt", b"abc".to_vec())
+        .unwrap();
+    assert_eq!(
+        call(&mut c, Api::DragQueryFile, &[h, 65535, 0, 0, 0], &mut host),
+        1
+    );
+    assert_eq!(
+        call(&mut c, Api::DragQueryPoint, &[h, ds, 120], &mut host),
+        1
+    );
+    assert_eq!(c.read_at((ds, 120), 2), Ok(40));
+    assert_eq!(
+        call(&mut c, Api::DragQueryFile, &[h, 0, ds, 144, 4], &mut host),
+        3
+    );
+    assert_eq!(c.string((ds, 144)), Ok("C:\\"));
+    call(&mut c, Api::DragQueryFile, &[h, 0, ds, 144, 32], &mut host);
+    assert_eq!(c.string((ds, 144)), Ok(r"C:\DROP0001.TXT"));
+    call(&mut c, Api::DragFinish, &[h], &mut host);
+    assert_eq!(
+        call(&mut c, Api::DragQueryFile, &[h, 65535, 0, 0, 0], &mut host),
+        0
+    );
+    c.reg[0] = 0x1a00;
+    c.reg[2] = 256;
+    c.dos(&mut host).unwrap();
+    c.buffer((ds, 180), 6).unwrap().copy_from_slice(b"*.txt\0");
+    c.reg[0] = 0x4e00;
+    c.reg[2] = 180;
+    c.reg[1] = 0;
+    c.dos(&mut host).unwrap();
+    assert_eq!(c.string((ds, 286)), Ok("DROP0001.TXT"));
+    assert_eq!(c.read_at((ds, 282), 0), Ok(3));
+    c.reg[0] = 0x4f00;
+    c.dos(&mut host).unwrap();
+    assert_eq!(c.flags & 1, 1);
+    c.reg[0] = 0x5900;
+    c.dos(&mut host).unwrap();
+    assert_eq!(c.reg[0], 18);
+}
+
+#[test]
+fn version_calls_return_guest_pointers() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let data = b"\x18\0\x04\0VS_VERSION_INFO\0\xbd\x04\xef\xfe";
+    c.image.strings.push((0x8010, 1, data.to_vec()));
+    c.buffer((ds, 128), 10)
+        .unwrap()
+        .copy_from_slice(b"APP.EXE\0\\\0");
+    let n = call(
+        &mut c,
+        Api::GetFileVersionInfoSize,
+        &[ds, 128, ds, 156],
+        &mut host,
+    );
+    assert_eq!(n, 24);
+    assert_eq!(
+        call(
+            &mut c,
+            Api::GetFileVersionInfo,
+            &[ds, 128, 0, 0, 0, n, ds, 200],
+            &mut host
+        ),
+        1
+    );
+    assert_eq!(
+        call(
+            &mut c,
+            Api::VerQueryValue,
+            &[ds, 200, ds, 136, ds, 250, ds, 254],
+            &mut host
+        ),
+        1
+    );
+    assert_eq!(c.read_at((ds, 250), 0), Ok(220));
+    assert_eq!(c.read_at((ds, 250), 2), Ok(ds));
+    assert_eq!(c.read_at((ds, 254), 0), Ok(4));
+    assert_eq!(
+        call(
+            &mut c,
+            Api::VerLanguageName,
+            &[0x409, ds, 300, 8],
+            &mut host
+        ),
+        7
+    );
+    assert_eq!(c.string((ds, 300)), Ok("English"));
+}
+
+mod phase8;
+mod phase9;
+
+#[test]
+fn installed_package_files_are_private_snapshots() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    c.drive.mount(
+        "DEMO".into(),
+        Default::default(),
+        vec![
+            ("HELP/MANUAL.TXT".into(), b"demo".to_vec()),
+            ("../HOST".into(), vec![1]),
+        ],
+    );
+    assert!(!c.drive.open("HELP/MANUAL.TXT", true, &mut host));
+    assert!(!c.drive.open("../HOST", false, &mut host));
+    assert!(c.drive.open("help/manual.txt", false, &mut host));
+    assert_eq!(c.drive.seek(-2, 2, &mut host), Some(2));
+    assert_eq!(c.drive.read(7, &mut host).unwrap(), b"mo");
+    assert!(c.drive.close(&mut host));
+}
+
+#[test]
+fn subclassed_control_can_query_original_caption() {
+    let mut c = cpu();
+    let mut host = Mock::default();
+    let ds = c.image.ds;
+    let h = c
+        .add_child(Child::new(
+            "Open".into(),
+            (0, 0),
+            7,
+            1,
+            "BUTTON",
+            (0x1000, 0),
+            [0, 0, 60, 20],
+        ))
+        .unwrap();
+    let off = call(&mut c, Api::GetWindowLong, &[h, 0xfffc], &mut host);
+    let proc = (c.reg[2], off);
+    assert_eq!(c.invoke(proc, h, 0xd, 4, (ds, 128), &mut host), Ok(3));
+    assert_eq!(c.string((ds, 128)), Ok("Ope"));
 }

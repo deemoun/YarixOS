@@ -224,6 +224,17 @@ impl<A: App> WindowSession<A> {
         ui.dispatch(&mut app, UEvent::Tick, start_ms);
         Ok(Self { ui, app, looper: l })
     }
+    /// Set a 32x32 application icon from premultiplied ARGB pixels.
+    pub fn set_icon(&mut self, argb: &[u32; 1024]) -> Result<()> {
+        let pixels = argb.iter().map(|&v| {
+            if v >> 24 < 128 { 0 } else {
+                (0x8000 | ((v >> 9) & 0x7c00) | ((v >> 6) & 0x3e0) | ((v >> 3) & 31)) as u16
+            }
+        }).collect();
+        self.looper.conn.send(&yarixos_proto::Request::SetIcon {
+            window: self.looper.win.id(), pixels,
+        })
+    }
     pub fn parts(&mut self) -> (&mut Ui<A::Msg>, &mut A) {
         (&mut self.ui, &mut self.app)
     }

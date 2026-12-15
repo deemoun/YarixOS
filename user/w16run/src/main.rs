@@ -43,6 +43,8 @@ use core::cell::RefCell;
 mod audio;
 mod browser;
 mod group;
+mod info;
+mod install;
 mod transport;
 mod visual;
 use alloc::{collections::VecDeque, vec::Vec};
@@ -50,7 +52,10 @@ use yarixos_app::WindowSession;
 use yarixos_w16::{Draw, Frame, Input};
 #[derive(Clone)]
 enum Action {
-    Listed(Option<Vec<yarixos_rt::fs::DirEntry>>),
+    Dropped(Option<(String, Vec<u8>)>),
+    Listed(u32, Option<Vec<yarixos_rt::fs::DirEntry>>),
+    Opened(u32, bool),
+    Properties(u32, String),
     Resize(yarixos_gfx::Size),
     Menu(usize),
     Mnemonic(char),
@@ -64,6 +69,10 @@ enum Action {
     Hide,
 }
 struct Edit {
+    cx: Context<Action>,
+    accepts_drop: bool,
+    reading_drop: bool,
+    dropped: Option<(String, Vec<u8>)>,
     find: WidgetId,
     bar: WidgetId,
     next: usize,
@@ -92,6 +101,27 @@ struct Edit {
 }
 impl App for Edit {
     type Msg = Action;
+    fn file_dropped(&mut self, _: &mut Ui<Action>, path: String) {
+        if !self.accepts_drop || self.reading_drop || self.dropped.is_some() {
+            return;
+        }
+        self.reading_drop = self
+            .cx
+            .background(
+                move || {
+                    let file = File::open(&path).ok()?;
+                    let meta = file.metadata().ok()?;
+                    if !meta.is_file() || meta.len() > 65535 {
+                        return None;
+                    }
+                    let mut bytes = alloc::vec![0;meta.len() as usize];
+                    file.read_exact(&mut bytes).ok()?;
+                    Some((path.rsplit('/').next()?.into(), bytes))
+                },
+                |r| Action::Dropped(r.ok().flatten()),
+            )
+            .is_ok();
+    }
     fn update(&mut self, ui: &mut Ui<Action>, action: Action) {
         if let Some(b) = &mut self.browser
             && b.handle(ui, self.area, &action)
@@ -114,7 +144,15 @@ impl App for Edit {
         let mut event = match action {
             Action::Resize(_) if !self.editor => return,
             Action::Command(id) if self.blocked.contains(&id) => return,
-            Action::Listed(_) => return,
+            Action::Dropped(data) => {
+                self.reading_drop = false;
+                if self.accepts_drop && data.is_some() && self.pending.len() < 256 {
+                    self.dropped = data;
+                    self.pending.push_back([0x233, 0, 0, 0]);
+                }
+                return;
+            }
+            Action::Listed(..) | Action::Properties(..) | Action::Opened(..) => return,
             Action::Resize(size) => [5, 0, logical(size.w), logical(size.h)],
             Action::Close => [16, 0, 0, 0],
             Action::Shortcut(id, name) => {
@@ -179,7 +217,9 @@ impl App for Edit {
                                 .find(|e| e.0 == *id)
                                 .map_or(0, |e| e.1);
                             // The host shortcut grid has no managed MDI group windows.
-                            let supported = if self.browser.is_some() {
+                            let supported = if label.starts_with("About ") || label == "About..." {
+                                true
+                            } else if self.browser.is_some() {
                                 browser::supported(*id)
                             } else {
                                 !self.launcher
@@ -280,6 +320,7 @@ impl App for Edit {
                         Key::Delete => 46,
                         Key::Escape => 27,
                         Key::Tab => 9,
+                        Key::F(n @ 1..=12) => 0x6f + n as u16,
                         _ => return,
                     };
                     [0x100, vk, 1, 0]
@@ -372,7 +413,35 @@ impl App for Edit {
         }
     }
 }
+// Keep guest names on one line and omit document paths, arguments and memory.
+fn label(value: &str) -> String {
+    value
+        .chars()
+        .take(48)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn event(image: &str, level: &str, details: core::fmt::Arguments<'_>) {
+    let line = alloc::format!("w16run image={}\t{level} {details}\n", label(image));
+    let _ = yarixos_rt::sys::debug_write(line.as_bytes());
+}
+
+fn api_label(module: &[u8], name: &[u8], ordinal: u16) -> String {
+    let module = label(&String::from_utf8_lossy(module));
+    let name = label(&String::from_utf8_lossy(name));
+    if name.is_empty() {
+        alloc::format!("{module} #{ordinal}")
+    } else if ordinal == 0 {
+        alloc::format!("{module}!{name}")
+    } else {
+        alloc::format!("{module}!{name} #{ordinal}")
+    }
+}
+
 struct Desktop<'a> {
+    icon: Option<alloc::boxed::Box<[u32; 1024]>>,
+    warnings_left: u8,
     transport: Option<WindowSession<transport::Transport>>,
     audio: Option<audio::Player>,
     dir: &'a str,
@@ -401,6 +470,63 @@ impl Drop for Desktop<'_> {
     }
 }
 impl Host for Desktop<'_> {
+    fn package_files(&mut self) -> Vec<(String, Vec<u8>)> {
+        install::snapshot(self.dir)
+    }
+    fn settings(&mut self) -> Option<(String, yarixos_w16::package::Settings)> {
+        let folder = install::folder(self.dir)?;
+        let path = alloc::format!("{}/.settings", self.dir);
+        let state = if yarixos_rt::fs::exists(&path) {
+            let Some(state) = install::read(&path, 524288)
+                .and_then(|b| yarixos_w16::package::Settings::decode(&b))
+            else {
+                event(
+                    self.executable,
+                    "Warning",
+                    format_args!("Unreadable settings. Persistence disabled for this launch."),
+                );
+                return None;
+            };
+            state
+        } else {
+            let mut state = yarixos_w16::package::Settings::default();
+            for entry in yarixos_rt::fs::read_dir(self.dir).ok()?.take(256).flatten() {
+                if entry.is_file()
+                    && entry.name.ends_with(".INI")
+                    && yarixos_w16::package::leaf(&entry.name)
+                    && state.ini.len() < 16
+                    && let Some(data) =
+                        install::read(&alloc::format!("{}/{}", self.dir, entry.name), 16384)
+                {
+                    state
+                        .ini
+                        .insert(alloc::format!("{folder}\\{}", entry.name), data);
+                }
+            }
+            state
+        };
+        Some((folder.into(), state))
+    }
+    fn save_settings(&mut self, state: yarixos_w16::package::Settings) {
+        let path = alloc::format!("{}/.settings", self.dir);
+        if !state
+            .encode()
+            .is_some_and(|bytes| yarixos_rt::fs::write_atomic(&path, bytes).is_ok())
+        {
+            event(
+                self.executable,
+                "Warning",
+                format_args!("Could not save W16Run settings"),
+            );
+        }
+    }
+
+    fn image_name(&self) -> &str {
+        self.executable
+    }
+    fn take_drop(&mut self) -> Option<(String, Vec<u8>)> {
+        self.window.as_mut()?.parts().1.dropped.take()
+    }
     fn audio_available(&self) -> bool {
         yarixos_rt::sys::audio_volume().is_ok()
     }
@@ -418,7 +544,74 @@ impl Host for Desktop<'_> {
         }
     }
 
+    fn lookup_miss(
+        &mut self,
+        (cs, ip): (u16, u16),
+        module: &[u8],
+        handle: u16,
+        symbol: Option<&[u8]>,
+        ordinal: u16,
+    ) {
+        if self.warnings_left == 0 {
+            return;
+        }
+        self.warnings_left -= 1;
+        let pen = handle == 0
+            && symbol.is_some_and(|s| {
+                s.eq_ignore_ascii_case(b"RegisterPenApp")
+                    || s.eq_ignore_ascii_case(b"ProcessWriting")
+            });
+        let target = if pen {
+            String::from("PENWIN")
+        } else if module.is_empty() {
+            alloc::format!("handle 0x{handle:04x}")
+        } else {
+            label(&String::from_utf8_lossy(module))
+        };
+        let missing_module = handle == 0 && symbol.is_none() && ordinal == 0;
+        let item = if missing_module {
+            target
+        } else {
+            api_label(target.as_bytes(), symbol.unwrap_or_default(), ordinal)
+        };
+        let (level, reason) = if pen {
+            ("Info", "optional pen input unavailable")
+        } else if module.is_empty() || missing_module {
+            ("Warning", "module not loaded")
+        } else {
+            ("Warning", "export not found")
+        };
+        event(
+            self.executable,
+            level,
+            format_args!("{cs:04x}:{ip:04x} {item} ({reason})"),
+        );
+        if self.trace_left > 0 {
+            self.trace_left -= 1;
+            let _ = writeln!(self.io.err(), "{cs:04x}:{ip:04x} {item} ({reason})");
+        }
+    }
     fn trace(&mut self, (cs, ip): (u16, u16), module: &[u8], name: &[u8], ordinal: u16) {
+        if self.warnings_left > 0
+            && matches!(
+                name,
+                b"MISSING_PROC" | b"MISSING_EXPORT" | b"MISSING_MODULE" | b"UNAVAILABLE"
+            )
+        {
+            self.warnings_left -= 1;
+            event(
+                self.executable,
+                "Warning",
+                format_args!("{cs:04x}:{ip:04x} {}", api_label(module, name, ordinal)),
+            );
+            if self.warnings_left == 0 {
+                event(
+                    self.executable,
+                    "Info",
+                    format_args!("Further lookup warnings suppressed"),
+                );
+            }
+        }
         if self.trace_left == 0 {
             return;
         }
@@ -521,7 +714,21 @@ impl Host for Desktop<'_> {
         f.read_exact(&mut bytes).ok()?;
         Some(bytes)
     }
+    fn help(&mut self, file: &str) -> bool {
+        if info::help(self.dir, file, self.executable) {
+            return true;
+        }
+        let _ = notice(
+            self.classic,
+            "Help",
+            "No readable Help file was found next to the application.",
+        );
+        false
+    }
     fn launch(&mut self, file: &str, args: &str) -> u16 {
+        if file.to_ascii_uppercase().ends_with(".HLP") {
+            return if self.help(file) { 33 } else { 2 };
+        }
         // Only a user-confirmed sibling executable may be opened. No native
         // command strings, inherited document grant or guest-supplied paths.
         let Some(approved) = self.approved.take() else {
@@ -789,6 +996,11 @@ impl Host for Desktop<'_> {
             } else {
                 (640, 480)
             };
+            let h = if self.executable.eq_ignore_ascii_case("CARDFILE.EXE") {
+                h + 22
+            } else {
+                h
+            };
             self.window = Some(
                 WindowSession::open(&WindowOptions::new(&title, w, h), |ui, cx| {
                     style(ui, classic, run.is_none());
@@ -830,10 +1042,12 @@ impl Host for Desktop<'_> {
                                     .fill()
                                     .bind(&mut area);
                             } else {
-                                b.canvas(yarixos_gfx::Color::hex(0xffffff))
+                                let canvas = b
+                                    .canvas(yarixos_gfx::Color::hex(0xffffff))
                                     .fill()
-                                    .on_event(Action::Canvas)
-                                    .bind(&mut area);
+                                    .focusable();
+                                let canvas = canvas.capture_tab();
+                                canvas.on_event(Action::Canvas).bind(&mut area);
                             }
                         });
                     });
@@ -855,7 +1069,20 @@ impl Host for Desktop<'_> {
                         {
                             return Some(Action::Command(id));
                         }
-                        if files && !m.alt && browser::navigation(key) {
+                        if !editor && !files && !m.alt && !m.ctrl && matches!(key, Key::Tab) {
+                            return Some(Action::Canvas(CanvasEvent::KeyDown { key, mods: m }));
+                        }
+                        if files && m.alt && key == Key::Enter {
+                            return Some(Action::Command(110));
+                        }
+                        if files && m.ctrl && key == Key::Char('n') {
+                            return Some(Action::Command(1106));
+                        }
+                        if files
+                            && !m.alt
+                            && (browser::navigation(key)
+                                || (m.ctrl && matches!(key, Key::F(4 | 6) | Key::Tab)))
+                        {
                             return Some(Action::Canvas(CanvasEvent::KeyDown { key, mods: m }));
                         }
                         if classic && editor && matches!(key, Key::Left | Key::Right) {
@@ -914,6 +1141,10 @@ impl Host for Desktop<'_> {
                     ui.on_resize(Action::Resize);
                     ui.on_close_requested(Action::Close);
                     Edit {
+                        cx: cx.clone(),
+                        accepts_drop: false,
+                        reading_drop: false,
+                        dropped: None,
                         find,
                         bar,
                         next: 0,
@@ -943,6 +1174,9 @@ impl Host for Desktop<'_> {
                 })
                 .map_err(|_| Error::UnsupportedWindow)?,
             );
+            if let (Some(window), Some(icon)) = (self.window.as_mut(), self.icon.as_deref()) {
+                let _ = window.set_icon(icon);
+            }
         }
         let window = self.window.as_mut().ok_or(Error::UnsupportedWindow)?;
         let (ui, app) = window.parts();
@@ -971,6 +1205,7 @@ impl Host for Desktop<'_> {
                 items.extend_from_slice(commands);
             }
         }
+        app.accepts_drop = frame.accepts_drop;
         app.local_bitmap = frame.local_bitmap;
         if app.menu_flags != frame.menu_flags {
             app.menu_flags = frame.menu_flags.to_vec();
@@ -1026,49 +1261,37 @@ impl Host for Desktop<'_> {
         } else {
             None
         };
-        Ok(Input {
-            event: app.pending.pop_front(),
-            edit,
-        })
+        let mut event = app.pending.pop_front();
+        if let Some([0x111, id, 0, 0]) = event
+            && let Some((_, name)) = app
+                .menus
+                .iter()
+                .flat_map(|(_, m)| m)
+                .find(|(cmd, _)| *cmd == id)
+        {
+            let label = name.split('\t').next().unwrap_or("").trim_end_matches('.');
+            if label == "About" || label.starts_with("About ") {
+                let title = label.strip_prefix("About ").unwrap_or(self.executable);
+                info::about(title, self.executable, self.icon.as_deref());
+                // A completed shell dialog wakes GetMessage with WM_NULL.
+                event = Some([0, 0, 0, 0]);
+            }
+        }
+        Ok(Input { event, edit })
     }
     fn question(&mut self, title: &str, text: &str) -> Result<u16, Error> {
-        let result = Rc::new(RefCell::new(2));
-        let status = yarixos_app::run(WindowOptions::new("W16Run", 480, 200), |ui, cx| {
-            style(ui, self.classic, false);
-            ui.build(|b| {
-                b.column().fill().padding(18).spacing(12).children(|b| {
-                    b.title(title);
-                    b.label(text).wrap();
-                    b.spacer();
-                    b.row().spacing(8).children(|b| {
-                        b.spacer();
-                        b.button("Cancel").on_click(2);
-                        b.button("No").on_click(7);
-                        b.button("Yes").primary().default_button().on_click(6);
-                    });
-                });
-            });
-            ui.on_close_requested(2);
-            ui.on_key(|k, _, _| match k {
-                Key::Escape => Some(2),
-                Key::Char('n') => Some(7),
-                Key::Enter | Key::Char('y') => Some(6),
-                _ => None,
-            });
-            Question(cx.clone(), result.clone())
-        });
-        if status == 0 {
-            Ok(result.take())
-        } else {
-            Err(Error::UnsupportedDialog)
-        }
+        ask(self.classic, title, text)
     }
     fn message(&mut self, title: &str, text: &str) -> Result<u16, Error> {
+        if let Some(name) = title.strip_prefix("About ") {
+            info::about(name, text, self.icon.as_deref());
+            return Ok(1);
+        }
         notice(self.classic, title, text)
     }
 }
 fn notice(classic: bool, title: &str, text: &str) -> Result<u16, Error> {
-    let status = yarixos_app::run(WindowOptions::new("W16Run", 500, 240), |ui, cx| {
+    let status = yarixos_app::run(WindowOptions::new("W16Run", 440, 240), |ui, cx| {
         style(ui, classic, false);
         ui.build(|b| {
             b.column().fill().padding(18).spacing(12).children(|b| {
@@ -1098,16 +1321,50 @@ fn sibling<'a>(names: &'a [String], requested: &str) -> Option<&'a str> {
                 .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
     })
 }
+fn ask(classic: bool, title: &str, text: &str) -> Result<u16, Error> {
+    let result = Rc::new(RefCell::new(2));
+    let status = yarixos_app::run(WindowOptions::new("W16Run", 480, 200), |ui, cx| {
+        style(ui, classic, false);
+        ui.build(|b| {
+            b.column().fill().padding(18).spacing(12).children(|b| {
+                b.title(title);
+                b.label(text).wrap();
+                b.spacer();
+                b.row().spacing(8).children(|b| {
+                    b.spacer();
+                    b.button("Cancel").on_click(2);
+                    b.button("No").on_click(7);
+                    b.button("Yes").primary().default_button().on_click(6);
+                });
+            });
+        });
+        ui.on_close_requested(2);
+        ui.on_key(|k, _, _| match k {
+            Key::Escape => Some(2),
+            Key::Char('n') => Some(7),
+            Key::Enter | Key::Char('y') => Some(6),
+            _ => None,
+        });
+        Question(cx.clone(), result.clone())
+    });
+    if status == 0 {
+        Ok(result.take())
+    } else {
+        Err(Error::UnsupportedDialog)
+    }
+}
 fn main() -> i32 {
     let mut io = Io::take();
     let mut args = process::args().skip(1).peekable();
     let (mut trace, mut probe, mut inspect, mut imports, mut replace) =
         (false, false, false, false, false);
+    let mut install_only = false;
     let mut child = false;
     let mut classic = true;
     let mut document = None;
     while let Some(&opt) = args.peek() {
         match opt {
+            "--install" => install_only = true,
             "--from-group" => child = true,
             "--classic" => classic = true,
             "--native" => classic = false,
@@ -1128,10 +1385,102 @@ fn main() -> i32 {
     let Some(path) = args.next().filter(|_| args.next().is_none()) else {
         let _ = writeln!(
             io.err(),
-            "usage: w16run [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE"
+            "usage: w16run [--install] [--classic|--native] [--inspect|--imports|--probe] [--trace] [--document PATH|--replace PATH] FILE"
         );
         return 2;
     };
+    let absolute = env::absolute(path);
+    let (dir, base) = absolute.rsplit_once('/').unwrap_or(("", path));
+    if install_only
+        && (imports
+            || inspect
+            || !base.eq_ignore_ascii_case("INSTALL.EXE")
+                && !base.eq_ignore_ascii_case("INSTALL.INF")
+            || !yarixos_rt::fs::exists(&absolute))
+    {
+        let _ = writeln!(
+            io.err(),
+            "Expected --install with an existing INSTALL.EXE or INSTALL.INF"
+        );
+        return 2;
+    }
+    let mut installed = None;
+    if !imports
+        && !inspect
+        && yarixos_rt::fs::exists(&absolute)
+        && (install_only || base.eq_ignore_ascii_case("INSTALL.EXE"))
+    {
+        let plan = install::read(&alloc::format!("{dir}/INSTALL.INF"), 65536)
+            .and_then(|b| yarixos_w16::package::Plan::parse(&b));
+        if let Some(plan) = plan {
+            let dest = install::destination(&plan);
+            let exists = yarixos_rt::fs::exists(&dest);
+            if !install_only {
+                let verb = if exists {
+                    "Run existing installation"
+                } else {
+                    "Install and run"
+                };
+                if ask(
+                    classic,
+                    "W16Run Setup",
+                    &alloc::format!(
+                        "{verb} {}?\nC:\\{} maps to /data/w16run/apps/{}\nOnly continue if you trust this software.",
+                        plan.program,
+                        plan.folder,
+                        plan.folder
+                    ),
+                ) != Ok(6)
+                {
+                    return 0;
+                }
+            }
+            if !exists {
+                match install::install(dir, &plan) {
+                    Ok(n) => {
+                        event(base, "Info", format_args!("installed {n} files at {dest}"));
+                    }
+                    Err(e) => {
+                        event(base, "Error", format_args!("install failed: {e}"));
+                        let _ = writeln!(io.err(), "W16Run: {e}");
+                        if !install_only {
+                            let _ = notice(classic, "Installation failed", e);
+                        }
+                        return 1;
+                    }
+                }
+            }
+            let _ = writeln!(io.out, "Installed at {dest}\nRun with w16run {dest}");
+            if install_only {
+                return 0;
+            }
+            installed = Some(dest);
+        } else if install_only {
+            let _ = writeln!(
+                io.err(),
+                "Expected an INSTALL.INF package with ZIP payloads"
+            );
+            return 1;
+        }
+    }
+    let path = installed.as_deref().unwrap_or(path);
+    let absolute = env::absolute(path);
+    let dir = absolute.rsplit_once('/').map_or("", |v| v.0);
+    let folder = install::folder(dir);
+    if folder.is_some() && !inspect && !imports {
+        probe = true;
+    }
+    let image = path.rsplit('/').next().unwrap_or(path);
+    let mode = if imports {
+        "imports"
+    } else if inspect {
+        "inspect"
+    } else if probe {
+        "probe"
+    } else {
+        "run"
+    };
+    event(image, "Info", format_args!("start {mode}"));
     let result = (|| {
         let file = File::open(&env::absolute(path)).map_err(|_| "cannot open file")?;
         let n = file.metadata().map_err(|_| "cannot stat file")?.len();
@@ -1146,6 +1495,7 @@ fn main() -> i32 {
     let bytes = match result {
         Ok(b) => b,
         Err(e) => {
+            event(image, "Error", format_args!("open: {e}"));
             let _ = writeln!(io.err(), "W16Run: {e}");
             return 1;
         }
@@ -1169,9 +1519,15 @@ fn main() -> i32 {
             }
         });
         if let Err(e) = report {
+            event(image, "Error", format_args!("imports: {e:?}"));
             let _ = writeln!(io.err(), "W16Run: {e:?}");
             return 1;
         }
+        event(
+            image,
+            if missing > 0 { "Warning" } else { "Info" },
+            format_args!("{missing} of {total} imports outside built-in table"),
+        );
         let _ = writeln!(io.out, "{total} import records, {missing} missing");
         if total > 0 {
             let _ = writeln!(
@@ -1196,12 +1552,14 @@ fn main() -> i32 {
         f.read_exact(&mut buf).ok()?;
         Some(buf)
     };
+    let mut stopped = None;
     let result = if probe {
         Image::probe_with(&bytes, sibling_dll)
     } else {
         Image::load_with(&bytes, sibling_dll)
     }
     .and_then(|img| {
+        let icon = yarixos_w16::icon::application_icon(&bytes);
         drop(bytes);
         if inspect {
             let (cs, ip) = img.entry();
@@ -1217,6 +1575,7 @@ fn main() -> i32 {
             Ok(0)
         } else {
             let mut desktop = Desktop {
+                icon,
                 transport: None,
                 audio: None,
                 from_group: child,
@@ -1228,6 +1587,7 @@ fn main() -> i32 {
                 siblings: Vec::new(),
                 approved: None,
                 io: &mut io,
+                warnings_left: 32,
                 trace_left: if trace { 1024 } else { 0 },
                 replace,
                 window: None,
@@ -1239,11 +1599,34 @@ fn main() -> i32 {
             let run = img.run_diagnostic(&mut desktop);
             drop(desktop);
             run.map_err(|(cs, ip, e)| {
+                stopped = Some((cs, ip));
                 let _ = writeln!(io.err(), "W16Run stopped at {cs:04x}:{ip:04x}");
                 e
             })
         }
     });
+    match &result {
+        Ok(code) => event(
+            image,
+            if *code == 0 { "Info" } else { "Warning" },
+            format_args!("{mode} finished, code {code}"),
+        ),
+        Err(e) => {
+            let at = stopped.map_or_else(
+                || String::from("load"),
+                |(cs, ip)| alloc::format!("{cs:04x}:{ip:04x}"),
+            );
+            let cause = match e {
+                Error::MissingCall {
+                    module,
+                    name,
+                    ordinal,
+                } => alloc::format!("missing {}", api_label(module, name, *ordinal)),
+                _ => alloc::format!("{e:?}"),
+            };
+            event(image, "Error", format_args!("{at}: {cause}"));
+        }
+    }
     if child && let Err(e) = &result {
         let detail = match e {
             Error::MissingCall {

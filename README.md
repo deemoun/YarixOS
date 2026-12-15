@@ -537,6 +537,30 @@ The first command loads and links the file without executing it. The second
 calls USER.MessageBox and waits for OK. The chain.exe sample calls
 KERNEL.lstrlen twice through chained relocations and returns 46.
 
+Open **tc16v658/INSTALL.EXE** in W16Run File Manager and confirm
+installation. The adapter reads the companion INSTALL.INF and numbered
+ZIP payloads, validates the NE entry point, then publishes a fresh directory.
+It skips setup code and optional language packs. Existing installations
+are reused. Only use trusted packages. This format covers a subset of installers.
+
+    w16run --install /shared/tc16v658/INSTALL.EXE
+    w16run /data/w16run/apps/TOTALCMD/TCMD16.EXE
+
+Open **Environment Debug** (envdebug) for installed launchers, guest path
+lookup and W16Run and LinuxRun environment defaults. Try %TEMP% or $HOME.
+The installed program receives a read-only snapshot of package files and
+private DOS storage. On clean exit, INI files and string registry values
+are saved in the package's .settings file. Other DOS writes are transient.
+The original Total Commander 6.58 executable supplies its own controls.
+Owner-drawn lists may remain blank. The old synthetic file panes are
+removed and existing .workspace archives are left untouched.
+W16Run displays NE icons, provides a 3.11 compatibility About dialog and
+opens supported sibling HLP manuals as searchable text. Help macros,
+hyperlinks and phrase compression are unsupported.
+The last session to save wins. Run
+**python3 xtask/tests/w16_install.py** with local 6.58 media after an ARM
+debug build to test installation and offline relaunch.
+
 Launch **osFree Notepad** from the desktop menu or run
 `w16run /examples/w16/notepad.exe`. This [reduced source port](ports/osfree-notepad/README.md)
 runs as a 16-bit NE executable. Use Ctrl+N, Ctrl+O, Ctrl+S and Alt+F4.
@@ -614,7 +638,7 @@ Object Packager. Append `--arch x86_64` for native PC media.
 | SOL, MSHEARTS | Initial deal using local card resources. Enter a player name in Hearts. Network play is unavailable. |
 | CHARMAP | Character grid and selection dialog. Font selection is limited. |
 | TERMINAL | Escape dismisses the default port dialog and opens the main window. No serial device is connected. |
-| WINFILE | Read-only host pane maps C: to the executable directory. Double-click folders or press Enter, Backspace goes up, F5 refreshes. Lists up to 2048 entries. |
+| WINFILE | Up to four read-only host panes map C: to the executable directory. Double-click folders or press Enter, Backspace goes up, F5 refreshes. Lists up to 2048 entries. |
 | WINHELP | Frame and menus open. Help content remains unavailable. |
 | CARDFILE, PACKAGER | Cardfile draws its status text. Packager draws the appearance and contents panes. Editing and embedding remain unverified. |
 | SOUNDREC | Opens the control dialog with audio enabled. Without a device it first warns about missing drivers. Closing returns guest exit code 1. Recording is unavailable and playback from this dialog is unverified. |
@@ -634,6 +658,32 @@ WRITE supports basic editing in an untitled document. Native WRI file persistenc
 Fixed-layout applications use a centered, proportional viewport with matching pointer coordinates.
 Terminal dial and hangup and Packager command-line and object actions are disabled.
 Run `cargo test -p yarixos-w16 --test menus -- --ignored` with local English 3.11 binaries to exercise menu dispatch with canceled dialogs.
+
+### W16Run Phase 9
+
+The [import inventory](docs/w16-imports.md) lists all 83 additional exports,
+their callers and the remaining service limits. All static system imports in
+the 23 local sample binaries now resolve. Network shares, microphone capture
+and external OLE servers remain unavailable. System Log identifies optional
+pen-input probes from Solitaire, Write and Program Manager by function name.
+
+### W16Run Phase 8
+
+The local 3.11 sample scan resolves all referenced USER, GDI and KERNEL
+imports. Of 163 previously unresolved system imports, 83 remained at the end of Phase 8 across other
+modules. Some handlers support only a subset of the original behavior.
+See [Phase 8 features and limits](docs/w16-phase-8.md) and the
+[per-application inventory](docs/w16-imports.md).
+
+### W16Run Phase 7
+
+Run `w16run --probe /shared/WINFILE.EXE`. Use Ctrl+N to open another pane,
+Shift+F4 to tile vertically, Ctrl+F6 to switch, and Ctrl+F4 to close a pane.
+Use Alt+Enter on an NE executable to see its file version.
+
+Drag a small text file from Files to the original Notepad. The guest edits a
+**temporary copy**. Use Save As to keep changes outside the session.
+See the [Phase 7 scope and checks](docs/w16-phase-7.md).
 
 ### W16Run Phase 6
 
@@ -738,10 +788,10 @@ in the multiline editor. Execution errors include the guest CS:IP.
 
 | Area | Current scope |
 | --- | --- |
-| CPU | 16-bit ModR/M, segment overrides, arithmetic flags, conditional jumps, repeated string operations, indirect calls and near/far returns. Includes ENTER, shifts, rotates, signed and unsigned multiply/divide, near Jcc, SETcc and byte extension. Startup allows 300,000 steps. Input events and timer delivery renew a 1,000,000-step budget. A subset of x87 uses binary64 precision. General 386 support and native execution are unavailable. |
+| CPU | 16-bit ModR/M, segment overrides, arithmetic flags, conditional jumps, repeated string operations, indirect calls and near/far returns. Includes ENTER, shifts, rotates, signed and unsigned multiply/divide, near Jcc, SETcc and byte extension. Small programs start with 300,000 steps and receive 1,000,000 per input event. Large segmented programs can use up to 60 million steps per slice. A subset of x87 uses binary64 precision. General 386 support and native execution are unavailable. |
 | Memory | NE-declared local arena, up to 64 global segments of 64 KiB, lock counts and stable handles. No compaction or huge allocations. |
 | Modules | Built-ins and linked sibling MODULE.DLL files support names and ordinals. Multi-segment libraries support relocations, data, dependency initialization and local heaps. Up to 16 sibling DLLs, 512 KiB per file. LoadLibrary looks up built-ins and already linked modules. The import report checks built-ins only. |
-| Messages | One persistent frame with an EDIT child or canvas and up to 64 child slots. Child surfaces retain guest drawing, clip to ancestors and route primary clicks. Standard controls and MDI support are partial. Synchronous calls, bounded queue, filtered peeks, resize, paint invalidation and frame timers with optional guest callbacks. Canvas input covers characters and primary button events. |
+| Messages | One persistent frame with an EDIT child or canvas and up to 256 child slots. Child surfaces retain guest drawing, clip to ancestors and route primary clicks. Standard controls and MDI support are partial. Synchronous calls, bounded queue, filtered peeks, resize, paint invalidation and frame timers with optional guest callbacks. Canvas input covers characters and primary button events. |
 | UI | Numeric strings, popup menus and accelerators. Nested commands are flattened within each menu. One numeric modal dialog with labels, edits, checkboxes, radio buttons and push buttons positioned in approximate dialog units. Limited modeless dialog support, including a Character Map grid. Native editing includes selection, undo, clipboard and search. |
 | Drawing | Shared graphics state with separate child drawing lists, solid pens/brushes, rectangles, lines, text with approximate metrics and bottom-up 1/4/8-bit indexed and 24-bit RGB DIB scans, plus limited memory DC bitmap copies. Presentation happens when the guest waits for input. |
 | Audio | One PCM output via the desktop mixer. waveOut accepts 8/16-bit mono or stereo at 4–48 kHz. sndPlaySound reads memory or session files. Buffers are limited to 64 KiB. Window callbacks return buffers after copying. Position tracks submitted samples, not device time. |

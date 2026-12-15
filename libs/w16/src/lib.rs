@@ -4,8 +4,12 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 mod cpu;
 mod dll;
+pub mod help;
 pub mod icon;
+pub mod mdi;
+pub mod package;
 pub mod presentation;
+pub mod version;
 pub use cpu::{Control, ControlKind, Draw, Frame, Host, Input, Template};
 
 type Result<T> = core::result::Result<T, Error>;
@@ -68,6 +72,169 @@ const GATE: u16 = 0xfff7;
 // See ../MULLION-LICENSE. Offsets are local dispatch IDs, never host pointers.
 #[derive(Clone, Copy)]
 enum Api {
+    OleDelete,
+    OleSaveToStream,
+    OleLoadFromStream,
+    OleClone,
+    OleCopyToClipboard,
+    OleQueryType,
+    OleSetHostNames,
+    OleQueryBounds,
+    OleDraw,
+    OleQueryOpen,
+    OleActivate,
+    OleUpdate,
+    OleSetLinkUpdateOptions,
+    OleClose,
+    OleSetData,
+    OleObjectConvert,
+    OleQueryReleaseStatus,
+    OleQueryReleaseError,
+    OleQueryReleaseMethod,
+    OleCreateFromFile,
+    OleCreateLinkFromFile,
+    OleRelease,
+    OleReconnect,
+    OleCreate,
+    OleRename,
+    OleSetTargetDevice,
+    OleEnumFormats,
+    OleQuerySize,
+    WaveInClose,
+    WaveInPrepareHeader,
+    WaveInUnprepareHeader,
+    WaveInAddBuffer,
+    WaveInStart,
+    WaveInReset,
+    WaveInGetPosition,
+    MmioOpen,
+    MmioClose,
+    MmioRead,
+    MmioWrite,
+    MmioGetInfo,
+    MmioDescend,
+    MmioAscend,
+    MmioCreateChunk,
+    RegCloseKey,
+    ExtractIcon,
+    ExtractAssociatedIcon,
+    RegCreateKey,
+    RegDeleteKey,
+    FindExecutable,
+    FindEnvironmentString,
+    InternalExtractIcon,
+    DdeConnect,
+    DdeDisconnect,
+    DdeClientTransaction,
+    DdeCreateDataHandle,
+    DdeGetData,
+    DdeQueryConvInfo,
+    DdeSetUserHandle,
+    DdeAccessData,
+    DdeUnaccessData,
+    DdeFreeDataHandle,
+    DdeKeepStringHandle,
+    NddeShareAdd,
+    NddeShareDel,
+    NddeShareGetInfo,
+    NddeShareSetInfo,
+    NddeIsValidShareName,
+    NddeIsValidPassword,
+    NddeIsValidTopic,
+    NddeGetWindow,
+    NddeIsSharingAllowed,
+    OpenSound,
+    CloseSound,
+    SetVoiceNote,
+    SetVoiceAccent,
+    StartSound,
+    StopSound,
+    MenuHelp,
+    CreateMappedBitmap,
+    NotifyRegister,
+    NotifyUnregister,
+    GetKeyNameText,
+    ChooseColor,
+    GetScrollRange,
+    GrayString,
+    DlgDirList,
+    FlashWindow,
+    DlgDirSelect,
+    InvalidateRgn,
+    GetMenuString,
+    TabbedTextOut,
+    OpenComm,
+    SetCommState,
+    GetCommState,
+    GetCommError,
+    WriteComm,
+    CloseComm,
+    FlushComm,
+    GetKeyboardState,
+    SetKeyboardState,
+    GetDlgCtrlID,
+    DragObject,
+    WindowFromPoint,
+    GetMessageTime,
+    CallMsgFilter,
+    GetClipboardFormatName,
+    SetClipboardViewer,
+    ChangeClipboardChain,
+    CreateMenu,
+    HiliteMenuItem,
+    ReadComm,
+    SetCommEventMask,
+    SetCommBreak,
+    ClearCommBreak,
+    EscapeCommFunction,
+    DialogBoxIndirect,
+    CreateDialogIndirect,
+    GetNextDlgTabItem,
+    ScrollWindowEx,
+    CopyIcon,
+    GetInternalIconHeader,
+    TrackPopupMenu,
+    LoadIconHandler,
+    DumpIcon,
+    CalcChildScroll,
+    WNetErrorText,
+    WNetBrowseDialog,
+    WNetAddConnection,
+    WNetCancelConnection,
+    WNetRestoreConnection,
+    WNetConnectDialog,
+    WNetDisconnectDialog,
+    WNetConnectionDialog,
+    WNetPropertyDialog,
+    WNetGetDirectoryType,
+    WNetDirectoryNotify,
+    WNetGetPropertyText,
+    Escape,
+    RectVisible,
+    PlayMetaFile,
+    CombineRgn,
+    CreateBitmapIndirect,
+    LineDDA,
+    SetMetaFileBits,
+    CreatePolygonRgn,
+    DeleteMetaFile,
+    CopyMetaFile,
+    EnumMetaFile,
+    PlayMetaFileRecord,
+    GetCharABCWidths,
+    GetTextAlign,
+    GetInstanceData,
+    WinExec,
+    LocalHandle,
+    Throw,
+    SetSwapAreaSize,
+    LocalShrink,
+    DirectResAlloc,
+    AllocSelector,
+    FreeSelector,
+    LongPtrAdd,
+    GlobalDOSAlloc,
+    GlobalDOSFree,
     GetBrushOrg,
 
     GetBitmapDimension,
@@ -539,6 +706,14 @@ enum Api {
     AnsiNext,
     AnsiPrev,
 
+    DefMDIChildProc,
+    DragQueryFile,
+    DragFinish,
+    DragQueryPoint,
+    GetFileVersionInfoSize,
+    GetFileVersionInfo,
+    VerLanguageName,
+    VerQueryValue,
     DragAcceptFiles,
 
     LocalReAlloc,
@@ -671,9 +846,127 @@ enum Api {
     GetMessage,
     TranslateMessage,
     DispatchMessage,
+    InterruptRegister,
+    InterruptUnregister,
+    Yield,
+    AllocCSToDSAlias,
+    Hmemcpy,
+    GetExePtr,
+    GetWindowTask,
+    GetFreeSystemResources,
+    GetCursor,
+    IsBadWritePtr,
+    AnsiToOemBuff,
+    OemToAnsiBuff,
+    PrestoChangoSelector,
+    GlobalEntryHandle,
+    ModuleFindHandle,
+    _Hread,
+    _Hwrite,
+    RemoveProp,
+    GetProp,
+    SetProp,
+    ShowOwnedPopups,
+    LockWindowUpdate,
+    GetDCEx,
+    AnsiLowerBuff,
+    MoveToEx,
+    GetCurrentPositionEx,
+    GetTextExtentPoint,
+    GetViewportOrgEx,
+    SetViewportExtEx,
+    SetViewportOrgEx,
+    SetWindowExtEx,
+    CreateBrushIndirect,
+    CreatePenIndirect,
+    GetTabbedTextExtent,
+    CreateIcon,
+    DestroyCursor,
+    UnhookWindowsHookEx,
+    GetDosEnvironment,
+    WaitMessage,
     UpdateWindow,
 }
 const API: &[(&[u8], u16, &[u8], Api)] = &[
+    (
+        b"TOOLHELP",
+        75,
+        b"INTERRUPTREGISTER",
+        Api::InterruptRegister,
+    ),
+    (
+        b"TOOLHELP",
+        76,
+        b"INTERRUPTUNREGISTER",
+        Api::InterruptUnregister,
+    ),
+    (b"KERNEL", 29, b"YIELD", Api::Yield),
+    (b"KERNEL", 170, b"ALLOCCSTODSALIAS", Api::AllocCSToDSAlias),
+    (b"KERNEL", 348, b"HMEMCPY", Api::Hmemcpy),
+    (b"KERNEL", 133, b"GETEXEPTR", Api::GetExePtr),
+    (b"USER", 224, b"GETWINDOWTASK", Api::GetWindowTask),
+    (
+        b"USER",
+        284,
+        b"GETFREESYSTEMRESOURCES",
+        Api::GetFreeSystemResources,
+    ),
+    (b"USER", 247, b"GETCURSOR", Api::GetCursor),
+    (b"KERNEL", 335, b"ISBADWRITEPTR", Api::IsBadWritePtr),
+    (b"KEYBOARD", 134, b"ANSITOOEMBUFF", Api::AnsiToOemBuff),
+    (b"KEYBOARD", 135, b"OEMTOANSIBUFF", Api::OemToAnsiBuff),
+    (
+        b"KERNEL",
+        177,
+        b"PRESTOCHANGOSELECTOR",
+        Api::PrestoChangoSelector,
+    ),
+    (
+        b"TOOLHELP",
+        54,
+        b"GLOBALENTRYHANDLE",
+        Api::GlobalEntryHandle,
+    ),
+    (b"TOOLHELP", 62, b"MODULEFINDHANDLE", Api::ModuleFindHandle),
+    (b"KERNEL", 349, b"_HREAD", Api::_Hread),
+    (b"KERNEL", 350, b"_HWRITE", Api::_Hwrite),
+    (b"USER", 24, b"REMOVEPROP", Api::RemoveProp),
+    (b"USER", 25, b"GETPROP", Api::GetProp),
+    (b"USER", 26, b"SETPROP", Api::SetProp),
+    (b"USER", 265, b"SHOWOWNEDPOPUPS", Api::ShowOwnedPopups),
+    (b"USER", 294, b"LOCKWINDOWUPDATE", Api::LockWindowUpdate),
+    (b"USER", 359, b"GETDCEX", Api::GetDCEx),
+    (b"USER", 438, b"ANSILOWERBUFF", Api::AnsiLowerBuff),
+    (b"GDI", 483, b"MOVETOEX", Api::MoveToEx),
+    (
+        b"GDI",
+        470,
+        b"GETCURRENTPOSITIONEX",
+        Api::GetCurrentPositionEx,
+    ),
+    (b"GDI", 471, b"GETTEXTEXTENTPOINT", Api::GetTextExtentPoint),
+    (b"GDI", 473, b"GETVIEWPORTORGEX", Api::GetViewportOrgEx),
+    (b"GDI", 479, b"SETVIEWPORTEXTEX", Api::SetViewportExtEx),
+    (b"GDI", 480, b"SETVIEWPORTORGEX", Api::SetViewportOrgEx),
+    (b"GDI", 481, b"SETWINDOWEXTEX", Api::SetWindowExtEx),
+    (b"GDI", 50, b"CREATEBRUSHINDIRECT", Api::CreateBrushIndirect),
+    (b"GDI", 62, b"CREATEPENINDIRECT", Api::CreatePenIndirect),
+    (
+        b"USER",
+        197,
+        b"GETTABBEDTEXTEXTENT",
+        Api::GetTabbedTextExtent,
+    ),
+    (b"USER", 407, b"CREATEICON", Api::CreateIcon),
+    (b"USER", 458, b"DESTROYCURSOR", Api::DestroyCursor),
+    (
+        b"USER",
+        292,
+        b"UNHOOKWINDOWSHOOKEX",
+        Api::UnhookWindowsHookEx,
+    ),
+    (b"KERNEL", 131, b"GETDOSENVIRONMENT", Api::GetDosEnvironment),
+    (b"USER", 112, b"WAITMESSAGE", Api::WaitMessage),
     (b"GDI", 149, b"GETBRUSHORG", Api::GetBrushOrg),
     (b"GDI", 162, b"GETBITMAPDIMENSION", Api::GetBitmapDimension),
     (b"GDI", 163, b"SETBITMAPDIMENSION", Api::SetBitmapDimension),
@@ -1217,6 +1510,19 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 472, b"ANSINEXT", Api::AnsiNext),
     (b"USER", 473, b"ANSIPREV", Api::AnsiPrev),
     (b"SHELL", 9, b"DRAGACCEPTFILES", Api::DragAcceptFiles),
+    (b"USER", 447, b"DEFMDICHILDPROC", Api::DefMDIChildProc),
+    (b"SHELL", 11, b"DRAGQUERYFILE", Api::DragQueryFile),
+    (b"SHELL", 12, b"DRAGFINISH", Api::DragFinish),
+    (b"SHELL", 13, b"DRAGQUERYPOINT", Api::DragQueryPoint),
+    (
+        b"VER",
+        6,
+        b"GETFILEVERSIONINFOSIZE",
+        Api::GetFileVersionInfoSize,
+    ),
+    (b"VER", 7, b"GETFILEVERSIONINFO", Api::GetFileVersionInfo),
+    (b"VER", 10, b"VERLANGUAGENAME", Api::VerLanguageName),
+    (b"VER", 11, b"VERQUERYVALUE", Api::VerQueryValue),
     (b"KERNEL", 6, b"LOCALREALLOC", Api::LocalReAlloc),
     (b"KERNEL", 16, b"GLOBALREALLOC", Api::GlobalReAlloc),
     (b"USER", 430, b"LSTRCMP", Api::CompareString16),
@@ -1364,6 +1670,329 @@ const API: &[(&[u8], u16, &[u8], Api)] = &[
     (b"USER", 114, b"DISPATCHMESSAGE", Api::DispatchMessage),
     (b"USER", 124, b"UPDATEWINDOW", Api::UpdateWindow),
     (b"USER", 1, b"MESSAGEBOX", Api::Message),
+    (b"OLECLI", 2, b"OLEDELETE", Api::OleDelete),
+    (b"OLECLI", 3, b"OLESAVETOSTREAM", Api::OleSaveToStream),
+    (b"OLECLI", 4, b"OLELOADFROMSTREAM", Api::OleLoadFromStream),
+    (b"OLECLI", 6, b"OLECLONE", Api::OleClone),
+    (
+        b"OLECLI",
+        13,
+        b"OLECOPYTOCLIPBOARD",
+        Api::OleCopyToClipboard,
+    ),
+    (b"OLECLI", 14, b"OLEQUERYTYPE", Api::OleQueryType),
+    (b"OLECLI", 15, b"OLESETHOSTNAMES", Api::OleSetHostNames),
+    (b"OLECLI", 18, b"OLEQUERYBOUNDS", Api::OleQueryBounds),
+    (b"OLECLI", 19, b"OLEDRAW", Api::OleDraw),
+    (b"OLECLI", 20, b"OLEQUERYOPEN", Api::OleQueryOpen),
+    (b"OLECLI", 21, b"OLEACTIVATE", Api::OleActivate),
+    (b"OLECLI", 22, b"OLEUPDATE", Api::OleUpdate),
+    (
+        b"OLECLI",
+        25,
+        b"OLESETLINKUPDATEOPTIONS",
+        Api::OleSetLinkUpdateOptions,
+    ),
+    (b"OLECLI", 27, b"OLECLOSE", Api::OleClose),
+    (b"OLECLI", 29, b"OLESETDATA", Api::OleSetData),
+    (b"OLECLI", 32, b"OLEOBJECTCONVERT", Api::OleObjectConvert),
+    (
+        b"OLECLI",
+        35,
+        b"OLEQUERYRELEASESTATUS",
+        Api::OleQueryReleaseStatus,
+    ),
+    (
+        b"OLECLI",
+        36,
+        b"OLEQUERYRELEASEERROR",
+        Api::OleQueryReleaseError,
+    ),
+    (
+        b"OLECLI",
+        37,
+        b"OLEQUERYRELEASEMETHOD",
+        Api::OleQueryReleaseMethod,
+    ),
+    (b"OLECLI", 38, b"OLECREATEFROMFILE", Api::OleCreateFromFile),
+    (
+        b"OLECLI",
+        39,
+        b"OLECREATELINKFROMFILE",
+        Api::OleCreateLinkFromFile,
+    ),
+    (b"OLECLI", 40, b"OLERELEASE", Api::OleRelease),
+    (b"OLECLI", 23, b"OLERECONNECT", Api::OleReconnect),
+    (b"OLECLI", 34, b"OLECREATE", Api::OleCreate),
+    (b"OLECLI", 46, b"OLERENAME", Api::OleRename),
+    (
+        b"OLECLI",
+        16,
+        b"OLESETTARGETDEVICE",
+        Api::OleSetTargetDevice,
+    ),
+    (b"OLECLI", 26, b"OLEENUMFORMATS", Api::OleEnumFormats),
+    (b"OLECLI", 56, b"OLEQUERYSIZE", Api::OleQuerySize),
+    (b"MMSYSTEM", 505, b"WAVEINCLOSE", Api::WaveInClose),
+    (
+        b"MMSYSTEM",
+        506,
+        b"WAVEINPREPAREHEADER",
+        Api::WaveInPrepareHeader,
+    ),
+    (
+        b"MMSYSTEM",
+        507,
+        b"WAVEINUNPREPAREHEADER",
+        Api::WaveInUnprepareHeader,
+    ),
+    (b"MMSYSTEM", 508, b"WAVEINADDBUFFER", Api::WaveInAddBuffer),
+    (b"MMSYSTEM", 509, b"WAVEINSTART", Api::WaveInStart),
+    (b"MMSYSTEM", 511, b"WAVEINRESET", Api::WaveInReset),
+    (
+        b"MMSYSTEM",
+        512,
+        b"WAVEINGETPOSITION",
+        Api::WaveInGetPosition,
+    ),
+    (b"MMSYSTEM", 1210, b"MMIOOPEN", Api::MmioOpen),
+    (b"MMSYSTEM", 1211, b"MMIOCLOSE", Api::MmioClose),
+    (b"MMSYSTEM", 1212, b"MMIOREAD", Api::MmioRead),
+    (b"MMSYSTEM", 1213, b"MMIOWRITE", Api::MmioWrite),
+    (b"MMSYSTEM", 1215, b"MMIOGETINFO", Api::MmioGetInfo),
+    (b"MMSYSTEM", 1223, b"MMIODESCEND", Api::MmioDescend),
+    (b"MMSYSTEM", 1224, b"MMIOASCEND", Api::MmioAscend),
+    (b"MMSYSTEM", 1225, b"MMIOCREATECHUNK", Api::MmioCreateChunk),
+    (b"SHELL", 3, b"REGCLOSEKEY", Api::RegCloseKey),
+    (b"SHELL", 34, b"EXTRACTICON", Api::ExtractIcon),
+    (
+        b"SHELL",
+        36,
+        b"EXTRACTASSOCIATEDICON",
+        Api::ExtractAssociatedIcon,
+    ),
+    (b"SHELL", 2, b"REGCREATEKEY", Api::RegCreateKey),
+    (b"SHELL", 4, b"REGDELETEKEY", Api::RegDeleteKey),
+    (b"SHELL", 21, b"FINDEXECUTABLE", Api::FindExecutable),
+    (
+        b"SHELL",
+        38,
+        b"FINDENVIRONMENTSTRING",
+        Api::FindEnvironmentString,
+    ),
+    (
+        b"SHELL",
+        39,
+        b"INTERNALEXTRACTICON",
+        Api::InternalExtractIcon,
+    ),
+    (b"DDEML", 7, b"DDECONNECT", Api::DdeConnect),
+    (b"DDEML", 8, b"DDEDISCONNECT", Api::DdeDisconnect),
+    (
+        b"DDEML",
+        11,
+        b"DDECLIENTTRANSACTION",
+        Api::DdeClientTransaction,
+    ),
+    (
+        b"DDEML",
+        14,
+        b"DDECREATEDATAHANDLE",
+        Api::DdeCreateDataHandle,
+    ),
+    (b"DDEML", 16, b"DDEGETDATA", Api::DdeGetData),
+    (b"DDEML", 9, b"DDEQUERYCONVINFO", Api::DdeQueryConvInfo),
+    (b"DDEML", 10, b"DDESETUSERHANDLE", Api::DdeSetUserHandle),
+    (b"DDEML", 17, b"DDEACCESSDATA", Api::DdeAccessData),
+    (b"DDEML", 18, b"DDEUNACCESSDATA", Api::DdeUnaccessData),
+    (b"DDEML", 19, b"DDEFREEDATAHANDLE", Api::DdeFreeDataHandle),
+    (
+        b"DDEML",
+        24,
+        b"DDEKEEPSTRINGHANDLE",
+        Api::DdeKeepStringHandle,
+    ),
+    (b"NDDEAPI", 100, b"NDDESHAREADD", Api::NddeShareAdd),
+    (b"NDDEAPI", 101, b"NDDESHAREDEL", Api::NddeShareDel),
+    (b"NDDEAPI", 103, b"NDDESHAREGETINFO", Api::NddeShareGetInfo),
+    (b"NDDEAPI", 104, b"NDDESHARESETINFO", Api::NddeShareSetInfo),
+    (
+        b"NDDEAPI",
+        109,
+        b"NDDEISVALIDSHARENAME",
+        Api::NddeIsValidShareName,
+    ),
+    (
+        b"NDDEAPI",
+        110,
+        b"NDDEISVALIDPASSWORD",
+        Api::NddeIsValidPassword,
+    ),
+    (b"NDDEAPI", 111, b"NDDEISVALIDTOPIC", Api::NddeIsValidTopic),
+    (b"NDDEAPI", 114, b"NDDEGETWINDOW", Api::NddeGetWindow),
+    (
+        b"NDDEAPI",
+        115,
+        b"NDDEISSHARINGALLOWED",
+        Api::NddeIsSharingAllowed,
+    ),
+    (b"SOUND", 1, b"OPENSOUND", Api::OpenSound),
+    (b"SOUND", 2, b"CLOSESOUND", Api::CloseSound),
+    (b"SOUND", 4, b"SETVOICENOTE", Api::SetVoiceNote),
+    (b"SOUND", 5, b"SETVOICEACCENT", Api::SetVoiceAccent),
+    (b"SOUND", 9, b"STARTSOUND", Api::StartSound),
+    (b"SOUND", 10, b"STOPSOUND", Api::StopSound),
+    (b"COMMCTRL", 2, b"MENUHELP", Api::MenuHelp),
+    (
+        b"COMMCTRL",
+        8,
+        b"CREATEMAPPEDBITMAP",
+        Api::CreateMappedBitmap,
+    ),
+    (b"TOOLHELP", 73, b"NOTIFYREGISTER", Api::NotifyRegister),
+    (b"TOOLHELP", 74, b"NOTIFYUNREGISTER", Api::NotifyUnregister),
+    (b"KEYBOARD", 133, b"GETKEYNAMETEXT", Api::GetKeyNameText),
+    (b"COMMDLG", 5, b"CHOOSECOLOR", Api::ChooseColor),
+    (b"USER", 65, b"GETSCROLLRANGE", Api::GetScrollRange),
+    (b"USER", 185, b"GRAYSTRING", Api::GrayString),
+    (b"USER", 100, b"DLGDIRLIST", Api::DlgDirList),
+    (b"USER", 105, b"FLASHWINDOW", Api::FlashWindow),
+    (b"USER", 99, b"DLGDIRSELECT", Api::DlgDirSelect),
+    (b"USER", 126, b"INVALIDATERGN", Api::InvalidateRgn),
+    (b"USER", 161, b"GETMENUSTRING", Api::GetMenuString),
+    (b"USER", 196, b"TABBEDTEXTOUT", Api::TabbedTextOut),
+    (b"USER", 200, b"OPENCOMM", Api::OpenComm),
+    (b"USER", 201, b"SETCOMMSTATE", Api::SetCommState),
+    (b"USER", 202, b"GETCOMMSTATE", Api::GetCommState),
+    (b"USER", 203, b"GETCOMMERROR", Api::GetCommError),
+    (b"USER", 205, b"WRITECOMM", Api::WriteComm),
+    (b"USER", 207, b"CLOSECOMM", Api::CloseComm),
+    (b"USER", 215, b"FLUSHCOMM", Api::FlushComm),
+    (b"USER", 222, b"GETKEYBOARDSTATE", Api::GetKeyboardState),
+    (b"USER", 223, b"SETKEYBOARDSTATE", Api::SetKeyboardState),
+    (b"USER", 277, b"GETDLGCTRLID", Api::GetDlgCtrlID),
+    (b"USER", 464, b"DRAGOBJECT", Api::DragObject),
+    (b"USER", 30, b"WINDOWFROMPOINT", Api::WindowFromPoint),
+    (b"USER", 120, b"GETMESSAGETIME", Api::GetMessageTime),
+    (b"USER", 123, b"CALLMSGFILTER", Api::CallMsgFilter),
+    (
+        b"USER",
+        146,
+        b"GETCLIPBOARDFORMATNAME",
+        Api::GetClipboardFormatName,
+    ),
+    (b"USER", 147, b"SETCLIPBOARDVIEWER", Api::SetClipboardViewer),
+    (
+        b"USER",
+        149,
+        b"CHANGECLIPBOARDCHAIN",
+        Api::ChangeClipboardChain,
+    ),
+    (b"USER", 151, b"CREATEMENU", Api::CreateMenu),
+    (b"USER", 162, b"HILITEMENUITEM", Api::HiliteMenuItem),
+    (b"USER", 204, b"READCOMM", Api::ReadComm),
+    (b"USER", 208, b"SETCOMMEVENTMASK", Api::SetCommEventMask),
+    (b"USER", 210, b"SETCOMMBREAK", Api::SetCommBreak),
+    (b"USER", 211, b"CLEARCOMMBREAK", Api::ClearCommBreak),
+    (b"USER", 214, b"ESCAPECOMMFUNCTION", Api::EscapeCommFunction),
+    (b"USER", 218, b"DIALOGBOXINDIRECT", Api::DialogBoxIndirect),
+    (
+        b"USER",
+        219,
+        b"CREATEDIALOGINDIRECT",
+        Api::CreateDialogIndirect,
+    ),
+    (b"USER", 228, b"GETNEXTDLGTABITEM", Api::GetNextDlgTabItem),
+    (b"USER", 319, b"SCROLLWINDOWEX", Api::ScrollWindowEx),
+    (b"USER", 368, b"COPYICON", Api::CopyIcon),
+    (
+        b"USER",
+        372,
+        b"GETINTERNALICONHEADER",
+        Api::GetInternalIconHeader,
+    ),
+    (b"USER", 416, b"TRACKPOPUPMENU", Api::TrackPopupMenu),
+    (b"USER", 456, b"LOADICONHANDLER", Api::LoadIconHandler),
+    (b"USER", 459, b"DUMPICON", Api::DumpIcon),
+    (b"USER", 462, b"CALCCHILDSCROLL", Api::CalcChildScroll),
+    (b"USER", 499, b"WNETERRORTEXT", Api::WNetErrorText),
+    (b"USER", 515, b"WNETBROWSEDIALOG", Api::WNetBrowseDialog),
+    (b"USER", 517, b"WNETADDCONNECTION", Api::WNetAddConnection),
+    (
+        b"USER",
+        518,
+        b"WNETCANCELCONNECTION",
+        Api::WNetCancelConnection,
+    ),
+    (
+        b"USER",
+        523,
+        b"WNETRESTORECONNECTION",
+        Api::WNetRestoreConnection,
+    ),
+    (b"USER", 525, b"WNETCONNECTDIALOG", Api::WNetConnectDialog),
+    (
+        b"USER",
+        526,
+        b"WNETDISCONNECTDIALOG",
+        Api::WNetDisconnectDialog,
+    ),
+    (
+        b"USER",
+        527,
+        b"WNETCONNECTIONDIALOG",
+        Api::WNetConnectionDialog,
+    ),
+    (b"USER", 529, b"WNETPROPERTYDIALOG", Api::WNetPropertyDialog),
+    (
+        b"USER",
+        530,
+        b"WNETGETDIRECTORYTYPE",
+        Api::WNetGetDirectoryType,
+    ),
+    (
+        b"USER",
+        531,
+        b"WNETDIRECTORYNOTIFY",
+        Api::WNetDirectoryNotify,
+    ),
+    (
+        b"USER",
+        532,
+        b"WNETGETPROPERTYTEXT",
+        Api::WNetGetPropertyText,
+    ),
+    (b"GDI", 38, b"ESCAPE", Api::Escape),
+    (b"GDI", 104, b"RECTVISIBLE", Api::RectVisible),
+    (b"GDI", 123, b"PLAYMETAFILE", Api::PlayMetaFile),
+    (b"GDI", 47, b"COMBINERGN", Api::CombineRgn),
+    (
+        b"GDI",
+        49,
+        b"CREATEBITMAPINDIRECT",
+        Api::CreateBitmapIndirect,
+    ),
+    (b"GDI", 100, b"LINEDDA", Api::LineDDA),
+    (b"GDI", 160, b"SETMETAFILEBITS", Api::SetMetaFileBits),
+    (b"GDI", 63, b"CREATEPOLYGONRGN", Api::CreatePolygonRgn),
+    (b"GDI", 127, b"DELETEMETAFILE", Api::DeleteMetaFile),
+    (b"GDI", 151, b"COPYMETAFILE", Api::CopyMetaFile),
+    (b"GDI", 175, b"ENUMMETAFILE", Api::EnumMetaFile),
+    (b"GDI", 176, b"PLAYMETAFILERECORD", Api::PlayMetaFileRecord),
+    (b"GDI", 307, b"GETCHARABCWIDTHS", Api::GetCharABCWidths),
+    (b"GDI", 345, b"GETTEXTALIGN", Api::GetTextAlign),
+    (b"KERNEL", 54, b"GETINSTANCEDATA", Api::GetInstanceData),
+    (b"KERNEL", 166, b"WINEXEC", Api::WinExec),
+    (b"KERNEL", 11, b"LOCALHANDLE", Api::LocalHandle),
+    (b"KERNEL", 56, b"THROW", Api::Throw),
+    (b"KERNEL", 106, b"SETSWAPAREASIZE", Api::SetSwapAreaSize),
+    (b"KERNEL", 121, b"LOCALSHRINK", Api::LocalShrink),
+    (b"KERNEL", 168, b"DIRECTRESALLOC", Api::DirectResAlloc),
+    (b"KERNEL", 175, b"ALLOCSELECTOR", Api::AllocSelector),
+    (b"KERNEL", 176, b"FREESELECTOR", Api::FreeSelector),
+    (b"KERNEL", 180, b"LONGPTRADD", Api::LongPtrAdd),
+    (b"KERNEL", 184, b"GLOBALDOSALLOC", Api::GlobalDOSAlloc),
+    (b"KERNEL", 185, b"GLOBALDOSFREE", Api::GlobalDOSFree),
 ];
 
 struct Segment {
@@ -1429,7 +2058,7 @@ fn strings(
         return Err(Error::Format);
     }
     pos += 2;
-    let mut budget = 512 * 1024usize;
+    let mut budget = 2 * 1024 * 1024usize;
     loop {
         let kind = word(table, pos)?;
         if kind == 0 {
@@ -1450,7 +2079,16 @@ fn strings(
             if kind < 0x8000
                 || matches!(
                     kind,
-                    0x8002 | 0x8003 | 0x8004 | 0x8005 | 0x8006 | 0x8009 | 0x800c | 0x800e
+                    0x8002
+                        | 0x8003
+                        | 0x8004
+                        | 0x8005
+                        | 0x8006
+                        | 0x8009
+                        | 0x800a
+                        | 0x800c
+                        | 0x800e
+                        | 0x8010
                 )
             {
                 let rid = if id & 0x8000 != 0 {
@@ -1517,7 +2155,7 @@ pub fn imports(file: &[u8], mut visit: impl FnMut(&[u8], u16, Option<&[u8]>, boo
                 sym.or_else(|| id.map(|n| API[n].2)),
                 id.is_some()
                     || (sym.is_none()
-                        && matches!(v, 113 | 114 | 173 | 178)
+                        && matches!(v, 113 | 114 | 173 | 178 | 193 | 194)
                         && module.eq_ignore_ascii_case(b"KERNEL")),
             );
         }
@@ -1600,7 +2238,7 @@ impl Image {
             let t = tab + i * 8;
             let start = (word(h, t)? as usize) << shift;
             let flags = word(h, t + 4)?;
-            if flags & 0x0e != 0 {
+            if flags & 6 != 0 {
                 return Err(Error::UnsupportedSegment);
             }
             let size = |n: u16| if n == 0 { 65536 } else { n as usize };
@@ -1622,7 +2260,27 @@ impl Image {
                 return Err(Error::Limit);
             }
             let mut bytes = vec![0; alloc];
-            bytes[..len].copy_from_slice(file.get(start..start + len).ok_or(Error::Truncated)?);
+            let raw = file.get(start..start + len).ok_or(Error::Truncated)?;
+            if flags & 8 == 0 {
+                bytes[..len].copy_from_slice(raw)
+            } else {
+                let mut pos = 0;
+                let mut out = 0;
+                while pos < len {
+                    let count = word(raw, pos)? as usize;
+                    let size = word(raw, pos + 2)? as usize;
+                    pos += 4;
+                    if count == 0 || size == 0 || out + count * size > alloc {
+                        return Err(Error::Format);
+                    }
+                    let block = raw.get(pos..pos + size).ok_or(Error::Truncated)?;
+                    for chunk in bytes[out..out + count * size].chunks_exact_mut(size) {
+                        chunk.copy_from_slice(block)
+                    }
+                    out += count * size;
+                    pos += size;
+                }
+            }
             segments.push(Segment {
                 bytes,
                 data: flags & 1 != 0,
@@ -1631,7 +2289,7 @@ impl Image {
                 if len == 0 {
                     return Err(Error::Fixup);
                 }
-                tables.push((i, start + len, len));
+                tables.push((i, start + len, if flags & 8 != 0 { alloc } else { len }));
             }
         }
         let ip = word(h, 20)?;
@@ -1810,7 +2468,7 @@ impl Relocator<'_> {
                     }
                 }
                 let (sel, off) = match r[1] & !4 {
-                    1 if matches!(v, 113 | 114 | 173)
+                    1 if matches!(v, 113 | 114 | 173 | 193 | 194)
                         && r[0] == 5
                         && modules[index(a, imports)?].eq_ignore_ascii_case(b"KERNEL") =>
                     {
@@ -1819,6 +2477,8 @@ impl Relocator<'_> {
                             match v {
                                 113 => 3,
                                 114 => 8,
+                                193 => 0xf007,
+                                194 => 0xf00f,
                                 _ => 0,
                             },
                         )

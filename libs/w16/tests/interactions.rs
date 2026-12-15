@@ -14,6 +14,8 @@ struct Script {
     shift: bool,
     choices: VecDeque<u16>,
     polls: u8,
+    drop_seen: bool,
+    about: bool,
 }
 impl Script {
     fn log(&mut self, msg: String) {
@@ -46,6 +48,9 @@ impl Script {
     }
 }
 impl Host for Script {
+    fn take_drop(&mut self) -> Option<(String, Vec<u8>)> {
+        Some(("example.txt".into(), b"phase seven".to_vec()))
+    }
     fn clipboard(&mut self, s: Option<&str>) {
         if let Some(s) = s {
             self.copied = s.into()
@@ -60,7 +65,8 @@ impl Host for Script {
     fn trace(&mut self, pc: (u16, u16), m: &[u8], _: &[u8], o: u16) {
         self.log(format!("{pc:x?} {} #{o}", String::from_utf8_lossy(m)))
     }
-    fn message(&mut self, _: &str, _: &str) -> Result<u16, Error> {
+    fn message(&mut self, title: &str, body: &str) -> Result<u16, Error> {
+        self.about |= title == "About Cardfile" && body.contains("Compatibility version 3.11");
         self.log("message".into());
         Ok(1)
     }
@@ -83,6 +89,9 @@ impl Host for Script {
             return Err(Error::UnsupportedWindow);
         }
         self.polls = 0;
+        if f.text == Some("phase seven") {
+            self.drop_seen = true
+        }
         self.frames.push(f.drawing.to_vec());
         let e = self.events.pop_front().unwrap_or([16, 0, 0, 0]);
         self.closed = e[0] == 16;
@@ -236,4 +245,28 @@ fn repeated_menus() {
     ] {
         Script::default().run(name, ids.map(cmd).to_vec());
     }
+}
+
+#[test]
+#[ignore = "local 3.11 Notepad"]
+fn notepad_drop() {
+    let s = Script::default().run("NOTEPAD", vec![[0x233, 0, 0, 0]]);
+    assert!(s.drop_seen, "{:?}", s.history);
+}
+#[test]
+#[ignore = "local 3.11 File Manager"]
+fn winfile_version() {
+    let file = fs::read("../../Shared/WINFILE.EXE").unwrap();
+    let block = version::resource(&file).unwrap();
+    assert_eq!(version::file_version(&file).unwrap()[..2], [3, 11]);
+    assert!(version::query(block, r"\StringFileInfo\040904E4\FileVersion").is_some());
+    for i in 0..block.len() {
+        assert!(version::query(&block[..i], r"\").is_none())
+    }
+}
+
+#[test]
+#[ignore = "local 3.11 Cardfile"]
+fn cardfile_about() {
+    assert!(Script::default().run("CARDFILE", vec![cmd(100)]).about);
 }

@@ -9,6 +9,7 @@ pub enum ControlKind {
     Button,
     Check,
     Radio,
+    Directory,
 }
 #[derive(Clone, Debug)]
 pub struct Control {
@@ -21,6 +22,7 @@ pub struct Control {
     pub text: String,
     pub checked: bool,
     pub visible: bool,
+    pub tab_stop: bool,
     pub right: bool,
     pub enabled: bool,
     pub default: bool,
@@ -58,6 +60,35 @@ impl Reader<'_> {
     }
 }
 impl Template {
+    pub(super) fn popup(options: &[(u16, String)]) -> Self {
+        Self {
+            owner: 1,
+            result: None,
+            title: "Menu".into(),
+            size: (150, 12 + options.len() as u16 * 16),
+            character_grid: false,
+            controls: options
+                .iter()
+                .enumerate()
+                .map(|(i, (_, label))| Control {
+                    rect: [4, 4 + i as u16 * 16, 142, 15],
+                    group: 0,
+                    selection: None,
+                    limit: 0,
+                    id: 100 + i as u16,
+                    kind: ControlKind::Button,
+                    text: label.clone(),
+                    checked: false,
+                    visible: true,
+                    tab_stop: true,
+                    right: false,
+                    enabled: true,
+                    default: i == 0,
+                })
+                .collect(),
+        }
+    }
+
     pub(super) fn parent(&self, id: u16) -> Option<u16> {
         if id == DIALOG {
             Some(self.owner)
@@ -141,6 +172,7 @@ impl Template {
                 text,
                 checked: false,
                 visible: high & 0x1000 != 0,
+                tab_stop: high & 1 != 0,
                 right: class == 130 && flags & 15 == 2,
                 enabled: high & 0x800 == 0,
                 default: class == 128 && flags & 15 == 1,
@@ -161,9 +193,14 @@ impl Cpu {
         use Api::*;
         if matches!(
             op,
-            CreateDialog | CreateDialogParam | DialogBox | DialogBoxParam
+            CreateDialog
+                | CreateDialogParam
+                | DialogBox
+                | DialogBoxParam
+                | DialogBoxIndirect
+                | CreateDialogIndirect
         ) {
-            let modeless = matches!(op, CreateDialog | CreateDialogParam);
+            let modeless = matches!(op, CreateDialog | CreateDialogParam | CreateDialogIndirect);
             let param = if matches!(op, DialogBoxParam | CreateDialogParam) {
                 self.ptr()?
             } else {
@@ -171,22 +208,12 @@ impl Cpu {
             };
             let proc = self.ptr()?;
             let owner = self.pop()?;
-            let name = self.ptr()?;
-            self.pop()?;
-            let name = if name.0 == 0 {
-                name.1
+            let name = if matches!(op, DialogBoxIndirect) {
+                (self.pop()?, 0)
             } else {
-                let key = self.string(name)?;
-                let Some((_, _, id)) = self
-                    .image
-                    .named
-                    .iter()
-                    .find(|(k, n, _)| *k == 0x8005 && n.eq_ignore_ascii_case(key.as_bytes()))
-                else {
-                    return Ok(if modeless { 0 } else { 65535 });
-                };
-                *id
+                self.ptr()?
             };
+            self.pop()?;
             if self.user.dialog.is_some()
                 || (owner > 1
                     && self
@@ -195,17 +222,47 @@ impl Cpu {
                         .get(owner.wrapping_sub(0x400) as usize)
                         .is_none())
             {
-                return Err(Error::UnsupportedDialog);
-            }
-            let Some((_, _, data)) = self
-                .image
-                .strings
-                .iter()
-                .find(|(k, id, _)| *k == 0x8005 && *id == name)
-            else {
                 return Ok(if modeless { 0 } else { 65535 });
+            }
+            let data = if matches!(op, DialogBoxIndirect | CreateDialogIndirect) {
+                let Some(bytes) = self
+                    .seg(name.0)
+                    .ok()
+                    .and_then(|s| s.bytes.get(name.1 as usize..))
+                else {
+                    return Ok(if modeless { 0 } else { 65535 });
+                };
+                bytes
+            } else {
+                let name =
+                    if name.0 == 0 {
+                        name.1
+                    } else {
+                        let key = self.string(name)?;
+                        let Some((_, _, id)) = self.image.named.iter().find(|(k, n, _)| {
+                            *k == 0x8005 && n.eq_ignore_ascii_case(key.as_bytes())
+                        }) else {
+                            return Ok(if modeless { 0 } else { 65535 });
+                        };
+                        *id
+                    };
+                let Some((_, _, data)) = self
+                    .image
+                    .strings
+                    .iter()
+                    .find(|(k, id, _)| *k == 0x8005 && *id == name)
+                else {
+                    return Ok(if modeless { 0 } else { 65535 });
+                };
+                data.as_slice()
             };
-            let template = Template::parse(data, owner)?;
+            let template = match Template::parse(data, owner) {
+                Ok(t) => t,
+                Err(_) if matches!(op, DialogBoxIndirect | CreateDialogIndirect) => {
+                    return Ok(if modeless { 0 } else { 65535 });
+                }
+                Err(e) => return Err(e),
+            };
             if modeless && proc == (0, 0) && owner == 0 && !self.user.frame {
                 let mut header = Reader(data);
                 header.take(13)?;
@@ -431,6 +488,7 @@ impl Cpu {
                     text: String::from(*name),
                     checked: false,
                     visible: true,
+                    tab_stop: true,
                     right: false,
                     enabled: true,
                     default: i == 0,

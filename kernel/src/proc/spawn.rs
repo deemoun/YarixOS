@@ -47,6 +47,7 @@ pub(crate) fn launch(req: Request, policy: crate::sandbox::Policy, group: Option
 
         process.auth.store(0, Relaxed);
         process.session_diagnostics.store(false, Relaxed);
+        process.w16_diagnostics.store(false, Relaxed);
         process.module_updater.store(false, Relaxed);
     }
     if let Some(group) = group {
@@ -119,6 +120,7 @@ fn prepare_policy(req:Request,env:Option<&[u8]>,policy:crate::sandbox::Policy, e
     let name = req.name.filter(|n| !n.is_empty()).unwrap_or(default_name);
     let p = Process::new_confined(name,req.parent,req.linux,policy)?;
 
+    p.w16_diagnostics.store(node.zero_copy() && !req.linux && module.is_none() && req.path == "/bin/w16run", core::sync::atomic::Ordering::Release);
     p.session_diagnostics.store(node.zero_copy() && matches!(req.path,"/bin/init"|"/bin/compositor"),core::sync::atomic::Ordering::Release);
     if node.zero_copy() && !req.linux && module.is_none() {
         p.auth.store(

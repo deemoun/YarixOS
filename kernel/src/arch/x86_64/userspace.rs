@@ -89,6 +89,7 @@ pub(super) struct ProcessState {
     pub(super) auth: u32,
     module_updater: bool,
     display_client: bool,
+    w16_diagnostics: bool,
     dso_slots: u16,
     terminal: bool,
     handles: Vec<Option<Object>>,
@@ -127,6 +128,7 @@ impl ProcessState {
             parent:0,sid:1,pgid:Rc::new(Cell::new(1)),nice:0,nofile:64,uid:1000,mask:0o022,auth:0,
             module_updater: false,
             display_client: false,
+            w16_diagnostics: false,
             dso_slots: 0,
             terminal:false,
             workers: Vec::new(),
@@ -1545,6 +1547,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
         }
         sys::DEBUG_WRITE => {
             let data = bytes(a, b, 4096)?;
+            if p.w16_diagnostics {
+                crate::bootlog::w16_event((current.pid - 5) as u64, &data);
+            }
             if current.id == 6 || p.display_client {
                 crate::bootlog::append(&data);
             }
@@ -2644,6 +2649,9 @@ pub(super) fn call(s: &mut Scheduler, f: &mut Frame, fp: &mut FpState) -> Result
                 }
                 state.main = Some(Arc::downgrade(&child));
                 state.terminal=!confined && path.as_slice()==b"/bin/terminal";
+                state.w16_diagnostics = !confined && !linux && module.is_none()
+                    && path.as_slice() == b"/bin/w16run"
+                    && program(&path).is_some_and(|image| core::ptr::eq(image, data));
                 state.display_client = !confined && path.as_slice() == b"/bin/compositor";
                 state.module_updater = !confined && matches!(p.uid, 0 | 1000) && path.as_slice() == b"/bin/update";
                 (state.exit.clone(), state.pgid.clone(), state.event.clone())

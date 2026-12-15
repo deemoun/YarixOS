@@ -56,6 +56,7 @@ impl Cpu {
             *slot = None
         }
         self.user.clip.delayed = false;
+        self.clear_object_clip();
         self.user.clip.owner = 0;
         Ok(true)
     }
@@ -133,6 +134,9 @@ impl Cpu {
                     return Ok(0);
                 }
                 if core::mem::take(&mut self.user.clip.dirty) {
+                    if let Some(&viewer) = self.user.viewers.last() {
+                        self.notify(viewer, 0x308, 0, 0);
+                    }
                     let h = self.user.clip.text;
                     if h != 0 {
                         let b = &self.seg(h)?.bytes;

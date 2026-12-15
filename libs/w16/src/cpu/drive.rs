@@ -7,15 +7,72 @@ use alloc::{
 };
 #[derive(Default)]
 pub(super) struct Drive {
+    pub(super) last_error: u16,
+    pub(super) dta: Option<(u16, u16)>,
+    matches: Vec<(String, u8, u32)>,
     pub(super) vectors: BTreeMap<u8, (u16, u16)>,
     dirs: BTreeSet<String>,
+    pub(super) install_dir: Option<String>,
     pub(super) cwd: String,
     pub(super) files: BTreeMap<String, Vec<u8>>,
+    pub(super) package: BTreeMap<String, Vec<u8>>,
     active: Option<(String, usize, bool)>,
 }
 impl Drive {
+    pub(super) fn mount(
+        &mut self,
+        dir: String,
+        files: BTreeMap<String, Vec<u8>>,
+        entries: Vec<(String, Vec<u8>)>,
+    ) {
+        for (relative, bytes) in entries {
+            if !relative.split('/').all(crate::package::leaf) {
+                continue;
+            }
+            let key = format!(
+                "{}\\{}",
+                dir,
+                relative.to_ascii_uppercase().replace('/', "\\")
+            );
+            if key.len() > 123 || files.contains_key(&key) {
+                continue;
+            }
+            for (i, _) in key.match_indices('\\') {
+                self.dirs.insert(key[..i].into());
+            }
+            self.package.insert(key, bytes);
+        }
+        self.dirs.insert(dir.clone());
+        self.install_dir = Some(dir.clone());
+        self.cwd = dir;
+        self.files = files;
+    }
+
     pub(super) fn is_open(&self, key: &str) -> bool {
         self.active.as_ref().is_some_and(|(name, _, _)| name == key)
+    }
+    pub(super) fn save_private_file(&mut self, path: String, data: &[u8]) -> bool {
+        if path.is_empty()
+            || path == "NOTE.TXT"
+            || self.directory(&path)
+            || !self.parent_exists(&path)
+            || self.package.contains_key(&path)
+            || self.is_open(&path)
+            || data.len() > 65535
+            || self.files.len() >= 16 && !self.files.contains_key(&path)
+            || self
+                .files
+                .iter()
+                .filter(|(k, _)| **k != path)
+                .map(|(_, v)| v.len())
+                .sum::<usize>()
+                + data.len()
+                > 3 * 1024 * 1024
+        {
+            return false;
+        }
+        self.files.insert(path, data.to_vec());
+        true
     }
     pub fn open(&mut self, path: &str, create: bool, host: &mut impl Host) -> bool {
         if self.active.is_some() {
@@ -33,11 +90,14 @@ impl Drive {
                 return false;
             }
         } else if create {
+            if self.package.contains_key(path) {
+                return false;
+            }
             if self.files.len() >= 16 && !self.files.contains_key(path) {
                 return false;
             }
             self.files.insert(path.into(), Vec::new());
-        } else if !self.files.contains_key(path) {
+        } else if !self.files.contains_key(path) && !self.package.contains_key(path) {
             return false;
         }
         self.active = Some((path.into(), 0, create));
@@ -56,11 +116,17 @@ impl Drive {
         let base = match origin {
             0 => 0,
             1 => *pos,
-            2 => self.files.get(name)?.len(),
+            2 => self
+                .files
+                .get(name)
+                .or_else(|| self.package.get(name))?
+                .len(),
             _ => return None,
         };
         let p = base as i64 + delta as i64;
-        let max = if name.starts_with("TEMP\\") {
+        let max = if let Some(bytes) = self.package.get(name) {
+            bytes.len() as i64
+        } else if name.starts_with("TEMP\\") {
             2 * 1024 * 1024
         } else {
             65535
@@ -113,7 +179,7 @@ impl Drive {
             out.truncate(size);
             return Some(out);
         }
-        let file = self.files.get(name)?;
+        let file = self.files.get(name).or_else(|| self.package.get(name))?;
         let src = file.get(*pos..).unwrap_or_default();
         let len = n.min(src.len());
         *pos += len;
@@ -187,6 +253,7 @@ impl Drive {
             return self.dirs.len() < 32
                 && p != "NOTE.TXT"
                 && !self.directory(&p)
+                && !self.package.contains_key(&p)
                 && !self.files.contains_key(&p)
                 && self.parent_exists(&p)
                 && self.dirs.insert(p);
@@ -197,6 +264,7 @@ impl Drive {
                 .dirs
                 .iter()
                 .chain(self.files.keys())
+                .chain(self.package.keys())
                 .any(|name| name.starts_with(&prefix))
         {
             return false;
@@ -348,7 +416,22 @@ impl Cpu {
             if p == (0, 0) {
                 None
             } else {
-                self.drive.path(self.string(p)?)
+                let raw = self.string(p)?;
+                let path = self.drive.path(raw);
+                // Keep the installed profile stable when a file manager changes CWD.
+                if let Some(dir) = &self.drive.install_dir
+                    && crate::package::leaf(raw)
+                    && raw.to_ascii_uppercase().ends_with(".INI")
+                {
+                    let key = format!("{}\\{}", dir, raw.to_ascii_uppercase());
+                    if self.drive.files.contains_key(&key) {
+                        Some(key)
+                    } else {
+                        path
+                    }
+                } else {
+                    path
+                }
             }
         } else {
             Some("WIN.INI".into())
@@ -472,5 +555,104 @@ impl Cpu {
             self.drive.close(host);
         }
         Ok(5)
+    }
+}
+
+// Match the two fields independently. A '*' fills the rest of its DOS field.
+fn matches83(pattern: &str, name: &str) -> bool {
+    fn field(p: &str, s: &str) -> bool {
+        let mut bytes = s.bytes();
+        for b in p.bytes() {
+            if b == b'*' {
+                return true;
+            }
+            let next = bytes.next();
+            if b != b'?' && next != Some(b) {
+                return false;
+            }
+        }
+        bytes.next().is_none()
+    }
+    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+    let (a, b) = pattern
+        .split_once('.')
+        .unwrap_or((pattern, if pattern == "*" { "*" } else { "" }));
+    stem.len() <= 8 && ext.len() <= 3 && !ext.contains('.') && field(a, stem) && field(b, ext)
+}
+impl Drive {
+    pub(super) fn directory_entries(&mut self, mask: &str, attrs: u16) -> Vec<String> {
+        let saved = core::mem::take(&mut self.matches);
+        self.search(if mask.is_empty() { "*.*" } else { mask }, attrs & 0x17);
+        let found = core::mem::replace(&mut self.matches, saved);
+        found
+            .into_iter()
+            .rev()
+            .filter(|(_, a, _)| attrs & 0x8000 == 0 || attrs & (*a as u16) != 0)
+            .map(|(s, a, _)| if a == 16 { format!("[{s}]") } else { s })
+            .collect()
+    }
+    fn search(&mut self, pattern: &str, attrs: u16) {
+        self.matches.clear();
+        let pattern = pattern.to_ascii_uppercase().replace('/', "\\");
+        let (path, mask) = pattern.rsplit_once('\\').map_or_else(
+            || {
+                if let Some(rest) = pattern.strip_prefix("C:") {
+                    ("", rest)
+                } else {
+                    ("", pattern.as_str())
+                }
+            },
+            |(dir, m)| (&pattern[..dir.len() + 1], m),
+        );
+        let Some(dir) = (if path.is_empty() {
+            Some(self.cwd.clone())
+        } else {
+            self.path(path)
+        }) else {
+            return;
+        };
+        if attrs & 8 != 0 {
+            return;
+        }
+        let mut add = |key: &str, attr: u8, size: u32| {
+            let (parent, name) = key.rsplit_once('\\').unwrap_or(("", key));
+            if parent == dir && matches83(mask, name) && self.matches.len() < 64 {
+                self.matches.push((name.into(), attr, size))
+            }
+        };
+        if attrs & 16 != 0 {
+            for name in self.dirs.iter() {
+                add(name, 16, 0)
+            }
+        }
+        for (name, file) in &self.files {
+            add(name, 32, file.len() as u32)
+        }
+        for (name, file) in &self.package {
+            add(name, 33, file.len() as u32)
+        }
+        self.matches.reverse();
+    }
+}
+impl Cpu {
+    pub(super) fn find_dos(&mut self, first: bool) -> Result<()> {
+        if first {
+            let pattern = String::from(self.string((self.image.ds, self.reg[2]))?);
+            self.drive.search(&pattern, self.reg[1]);
+        }
+        if let Some((name, attr, size)) = self.drive.matches.pop() {
+            let ptr = self.drive.dta.unwrap_or((self.image.instance, 0x80));
+            let data = self.buffer(ptr, 43)?;
+            data.fill(0);
+            data[21] = attr;
+            data[24..26].copy_from_slice(&0x21u16.to_le_bytes());
+            data[26..30].copy_from_slice(&size.to_le_bytes());
+            data[30..30 + name.len()].copy_from_slice(name.as_bytes());
+            self.reg[0] = 0;
+        } else {
+            self.reg[0] = 18;
+            self.flags |= 1
+        }
+        Ok(())
     }
 }

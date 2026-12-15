@@ -212,8 +212,12 @@ def editor(save=False, paint=False, reference_ids=None, timed=False):
         create(True)
         emit("50")
         call(22)
-    emit("eb 08")
+    # A canvas can receive mouse motion and paint messages as soon as
+    # the window opens. Only WM_CLOSE should terminate the draw sample.
+    emit("eb 0e" if paint else "eb 08")
     code[jump] = len(code)-jump-1
+    if paint:
+        emit("83 7e 0c 10 75 08")
     push(0)
     call(6)
     emit("31 c0 31 d2 5d ca 0a 00")
